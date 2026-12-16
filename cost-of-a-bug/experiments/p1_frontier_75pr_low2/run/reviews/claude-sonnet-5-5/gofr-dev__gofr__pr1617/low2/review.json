@@ -1,0 +1,34 @@
+{
+ "model": "claude-sonnet-5-5",
+ "instance_id": "gofr-dev__gofr#pr1617",
+ "arm": "low2",
+ "effort": "low",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "pkg/gofr/datasource/pubsub/nats/client.go",
+   "start_line": 71,
+   "end_line": 99,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "retryConnect runs in a background goroutine and writes c.connManager, c.streamManager and c.subManager with no synchronization, while Publish, Subscribe, CreateTopic, Close and others read them concurrently. This is a data race. Also, c.connManager is assigned before JetStream is verified, so a half-initialized manager is visible to readers while streamManager/subManager are still nil. Callers that pass checkClient can then hit a nil streamManager (nil-interface panic). Close() also calls c.subManager.Close() unconditionally and will panic with a nil subManager if the initial connect failed and retry has not yet succeeded. Guard the state with a mutex, assign all fields together only after full success, and make Close nil-safe."
+  },
+  {
+   "path": "pkg/gofr/datasource/pubsub/nats/client.go",
+   "start_line": 148,
+   "end_line": 165,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "Subscribe now uses checkClient, which fails whenever the client is not connected, and it returns errClientNotConnected after sleeping defaultRetryTimeout, which is now nats.DefaultTimeout (2s, down from 10s). The retry loop intended to wait for the connection is therefore effectively dead code. Subscription loops that call Subscribe repeatedly will spin with only a 2s delay, flooding logs and CPU while NATS is down. Likewise, retryConnect now retries every 2s instead of 10s, which hammers an unavailable server. Using a request timeout constant as a retry backoff is semantically wrong; keep a dedicated retry interval."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 22932,
+ "output_tokens": 620,
+ "reasoning_tokens": 0,
+ "cost_usd_reported": 0.097924,
+ "seconds": 5.9,
+ "missing_usage": false
+}

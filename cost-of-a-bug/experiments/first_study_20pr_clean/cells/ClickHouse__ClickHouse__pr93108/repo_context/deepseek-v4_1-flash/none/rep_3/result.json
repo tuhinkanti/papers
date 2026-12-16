@@ -1,0 +1,51 @@
+{
+  "cost_usd_reported": 0.00354765,
+  "effort": "none",
+  "elapsed_seconds": 9.624,
+  "finish_reason": "stop",
+  "http_status": 200,
+  "input_tokens": 17167,
+  "model": "deepseek-v4.1-flash",
+  "output_tokens": 1621,
+  "reason": null,
+  "reasoning_text": "",
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-12-01T13:42:58.884411Z",
+  "reported_model": "deepseek-v4.1-flash",
+  "status": "DELIVERED",
+  "text": "{\"findings\": [{\"path\": \"src/Client/ClientBaseHelpers.cpp\", \"start_line\": 331, \"end_line\": 335, \"side\": \"right\", \"category\": \"Security Vulnerability\", \"severity\": \"high\", \"comment\": \"colors[number_code_point_pos] is accessed without bounds checking. The number length is computed from code_point_pos, which is tracked separately from the actual UTF-8 positions in colors. The pre-existing code in this function explicitly notes that UTF8::seqLength and UTF8::countCodePoints are inconsistent for invalid UTF-8 (e.g. hex literals like x'A0', see the countCodePointsWithSeqLength comment and issue 83987), and elsewhere in this function (lines 433-434, 438-439) bounds are checked/colors.size() is used. If range.highlight == number contains multi-byte/invalid UTF-8, regular_number_before_decimal_code_point_first/last can exceed colors.size(), causing an out-of-bounds write and crash. The existing guard for round-bracket highlighting uses `if (highlight_pos < colors.size())` precisely for this reason. Add a bounds check before underlining.\"}, {\"path\": \"src/Client/ClientBaseHelpers.cpp\", \"start_line\": 291, \"end_line\": 317, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"The `-` case in the digit-group scanner does not reject numbers where `-` appears after digits (e.g. a malformed/exotic number token, or an exponent-like token). More importantly, minus is only tolerated at any position in the number, not just the leading position; e.g. any Highlight::number range that includes a `-` elsewhere would still be treated as a regular number, and first digit index may then be misaligned with the group boundaries. Restrict the skip of '-' to the very first code point of the range.\"}, {\"path\": \"src/Client/ClientBaseHelpers.cpp\", \"start_line\": 306, \"end_line\": 310, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"`is_regular_number_finished` is set on '.', but subsequent digits are silently ignored via the inner `if (!is_regular_number_finished)` check, while any non-digit, non-dot, non-minus character after the decimal makes `is_regular_number = false` and skips highlighting entirely. This means a legitimate number like `1.0000000001` highlights only the integer part (as intended), but `12345.6` still highlights digits before the decimal; however the digit-grouping is applied to the integer part even when the fractional part has an exponent-like or hex-like suffix that should have disqualified it, due to the ordering. The `is_regular_number_finished` guard should also stop parsing so that characters in the fractional part are not used to disable highlighting of an otherwise valid integer part.\"}, {\"path\": \"src/Client/ClientBaseHelpers.cpp\", \"start_line\": 293, \"end_line\": 296, \"side\": \"right\", \"category\": \"Maintainability and Readability\", \"severity\": \"low\", \"comment\": \"Empty branch for '-' and the unused `is_regular_number_finished`-then-ignore structure make the control flow hard to follow. Combining conditions into a single classification would be clearer.\"}, {\"path\": \"tests/queries/0_stateless/03777_highlight_digit_groups_in_format.reference\", \"start_line\": 42, \"end_line\": 44, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"The reference output shows `1_234_567_890` being grouped as `1`/`234`/`567`/`890` with underscores ignored, but the code comment at lines 313-315 explicitly says numbers like `1_000` are treated as unexpected and should not be highlighted. The `_` character is not numeric ASCII and not '.', so `is_regular_number` would be set to false for `1_234_567_890` and no grouping should occur. The expected output contradicts the implementation and would fail the test.\"}, {\"path\": \"tests/queries/0_stateless/03777_highlight_digit_groups_in_format.reference\", \"start_line\": 43, \"end_line\": 43, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"The expected output for `0x123456` shows underlined grouping on `1193046`, implying the parser outputs decimal 1193046 rather than the literal `0x123456`. However, grouping `1193046` requires it to be a regular decimal, and `0x...` in source would be flagged unexpected by the new code. The reference output does not match the input literal; this test expectation appears incorrect or at least needs to be verified.\"}, {\"path\": \"tests/queries/0_stateless/03777_highlight_digit_groups_in_format.reference\", \"start_line\": 44, \"end_line\": 44, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"low\", \"comment\": \"`1.23456e83` has `e` in the fractional part, which would set `is_regular_number = false` if the fractional part is still scanned after '.', yet the expected output shows no underline (as though disqualified). Meanwhile `-12345.000001` (lines 20, 24, ...) shows underlining of the integer part despite `000001` being after the decimal. The disambiguation between these cases relies on an implementation detail, but the reference shows integer-part grouping for one and none for the other, which depends on whether the guard stops scanning at '.'. These expectations are inconsistent with the code's `is_regular_number_finished` behavior and may not reflect actual output.\"}, {\"path\": \"src/Client/ClientBaseHelpers.cpp\", \"start_line\": 329, \"end_line\": 331, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"`for (int64_t offset = number_length - 4; offset >= 0; offset -= 3)` uses int64_t and a size_t computation; if number_length >= 5 this loop underlines positions first+(number_length-4), first+(number_length-7), etc. However `number_length` is size_t; `number_length - 4` is computed as size_t then converted to int64_t. For a huge (in practice impossible) number_length near SIZE_MAX this underflows, but practically safe. The loop condition `offset >= 0` is always true for int64_t, and offset is decremented by 3 starting from number_length-4. Since number_length-4 for number_length=5 is 1, then offset=-2 -> loop terminates, so the first digit is underlined (line 26 ref), but for number_length=8 it starts at 4 and then 1 and then -2, underlining positions first+4 and first+1. That matches the reference. But because offset is int64_t and decremented, do not use it as size_t without a guard; current cast `size_t number_code_point_pos = *first + offset` where offset can become negative only if loop didn't terminate. Condition offset>=0 handles it. Low risk but hard to verify.\"}]}",
+  "trace_visibility": "exposed",
+  "transport": "opencode-go-http",
+  "usage_raw": {
+    "completion_tokens": 1621,
+    "completion_tokens_details": {
+      "accepted_prediction_tokens": 0,
+      "audio_tokens": 0,
+      "reasoning_tokens": 0,
+      "rejected_prediction_tokens": 0
+    },
+    "cost": 0,
+    "opencode": {
+      "allowance": 0.00212859,
+      "billing_source": "go",
+      "list_cost": 0.00354765,
+      "tokens": {
+        "cache_read": 0,
+        "cache_write_1h": 0,
+        "cache_write_5m": 0,
+        "input": 17167,
+        "output": 1621,
+        "reasoning": 0
+      }
+    },
+    "prompt_tokens": 17167,
+    "prompt_tokens_details": {
+      "audio_tokens": 0,
+      "cache_creation_input_tokens": 0,
+      "cache_write_tokens": 0,
+      "cached_tokens": 0
+    },
+    "total_tokens": 18788
+  }
+}

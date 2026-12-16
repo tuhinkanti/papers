@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "tsl/src/compression/compression.c",
+   "start_line": 780,
+   "end_line": 781,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "build_column_map() and the compressed_column_metadata_attno() calls now resolve column numbers via settings->fd.compress_relid and settings->fd.relid instead of the compressed_table/uncompressed_table Relations that the caller actually writes to. Those Relations are no longer passed in, so the mapping depends on the catalog settings matching the output relation. In convert_to_hypercore_finish() and compress_and_swap_heap(), settings is fetched by conversionstate->relid / the original relid, while the writer targets compressed_rel / new_compressed_rel. If those differ (for example, a newly created compressed relation that is swapped in later), the attribute map is built from the wrong relation, so values can be written to the wrong compressed columns or metadata slots without an error. The PR should either pass the output TupleDesc-associated relation OID explicitly or assert that settings->fd.compress_relid equals RelationGetRelid(out_rel) at each call site."
+  },
+  {
+   "path": "tsl/src/compression/compression.c",
+   "start_line": 1392,
+   "end_line": 1396,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "build_decompressor() now sets count_compressed_attindex from the attribute map and only checks AttributeNumberIsValid(count_meta_attnum) with Assert(). In release builds, if the compressed relation lacks the _ts_meta_count column, count_meta_attnum stays InvalidAttrNumber, AttrNumberGetAttrOffset() yields -1, and later code that reads the count metadata (decompress_batch and related paths) indexes out of bounds on compressed_datums. Previously the code searched for the column at runtime during create_per_compressed_column(). This should be a hard check using Ensure() or elog(ERROR) so corrupted or mismatched catalogs fail cleanly in production builds."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 33978,
+ "output_tokens": 4342
+}

@@ -1,0 +1,26 @@
+{
+  "effort": "high",
+  "elapsed_seconds": 150.35768008232117,
+  "http_status": 200,
+  "input_tokens": 13111,
+  "model": "gpt-6.2-sol",
+  "output_tokens": 4918,
+  "reason": null,
+  "reasoning_text": "",
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 4124,
+  "recorded_at": "2026-12-01T07:15:09.824324Z",
+  "reported_model": "gpt-6.2-sol",
+  "response_id": "resp_0995e184e7858c5e016b0e736b055087d0aa4e4d22ef5ea7dd",
+  "status": "DELIVERED",
+  "text": "{\n  \"findings\": [\n    {\n      \"path\": \"vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a8_int8.py\",\n      \"start_line\": 95,\n      \"end_line\": 111,\n      \"side\": \"right\",\n      \"category\": \"Code Defect\",\n      \"severity\": \"high\",\n      \"comment\": \"Channel-wise W4A8 checkpoints now fail backend selection. This branch builds a key with float32 scales and `GroupShape(-1, 1)`, but `CPUExpertsInt4` only accepts bfloat16 group-wise keys. The generic key uses `GroupShape(1, -1)` and does not match the channel-wise key. Add a channel-wise key to the supported set to preserve the existing `group_size=-1` path.\"\n    },\n    {\n      \"path\": \"vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py\",\n      \"start_line\": 210,\n      \"end_line\": 214,\n      \"side\": \"right\",\n      \"category\": \"Code Defect\",\n      \"severity\": \"medium\",\n      \"comment\": \"The kernel group size describes the packed weights, but this code decides whether to pass `-1` using an activation quantization flag. The channel-wise weight configuration is encoded as `(-1, 1)`, which yields `1` in the non-token branch even though the packer expects the runtime to use `-1` for that layout. Decode the channel-wise marker from the weight configuration or carry the same explicit group size used for packing into the kernel call.\"\n    },\n    {\n      \"path\": \"tests/kernels/moe/test_cpu_int4_moe.py\",\n      \"start_line\": 160,\n      \"end_line\": 179,\n      \"side\": \"right\",\n      \"category\": \"Performance\",\n      \"severity\": \"medium\",\n      \"comment\": \"The reference dequantizes weights one scalar at a time through PyTorch. The largest configuration performs more than 75 million scalar iterations per case and is repeated eight times across token counts and seeds. Broadcast channel-wise scales and expand group-wise scales along the input dimension to dequantize each weight tensor in one vectorized operation.\"\n    },\n    {\n      \"path\": \"tests/kernels/moe/test_cpu_int4_moe.py\",\n      \"start_line\": 287,\n      \"end_line\": 292,\n      \"side\": \"right\",\n      \"category\": \"Code Defect\",\n      \"severity\": \"medium\",\n      \"comment\": \"The absolute tolerance of `0.02` is much larger than the expected output for these inputs. Normalizing activations by `sqrt(K)`, using weight scales below `0.01`, and disabling biases puts typical reference outputs around `1e-4` after the two projections and SwiGLU. An all-zero kernel result can therefore pass. Rescale the fixture or use an error bound tied to the reference output magnitude.\"\n    },\n    {\n      \"path\": \"tests/kernels/moe/test_cpu_int4_moe.py\",\n      \"start_line\": 273,\n      \"end_line\": 285,\n      \"side\": \"right\",\n      \"category\": \"Code Defect\",\n      \"severity\": \"medium\",\n      \"comment\": \"This test calls the native operator directly with weights packed by a test-local helper, so it never exercises the new oracle or `CPUExpertsInt4`. In particular, the channel-wise case passes `-1` straight to the operator and cannot catch the backend-selection or group-size dispatch regressions. Add an integration case that selects the backend, packs through the production converter, and runs the constructed monolithic kernel.\"\n    }\n  ]\n}",
+  "trace_visibility": "hidden_provider_reported",
+  "transport": "siwc_responses",
+  "usage_raw": {
+    "cached_tokens": 0,
+    "input_tokens": 13111,
+    "output_tokens": 4918,
+    "reasoning_tokens": 4124,
+    "total_tokens": 18029
+  }
+}

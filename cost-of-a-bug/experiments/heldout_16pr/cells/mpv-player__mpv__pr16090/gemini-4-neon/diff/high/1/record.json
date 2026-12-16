@@ -1,0 +1,86 @@
+{
+ "context": "diff",
+ "effort": "high",
+ "model": "gemini-4-neon",
+ "pr": "mpv-player__mpv#pr16090",
+ "rep": 1,
+ "status": "DELIVERED",
+ "reported_model": "gemini-4-neon-high",
+ "steps": [
+  "agent_response",
+  "user_input"
+ ],
+ "num_turns": 1,
+ "advertised_tools": 60,
+ "text": "{\"findings\": [{\"path\": \"filters/f_auto_filters.c\", \"start_line\": 396, \"end_line\": 403, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"When `vflip_process` inserts the `vflip` subfilter, it sets `p->target_vflip = 0` but never assigns `img->params.vflip = p->target_vflip` before calling `mp_subfilter_continue(&p->sub)` (unlike the fast path on lines 363-368). As a result, the first frame sent through the newly inserted `vflip` filter retains `img->params.vflip != 0` while subsequent frames have `0`, causing downstream consumers (such as `vo.c` `check_vo_caps` or a VO) to see a stale flip flag on the first frame and a parameter change on the second frame.\"}, {\"path\": \"filters/f_auto_filters.c\", \"start_line\": 380, \"end_line\": 384, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"`vflip_process` bypasses inserting the software `vflip` filter whenever `info && info->vflip` is true, without checking whether the VO can also handle `img->params.rotate` (`info->rotate90` and `img->params.rotate % 90 == 0`). Because `autovflip` runs before `autorotate` (`filters/f_output_chain.c`) and `video/mp_image.h` specifies that vertical flipping must happen before rotation, a video with both `vflip != 0` and a rotation that `autorotate` must perform in software (such as a non-90-degree angle from `video/mp_image.c` or a VO lacking `VO_CAP_ROTATE90`) will be rotated in software first and flipped by the VO afterward, producing the wrong orientation.\"}, {\"path\": \"video/out/vo_dmabuf_wayland.c\", \"start_line\": 713, \"end_line\": 713, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"The Wayland buffer transform calculation `img->params.rotate / 90 + 4 * !!img->params.vflip` uses the wrong `wl_output_transform` values for vertical flips. In the Wayland protocol, `WL_OUTPUT_TRANSFORM_FLIPPED` (4) is a horizontal flip (around a vertical axis), whereas a vertical flip is `WL_OUTPUT_TRANSFORM_FLIPPED_180` (6). Consequently, `vflip = 1, rotate = 0` is mapped to `4` (horizontal flip) instead of `6` (vertical flip), and `vflip = 1, rotate = 180` is mapped to `6` (vertical flip) instead of `4` (horizontal flip). When `vflip` is set, `rotate / 90` values `{0, 1, 2, 3}` should map to `{6, 5, 4, 7}` (i.e., `((2 - img->params.rotate / 90) & 3) + 4`).\"}, {\"path\": \"video/out/vo_dmabuf_wayland.c\", \"start_line\": 544, \"end_line\": 544, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"`vo_dmabuf_wayland.c` adds `vflip` handling in `resize()` and `wl_surface_set_buffer_transform()` (line 713), but never adds the newly introduced `VO_CAP_VFLIP` flag to its `vo_driver.caps`. Because `VO_CAP_VFLIP` is absent, `mp_output_chain_set_vo` sets `stream_info.vflip = false`, causing `autovflip` to try inserting the software `vflip` filter (which fails on dmabuf/hardware formats unsupported by sws) and `vo.c` `check_vo_caps` to log a warning that the VO does not support vertical flip.\"}, {\"path\": \"video/out/vo_gpu_next.c\", \"start_line\": 923, \"end_line\": 927, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"Implementing `vflip` via `params.distort_params` with `m = {{1, 0}, {0, -1}}` applies a vertical flip to the rendered output after frame rotation, violating the contract in `video/mp_image.h` that the image must be flipped vertically *before* rotating. When a video has both `vflip != 0` and `rotate = 90` or `270`, flipping vertically after rotation is equivalent to flipping horizontally before rotation, resulting in a 180-degree inverted image.\"}, {\"path\": \"video/out/gpu/video.c\", \"start_line\": 3755, \"end_line\": 3756, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"In the software upload path of `pass_upload_image`, calling `mp_image_vflip(mpi)` mutates the caller's `mpi` in place without clearing `mpi->params.vflip` (since `vflip` is newly added in this PR and `mp_image_vflip` is not updated). This leaves `mpi`'s pixel layout out of sync with `mpi->params.vflip` so any re-upload or other consumer of the same image will treat it as still needing a flip, and negating strides via `mp_image_vflip` is unsafe for GPU texture upload paths compared to setting the `texplane.flipped` flag as done in the hardware-decoding branch at line 3740.\"}]}\n",
+ "input_tokens": 15312,
+ "reasoning_tokens": 30146,
+ "output_tokens": 31505,
+ "usage_raw": {
+  "input_tokens": 15312,
+  "output_tokens": 31505,
+  "thinking_tokens": 30146,
+  "cache_read_tokens": 0,
+  "total_tokens": 46817
+ },
+ "reason": null,
+ "findings": [
+  {
+   "path": "filters/f_auto_filters.c",
+   "start_line": 396,
+   "end_line": 403,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "When `vflip_process` inserts the `vflip` subfilter, it sets `p->target_vflip = 0` but never assigns `img->params.vflip = p->target_vflip` before calling `mp_subfilter_continue(&p->sub)` (unlike the fast path on lines 363-368). As a result, the first frame sent through the newly inserted `vflip` filter retains `img->params.vflip != 0` while subsequent frames have `0`, causing downstream consumers (such as `vo.c` `check_vo_caps` or a VO) to see a stale flip flag on the first frame and a parameter change on the second frame."
+  },
+  {
+   "path": "filters/f_auto_filters.c",
+   "start_line": 380,
+   "end_line": 384,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`vflip_process` bypasses inserting the software `vflip` filter whenever `info && info->vflip` is true, without checking whether the VO can also handle `img->params.rotate` (`info->rotate90` and `img->params.rotate % 90 == 0`). Because `autovflip` runs before `autorotate` (`filters/f_output_chain.c`) and `video/mp_image.h` specifies that vertical flipping must happen before rotation, a video with both `vflip != 0` and a rotation that `autorotate` must perform in software (such as a non-90-degree angle from `video/mp_image.c` or a VO lacking `VO_CAP_ROTATE90`) will be rotated in software first and flipped by the VO afterward, producing the wrong orientation."
+  },
+  {
+   "path": "video/out/vo_dmabuf_wayland.c",
+   "start_line": 713,
+   "end_line": 713,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The Wayland buffer transform calculation `img->params.rotate / 90 + 4 * !!img->params.vflip` uses the wrong `wl_output_transform` values for vertical flips. In the Wayland protocol, `WL_OUTPUT_TRANSFORM_FLIPPED` (4) is a horizontal flip (around a vertical axis), whereas a vertical flip is `WL_OUTPUT_TRANSFORM_FLIPPED_180` (6). Consequently, `vflip = 1, rotate = 0` is mapped to `4` (horizontal flip) instead of `6` (vertical flip), and `vflip = 1, rotate = 180` is mapped to `6` (vertical flip) instead of `4` (horizontal flip). When `vflip` is set, `rotate / 90` values `{0, 1, 2, 3}` should map to `{6, 5, 4, 7}` (i.e., `((2 - img->params.rotate / 90) & 3) + 4`)."
+  },
+  {
+   "path": "video/out/vo_dmabuf_wayland.c",
+   "start_line": 544,
+   "end_line": 544,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`vo_dmabuf_wayland.c` adds `vflip` handling in `resize()` and `wl_surface_set_buffer_transform()` (line 713), but never adds the newly introduced `VO_CAP_VFLIP` flag to its `vo_driver.caps`. Because `VO_CAP_VFLIP` is absent, `mp_output_chain_set_vo` sets `stream_info.vflip = false`, causing `autovflip` to try inserting the software `vflip` filter (which fails on dmabuf/hardware formats unsupported by sws) and `vo.c` `check_vo_caps` to log a warning that the VO does not support vertical flip."
+  },
+  {
+   "path": "video/out/vo_gpu_next.c",
+   "start_line": 923,
+   "end_line": 927,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "Implementing `vflip` via `params.distort_params` with `m = {{1, 0}, {0, -1}}` applies a vertical flip to the rendered output after frame rotation, violating the contract in `video/mp_image.h` that the image must be flipped vertically *before* rotating. When a video has both `vflip != 0` and `rotate = 90` or `270`, flipping vertically after rotation is equivalent to flipping horizontally before rotation, resulting in a 180-degree inverted image."
+  },
+  {
+   "path": "video/out/gpu/video.c",
+   "start_line": 3755,
+   "end_line": 3756,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "In the software upload path of `pass_upload_image`, calling `mp_image_vflip(mpi)` mutates the caller's `mpi` in place without clearing `mpi->params.vflip` (since `vflip` is newly added in this PR and `mp_image_vflip` is not updated). This leaves `mpi`'s pixel layout out of sync with `mpi->params.vflip` so any re-upload or other consumer of the same image will treat it as still needing a flip, and negating strides via `mp_image_vflip` is unsafe for GPU texture upload paths compared to setting the `texplane.flipped` flag as done in the hardware-decoding branch at line 3740."
+  }
+ ],
+ "parse_error": null,
+ "wall_seconds": 257.850576877594,
+ "packet_sha256": "8ccd1c30c6599fe6ef2610f2a59de91425cd455a382a6471455d81e87114dcca"
+}

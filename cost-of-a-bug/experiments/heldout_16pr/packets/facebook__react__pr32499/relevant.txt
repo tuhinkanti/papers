@@ -1,0 +1,793 @@
+# Pull Request Under Review
+- Repository: facebook/react
+- Language: JavaScript
+- PR Number: #32499
+- Title: (unavailable)
+- Base Commit: 99563e91736e9de473c4865d5cb6fd9eb1a26bcb
+- Review Commit: b045f18e378341876ee69e729fc855cab501c3cd
+
+## Unified Diff
+```diff
+diff --git a/packages/react-devtools-shared/src/backend/fiber/renderer.js b/packages/react-devtools-shared/src/backend/fiber/renderer.js
+index ef8bac0..3ad1b7b 100644
+--- a/packages/react-devtools-shared/src/backend/fiber/renderer.js
++++ b/packages/react-devtools-shared/src/backend/fiber/renderer.js
+@@ -146,6 +146,7 @@ import type {
+ import type {Source} from 'react-devtools-shared/src/shared/types';
+ import {getSourceLocationByFiber} from './DevToolsFiberComponentStack';
+ import {formatOwnerStack} from '../shared/DevToolsOwnerStack';
++import {ActivityComponent} from 'react-reconciler/src/ReactWorkTags';
+ 
+ // Kinds
+ const FIBER_INSTANCE = 0;
+@@ -385,6 +386,7 @@ export function getInternalReactConstants(version: string): {
+       YieldComponent: -1, // Removed
+       Throw: 29,
+       ViewTransitionComponent: 30, // Experimental
++      ActivityComponent: 31,
+     };
+   } else if (gte(version, '17.0.0-alpha')) {
+     ReactTypeOfWork = {
+@@ -421,6 +423,7 @@ export function getInternalReactConstants(version: string): {
+       YieldComponent: -1, // Removed
+       Throw: -1, // Doesn't exist yet
+       ViewTransitionComponent: -1, // Doesn't exist yet
++      ActivityComponent: -1, // Doesn't exist yet
+     };
+   } else if (gte(version, '16.6.0-beta.0')) {
+     ReactTypeOfWork = {
+@@ -457,6 +460,7 @@ export function getInternalReactConstants(version: string): {
+       YieldComponent: -1, // Removed
+       Throw: -1, // Doesn't exist yet
+       ViewTransitionComponent: -1, // Doesn't exist yet
++      ActivityComponent: -1, // Doesn't exist yet
+     };
+   } else if (gte(version, '16.4.3-alpha')) {
+     ReactTypeOfWork = {
+@@ -493,6 +497,7 @@ export function getInternalReactConstants(version: string): {
+       YieldComponent: -1, // Removed
+       Throw: -1, // Doesn't exist yet
+       ViewTransitionComponent: -1, // Doesn't exist yet
++      ActivityComponent: -1, // Doesn't exist yet
+     };
+   } else {
+     ReactTypeOfWork = {
+@@ -529,6 +534,7 @@ export function getInternalReactConstants(version: string): {
+       YieldComponent: 9,
+       Throw: -1, // Doesn't exist yet
+       ViewTransitionComponent: -1, // Doesn't exist yet
++      ActivityComponent: -1, // Doesn't exist yet
+     };
+   }
+   // **********************************************************
+@@ -622,6 +628,8 @@ export function getInternalReactConstants(version: string): {
+     }
+ 
+     switch (tag) {
++      case ActivityComponent:
++        return 'Activity';
+       case CacheComponent:
+         return 'Cache';
+       case ClassComponent:
+@@ -1480,6 +1488,7 @@ export function attach(
+         return true;
+       case HostPortal:
+       case HostText:
++      case ActivityComponent:
+       case LegacyHiddenComponent:
+       case OffscreenComponent:
+       case Throw:
+diff --git a/packages/react-devtools-shared/src/backend/types.js b/packages/react-devtools-shared/src/backend/types.js
+index 7b0d801..56fb9a8 100644
+--- a/packages/react-devtools-shared/src/backend/types.js
++++ b/packages/react-devtools-shared/src/backend/types.js
+@@ -77,6 +77,7 @@ export type WorkTagMap = {
+   YieldComponent: WorkTag,
+   Throw: WorkTag,
+   ViewTransitionComponent: WorkTag,
++  ActivityComponent: WorkTag,
+ };
+ 
+ export type HostInstance = Object;
+diff --git a/packages/react-reconciler/src/ReactFiber.js b/packages/react-reconciler/src/ReactFiber.js
+index 1ebe08b..c963809 100644
+--- a/packages/react-reconciler/src/ReactFiber.js
++++ b/packages/react-reconciler/src/ReactFiber.js
+@@ -72,6 +72,7 @@ import {
+   TracingMarkerComponent,
+   Throw,
+   ViewTransitionComponent,
++  ActivityComponent,
+ } from './ReactWorkTags';
+ import {OffscreenVisible} from './ReactFiberActivityComponent';
+ import {getComponentNameFromOwner} from 'react-reconciler/src/getComponentNameFromFiber';
+@@ -108,6 +109,7 @@ import {
+   REACT_TRACING_MARKER_TYPE,
+   REACT_ELEMENT_TYPE,
+   REACT_VIEW_TRANSITION_TYPE,
++  REACT_ACTIVITY_TYPE,
+ } from 'shared/ReactSymbols';
+ import {TransitionTracingMarker} from './ReactFiberTracingMarkerComponent';
+ import {
+@@ -595,6 +597,8 @@ export function createFiberFromTypeAndProps(
+     }
+   } else {
+     getTag: switch (type) {
++      case REACT_ACTIVITY_TYPE:
++        return createFiberFromActivity(pendingProps, mode, lanes, key);
+       case REACT_FRAGMENT_TYPE:
+         return createFiberFromFragment(pendingProps.children, mode, lanes, key);
+       case REACT_STRICT_MODE_TYPE:
+@@ -874,6 +878,17 @@ export function createFiberFromOffscreen(
+   fiber.stateNode = primaryChildInstance;
+   return fiber;
+ }
++export function createFiberFromActivity(
++  pendingProps: OffscreenProps,
++  mode: TypeOfMode,
++  lanes: Lanes,
++  key: null | string,
++): Fiber {
++  const fiber = createFiber(ActivityComponent, pendingProps, key, mode);
++  fiber.elementType = REACT_ACTIVITY_TYPE;
++  fiber.lanes = lanes;
++  return fiber;
++}
+ 
+ export function createFiberFromViewTransition(
+   pendingProps: ViewTransitionProps,
+diff --git a/packages/react-reconciler/src/ReactFiberBeginWork.js b/packages/react-reconciler/src/ReactFiberBeginWork.js
+index 6f4acf9..bea69b2 100644
+--- a/packages/react-reconciler/src/ReactFiberBeginWork.js
++++ b/packages/react-reconciler/src/ReactFiberBeginWork.js
+@@ -77,6 +77,7 @@ import {
+   TracingMarkerComponent,
+   Throw,
+   ViewTransitionComponent,
++  ActivityComponent,
+ } from './ReactWorkTags';
+ import {
+   NoFlags,
+@@ -867,6 +868,46 @@ function deferHiddenOffscreenComponent(
+ // fork the function.
+ const updateLegacyHiddenComponent = updateOffscreenComponent;
+ 
++function updateActivityComponent(
++  current: null | Fiber,
++  workInProgress: Fiber,
++  renderLanes: Lanes,
++) {
++  const nextProps = workInProgress.pendingProps;
++  const nextChildren = nextProps.children;
++  const nextMode = nextProps.mode;
++  const mode = workInProgress.mode;
++  const offscreenChildProps: OffscreenProps = {
++    mode: nextMode,
++    children: nextChildren,
++  };
++
++  if (current === null) {
++    const primaryChildFragment = mountWorkInProgressOffscreenFiber(
++      offscreenChildProps,
++      mode,
++      renderLanes,
++    );
++    primaryChildFragment.ref = workInProgress.ref;
++    workInProgress.child = primaryChildFragment;
++    primaryChildFragment.return = workInProgress;
++
++    return primaryChildFragment;
++  } else {
++    const currentChild: Fiber = (current.child: any);
++
++    const primaryChildFragment = updateWorkInProgressOffscreenFiber(
++      currentChild,
++      offscreenChildProps,
++    );
++
++    primaryChildFragment.ref = workInProgress.ref;
++    workInProgress.child = primaryChildFragment;
++    primaryChildFragment.return = workInProgress;
++    return primaryChildFragment;
++  }
++}
++
+ function updateCacheComponent(
+   current: Fiber | null,
+   workInProgress: Fiber,
+@@ -4024,6 +4065,9 @@ function beginWork(
+       }
+       break;
+     }
++    case ActivityComponent: {
++      return updateActivityComponent(current, workInProgress, renderLanes);
++    }
+     case OffscreenComponent: {
+       return updateOffscreenComponent(current, workInProgress, renderLanes);
+     }
+diff --git a/packages/react-reconciler/src/ReactFiberCompleteWork.js b/packages/react-reconciler/src/ReactFiberCompleteWork.js
+index 89012e7..dc8e9a1 100644
+--- a/packages/react-reconciler/src/ReactFiberCompleteWork.js
++++ b/packages/react-reconciler/src/ReactFiberCompleteWork.js
+@@ -76,6 +76,7 @@ import {
+   TracingMarkerComponent,
+   Throw,
+   ViewTransitionComponent,
++  ActivityComponent,
+ } from './ReactWorkTags';
+ import {NoMode, ConcurrentMode, ProfileMode} from './ReactTypeOfMode';
+ import {
+@@ -959,6 +960,7 @@ function completeWork(
+       }
+       // Fallthrough
+     }
++    case ActivityComponent:
+     case LazyComponent:
+     case SimpleMemoComponent:
+     case FunctionComponent:
+diff --git a/packages/react-reconciler/src/ReactWorkTags.js b/packages/react-reconciler/src/ReactWorkTags.js
+index 5de62eb..4b01934 100644
+--- a/packages/react-reconciler/src/ReactWorkTags.js
++++ b/packages/react-reconciler/src/ReactWorkTags.js
+@@ -38,7 +38,8 @@ export type WorkTag =
+   | 27
+   | 28
+   | 29
+-  | 30;
++  | 30
++  | 31;
+ 
+ export const FunctionComponent = 0;
+ export const ClassComponent = 1;
+@@ -69,3 +70,4 @@ export const HostSingleton = 27;
+ export const IncompleteFunctionComponent = 28;
+ export const Throw = 29;
+ export const ViewTransitionComponent = 30;
++export const ActivityComponent = 31;
+diff --git a/packages/react-reconciler/src/getComponentNameFromFiber.js b/packages/react-reconciler/src/getComponentNameFromFiber.js
+index 04ad072..670475c 100644
+--- a/packages/react-reconciler/src/getComponentNameFromFiber.js
++++ b/packages/react-reconciler/src/getComponentNameFromFiber.js
+@@ -47,6 +47,7 @@ import {
+   TracingMarkerComponent,
+   Throw,
+   ViewTransitionComponent,
++  ActivityComponent,
+ } from 'react-reconciler/src/ReactWorkTags';
+ import getComponentNameFromType from 'shared/getComponentNameFromType';
+ import {REACT_STRICT_MODE_TYPE} from 'shared/ReactSymbols';
+@@ -85,6 +86,8 @@ export function getComponentNameFromOwner(
+ export default function getComponentNameFromFiber(fiber: Fiber): string | null {
+   const {tag, type} = fiber;
+   switch (tag) {
++    case ActivityComponent:
++      return 'Activity';
+     case CacheComponent:
+       return 'Cache';
+     case ContextConsumer:
+diff --git a/packages/react-server/src/ReactFizzServer.js b/packages/react-server/src/ReactFizzServer.js
+index 041ef31..cc41734 100644
+--- a/packages/react-server/src/ReactFizzServer.js
++++ b/packages/react-server/src/ReactFizzServer.js
+@@ -154,6 +154,7 @@ import {
+   REACT_OFFSCREEN_TYPE,
+   REACT_POSTPONE_TYPE,
+   REACT_VIEW_TRANSITION_TYPE,
++  REACT_ACTIVITY_TYPE,
+ } from 'shared/ReactSymbols';
+ import ReactSharedInternals from 'shared/ReactSharedInternals';
+ import {
+@@ -2261,6 +2262,7 @@ function renderElement(
+       task.keyPath = prevKeyPath;
+       return;
+     }
++    case REACT_ACTIVITY_TYPE:
+     case REACT_OFFSCREEN_TYPE: {
+       renderOffscreen(request, task, keyPath, props);
+       return;
+diff --git a/packages/react/src/ReactClient.js b/packages/react/src/ReactClient.js
+index 33175a9..b48a3cd 100644
+--- a/packages/react/src/ReactClient.js
++++ b/packages/react/src/ReactClient.js
+@@ -15,7 +15,7 @@ import {
+   REACT_SUSPENSE_TYPE,
+   REACT_SUSPENSE_LIST_TYPE,
+   REACT_LEGACY_HIDDEN_TYPE,
+-  REACT_OFFSCREEN_TYPE,
++  REACT_ACTIVITY_TYPE,
+   REACT_SCOPE_TYPE,
+   REACT_TRACING_MARKER_TYPE,
+   REACT_VIEW_TRANSITION_TYPE,
+@@ -116,7 +116,7 @@ export {
+   useDeferredValue,
+   REACT_SUSPENSE_LIST_TYPE as unstable_SuspenseList,
+   REACT_LEGACY_HIDDEN_TYPE as unstable_LegacyHidden,
+-  REACT_OFFSCREEN_TYPE as unstable_Activity,
++  REACT_ACTIVITY_TYPE as unstable_Activity,
+   getCacheForType as unstable_getCacheForType,
+   useCacheRefresh as unstable_useCacheRefresh,
+   use,
+diff --git a/packages/shared/ReactSymbols.js b/packages/shared/ReactSymbols.js
+index fc58935..1fd00cd 100644
+--- a/packages/shared/ReactSymbols.js
++++ b/packages/shared/ReactSymbols.js
+@@ -34,6 +34,7 @@ export const REACT_MEMO_TYPE: symbol = Symbol.for('react.memo');
+ export const REACT_LAZY_TYPE: symbol = Symbol.for('react.lazy');
+ export const REACT_SCOPE_TYPE: symbol = Symbol.for('react.scope');
+ export const REACT_OFFSCREEN_TYPE: symbol = Symbol.for('react.offscreen');
++export const REACT_ACTIVITY_TYPE: symbol = Symbol.for('react.activity');
+ export const REACT_LEGACY_HIDDEN_TYPE: symbol = Symbol.for(
+   'react.legacy_hidden',
+ );
+diff --git a/packages/shared/isValidElementType.js b/packages/shared/isValidElementType.js
+index cea90ae..df977ac 100644
+--- a/packages/shared/isValidElementType.js
++++ b/packages/shared/isValidElementType.js
+@@ -24,6 +24,7 @@ import {
+   REACT_OFFSCREEN_TYPE,
+   REACT_TRACING_MARKER_TYPE,
+   REACT_VIEW_TRANSITION_TYPE,
++  REACT_ACTIVITY_TYPE,
+ } from 'shared/ReactSymbols';
+ import {
+   enableScopeAPI,
+@@ -50,6 +51,7 @@ export default function isValidElementType(type: mixed): boolean {
+     type === REACT_SUSPENSE_TYPE ||
+     type === REACT_SUSPENSE_LIST_TYPE ||
+     (enableLegacyHidden && type === REACT_LEGACY_HIDDEN_TYPE) ||
++    type === REACT_ACTIVITY_TYPE ||
+     type === REACT_OFFSCREEN_TYPE ||
+     (enableScopeAPI && type === REACT_SCOPE_TYPE) ||
+     (enableTransitionTracing && type === REACT_TRACING_MARKER_TYPE) ||
+
+```
+
+## Source excerpt: packages/react-devtools-shared/src/backend/fiber/renderer.js (line 116)
+import {getStyleXData} from '../StyleX/utils';
+import {createProfilingHooks} from '../profilingHooks';
+
+import type {GetTimelineData, ToggleProfilingStatus} from '../profilingHooks';
+import type {Fiber, FiberRoot} from 'react-reconciler/src/ReactInternalTypes';
+import type {
+  ChangeDescription,
+  CommitDataBackend,
+  DevToolsHook,
+  InspectedElement,
+  InspectedElementPayload,
+  InstanceAndStyle,
+  HostInstance,
+  PathFrame,
+  PathMatch,
+  ProfilingDataBackend,
+  ProfilingDataForRootBackend,
+  ReactRenderer,
+  RendererInterface,
+  SerializedElement,
+  WorkTagMap,
+  CurrentDispatcherRef,
+  LegacyDispatcherRef,
+  ProfilingSettings,
+} from '../types';
+import type {
+  ComponentFilter,
+  ElementType,
+  Plugins,
+} from 'react-devtools-shared/src/frontend/types';
+import type {Source} from 'react-devtools-shared/src/shared/types';
+import {getSourceLocationByFiber} from './DevToolsFiberComponentStack';
+import {formatOwnerStack} from '../shared/DevToolsOwnerStack';
+import {ActivityComponent} from 'react-reconciler/src/ReactWorkTags';
+
+// Kinds
+const FIBER_INSTANCE = 0;
+const VIRTUAL_INSTANCE = 1;
+const FILTERED_FIBER_INSTANCE = 2;
+
+// This type represents a stateful instance of a Client Component i.e. a Fiber pair.
+// These instances also let us track stateful DevTools meta data like id and warnings.
+type FiberInstance = {
+  kind: 0,
+  id: number,
+  parent: null | DevToolsInstance,
+  firstChild: null | DevToolsInstance,
+  nextSibling: null | DevToolsInstance,
+  source: null | string | Error | Source, // source location of this component function, or owned child stack
+  logCount: number, // total number of errors/warnings last seen
+  treeBaseDuration: number, // the profiled time of the last render of this subtree
+  data: Fiber, // one of a Fiber pair
+};
+
+function createFiberInstance(fiber: Fiber): FiberInstance {
+  return {
+    kind: FIBER_INSTANCE,
+    id: getUID(),
+    parent: null,
+    firstChild: null,
+    nextSibling: null,
+    source: null,
+    logCount: 0,
+    treeBaseDuration: 0,
+    data: fiber,
+  };
+}
+
+type FilteredFiberInstance = {
+  kind: 2,
+  // We exclude id from the type to get errors if we try to access it.
+  // However it is still in the object to preserve hidden class.
+  // id: number,
+  parent: null | DevToolsInstance,
+  firstChild: null | DevToolsInstance,
+  nextSibling: null | DevToolsInstance,
+  source: null | string | Error | Source, // always null here.
+  logCount: number, // total number of errors/warnings last seen
+  treeBaseDuration: number, // the profiled time of the last render of this subtree
+  data: Fiber, // one of a Fiber pair
+};
+
+// This is used to represent a filtered Fiber but still lets us find its host instance.
+function createFilteredFiberInstance(fiber: Fiber): FilteredFiberInstance {
+  return ({
+    kind: FILTERED_FIBER_INSTANCE,
+    id: 0,
+    parent: null,
+    firstChild: null,
+    nextSibling: null,
+    source: null,
+    logCount: 0,
+    treeBaseDuration: 0,
+    data: fiber,
+  }: any);
+}
+
+// This type represents a stateful instance of a Server Component or a Component
+// that gets optimized away - e.g. call-through without creating a Fiber.
+// It's basically a virtual Fiber. This is not a semantic concept in React.
+// It only exists as a virtual concept to let the same Element in the DevTools
+// persist. To be selectable separately from all ReactComponentInfo and overtime.
+type VirtualInstance = {
+  kind: 1,
+  id: number,
+  parent: null | DevToolsInstance,
+  firstChild: null | DevToolsInstance,
+  nextSibling: null | DevToolsInstance,
+  source: null | string | Error | Source, // source location of this server component, or owned child stack
+  logCount: number, // total number of errors/warnings last seen
+  treeBaseDuration: number, // the profiled time of the last render of this subtree
+  // The latest info for this instance. This can be updated over time and the
+  // same info can appear in more than once ServerComponentInstance.
+  data: ReactComponentInfo,
+};
+
+function createVirtualInstance(
+  debugEntry: ReactComponentInfo,
+): VirtualInstance {
+  return {
+    kind: VIRTUAL_INSTANCE,
+    id: getUID(),
+    parent: null,
+    firstChild: null,
+    nextSibling: null,
+    source: null,
+    logCount: 0,
+    treeBaseDuration: 0,
+    data: debugEntry,
+  };
+}
+
+type DevToolsInstance = FiberInstance | VirtualInstance | FilteredFiberInstance;
+
+type getDisplayNameForFiberType = (fiber: Fiber) => string | null;
+type getTypeSymbolType = (type: any) => symbol | number;
+
+type ReactPriorityLevelsType = {
+  ImmediatePriority: number,
+  UserBlockingPriority: number,
+  NormalPriority: number,
+  LowPriority: number,
+  IdlePriority: number,
+  NoPriority: number,
+};
+
+export function getDispatcherRef(renderer: {
+  +currentDispatcherRef?: LegacyDispatcherRef | CurrentDispatcherRef,
+  ...
+}): void | CurrentDispatcherRef {
+  if (renderer.currentDispatcherRef === undefined) {
+    return undefined;
+  }
+  const injectedRef = renderer.currentDispatcherRef;
+  if (
+    typeof injectedRef.H === 'undefined' &&
+    typeof injectedRef.current !== 'undefined'
+  ) {
+    // We got a legacy dispatcher injected, let's create a wrapper proxy to translate.
+    return {
+      get H() {
+        return (injectedRef: any).current;
+      },
+      set H(value) {
+        (injectedRef: any).current = value;
+      },
+    };
+  }
+  return (injectedRef: any);
+}
+
+function getFiberFlags(fiber: Fiber): number {
+  // The name of this field changed from "effectTag" to "flags"
+  return fiber.flags !== undefined ? fiber.flags : (fiber: any).effectTag;
+}
+
+// Some environments (e.g. React Native / Hermes) don't support the performance API yet.
+const getCurrentTime =
+  // $FlowFixMe[method-unbinding]
+  typeof performance === 'object' && typeof performance.now === 'function'
+    ? () => performance.now()
+    : () => Date.now();
+
+export function getInternalReactConstants(version: string): {
+  getDisplayNameForFiber: getDisplayNameForFiberType,
+  getTypeSymbol: getTypeSymbolType,
+  ReactPriorityLevels: ReactPriorityLeve
+## Source excerpt: packages/react-devtools-shared/src/backend/utils/index.js (line 1)
+/**
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @flow
+ */
+
+import {compareVersions} from 'compare-versions';
+import {dehydrate} from 'react-devtools-shared/src/hydration';
+import isArray from 'shared/isArray';
+
+import type {Source} from 'react-devtools-shared/src/shared/types';
+import type {DehydratedData} from 'react-devtools-shared/src/frontend/types';
+
+export {default as formatWithStyles} from './formatWithStyles';
+export {default as formatConsoleArguments} from './formatConsoleArguments';
+
+// TODO: update this to the first React version that has a corresponding DevTools backend
+const FIRST_DEVTOOLS_BACKEND_LOCKSTEP_VER = '999.9.9';
+export function hasAssignedBackend(version?: string): boolean {
+  if (version == null || version === '') {
+    return false;
+  }
+  return gte(version, FIRST_DEVTOOLS_BACKEND_LOCKSTEP_VER);
+}
+
+export function cleanForBridge(
+  data: Object | null,
+  isPathAllowed: (path: Array<string | number>) => boolean,
+  path: Array<string | number> = [],
+): DehydratedData | null {
+  if (data !== null) {
+    const cleanedPaths: Array<Array<string | number>> = [];
+    const unserializablePaths: Array<Array<string | number>> = [];
+    const cleanedData = dehydrate(
+      data,
+      cleanedPaths,
+      unserializablePaths,
+      path,
+      isPathAllowed,
+    );
+
+    return {
+      data: cleanedData,
+      cleaned: cleanedPaths,
+      unserializable: unserializablePaths,
+    };
+  } else {
+    return null;
+  }
+}
+
+export function copyWithDelete(
+  obj: Object | Array<any>,
+  path: Array<string | number>,
+  index: number = 0,
+): Object | Array<any> {
+  const key = path[index];
+  const updated = isArray(obj) ? obj.slice() : {...obj};
+  if (index + 1 === path.length) {
+    if (isArray(updated)) {
+      updated.splice(((key: any): number), 1);
+    } else {
+      delete updated[key];
+    }
+  } else {
+    // $FlowFixMe[incompatible-use] number or string is fine here
+    updated[key] = copyWithDelete(obj[key], path, index + 1);
+  }
+  return updated;
+}
+
+// This function expects paths to be the same except for the final value.
+// e.g. ['path', 'to', 'foo'] and ['path', 'to', 'bar']
+export function copyWithRename(
+  obj: Object | Array<any>,
+  oldPath: Array<string | number>,
+  newPath: Array<string | number>,
+  index: number = 0,
+): Object | Array<any> {
+  const oldKey = oldPath[index];
+  const updated = isArray(obj) ? obj.slice() : {...obj};
+  if (index + 1 === oldPath.length) {
+    const newKey = newPath[index];
+    // $FlowFixMe[incompatible-use] number or string is fine here
+    updated[newKey] = updated[oldKey];
+    if (isArray(updated)) {
+      updated.splice(((oldKey: any): number), 1);
+    } else {
+      delete updated[oldKey];
+    }
+  } else {
+    // $FlowFixMe[incompatible-use] number or string is fine here
+    updated[oldKey] = copyWithRename(obj[oldKey], oldPath, newPath, index + 1);
+  }
+  return updated;
+}
+
+export function copyWithSet(
+  obj: Object | Array<any>,
+  path: Array<string | number>,
+  value: any,
+  index: number = 0,
+): Object | Array<any> {
+  if (index >= path.length) {
+    return value;
+  }
+  const key = path[index];
+  const updated = isArray(obj) ? obj.slice() : {...obj};
+  // $FlowFixMe[incompatible-use] number or string is fine here
+  updated[key] = copyWithSet(obj[key], path, value, index + 1);
+  return updated;
+}
+
+export function getEffectDurations(root: Object): {
+  effectDuration: any | null,
+  passiveEffectDuration: any | null,
+} {
+  // Profiling durations are only available for certain builds.
+  // If available, they'll be stored on the HostRoot.
+  let effectDuration = null;
+  let passiveEffectDuration = null;
+  const hostRoot = root.current;
+  if (hostRoot != null) {
+    const stateNode = hostRoot.stateNode;
+    if (stateNode != null) {
+      effectDuration =
+        stateNode.effectDuration != null ? stateNode.effectDuration : null;
+      passiveEffectDuration =
+        stateNode.passiveEffectDuration != null
+          ? stateNode.passiveEffectDuration
+          : null;
+    }
+  }
+  return {effectDuration, passiveEffectDuration};
+}
+
+export function serializeToString(data: any): string {
+  if (data === undefined) {
+    return 'undefined';
+  }
+
+  if (typeof data === 'function') {
+    return data.toString();
+  }
+
+  const cache = new Set<mixed>();
+  // Use a custom replacer function to protect against circular references.
+  return JSON.stringify(
+    data,
+    (key: string, value: any) => {
+      if (typeof value === 'object' && value !== null) {
+        if (cache.has(value)) {
+          return;
+        }
+        cache.add(value);
+      }
+      if (typeof value === 'bigint') {
+        return value.toString() + 'n';
+      }
+      return value;
+    },
+    2,
+  );
+}
+
+function safeToString(val: any): string {
+  try {
+    return String(val);
+  } catch (err) {
+    if (typeof val === 'object') {
+      // An object with no prototype and no `[Symbol.toPrimitive]()`, `toString()`, and `valueOf()` methods would throw.
+      // See https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String#string_coercion
+      return '[object Object]';
+    }
+    throw err;
+  }
+}
+
+// based on https://github.com/tmpfs/format-util/blob/0e62d430efb0a1c51448709abd3e2406c14d8401/format.js#L1
+// based on https://developer.mozilla.org/en-US/docs/Web/API/console#Using_string_substitutions
+// Implements s, d, i and f placeholders
+export function formatConsoleArgumentsToSingleString(
+  maybeMessage: any,
+  ...inputArgs: $ReadOnlyArray<any>
+): string {
+  const args = inputArgs.slice();
+
+  let formatted: string = safeToString(maybeMessage);
+
+  // If the first argument is a string, check for substitutions.
+  if (typeof maybeMessage === 'string') {
+    if (args.length) {
+      const REGEXP = /(%?)(%([jds]))/g;
+
+      // $FlowFixMe[incompatible-call]
+      formatted = formatted.replace(REGEXP, (match, escaped, ptn, fla
+## Source excerpt: packages/react-devtools-shared/src/constants.js (line 1)
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @flow
+ */
+
+export const CHROME_WEBSTORE_EXTENSION_ID = 'fmkadmapgofadopljbjfkapdkoienihi';
+export const INTERNAL_EXTENSION_ID = 'dnjnjgbfilfphmojnmhliehogmojhclc';
+export const LOCAL_EXTENSION_ID = 'ikiahnapldjmdmpkmfhjdjilojjhgcbf';
+
+// Flip this flag to true to enable verbose console debug logging.
+export const __DEBUG__ = false;
+
+// Flip this flag to true to enable performance.mark() and performance.measure() timings.
+export const __PERFORMANCE_PROFILE__ = false;
+
+export const TREE_OPERATION_ADD = 1;
+export const TREE_OPERATION_REMOVE = 2;
+export const TREE_OPERATION_REORDER_CHILDREN = 3;
+export const TREE_OPERATION_UPDATE_TREE_BASE_DURATION = 4;
+export const TREE_OPERATION_UPDATE_ERRORS_OR_WARNINGS = 5;
+export const TREE_OPERATION_REMOVE_ROOT = 6;
+export const TREE_OPERATION_SET_SUBTREE_MODE = 7;
+
+export const PROFILING_FLAG_BASIC_SUPPORT = 0b01;
+export const PROFILING_FLAG_TIMELINE_SUPPORT = 0b10;
+
+export const LOCAL_STORAGE_DEFAULT_TAB_KEY = 'React::DevTools::defaultTab';
+export const LOCAL_STORAGE_COMPONENT_FILTER_PREFERENCES_KEY =
+  'React::DevTools::componentFilters';
+export const SESSION_STORAGE_LAST_SELECTION_KEY =
+  'React::DevTools::lastSelection';
+export const LOCAL_STORAGE_OPEN_IN_EDITOR_URL =
+  'React::DevTools::openInEditorUrl';
+export const LOCAL_STORAGE_OPEN_IN_EDITOR_URL_PRESET =
+  'React::DevTools::openInEditorUrlPreset';
+export const LOCAL_STORAGE_PARSE_HOOK_NAMES_KEY =
+  'React::DevTools::parseHookNames';
+export const SESSION_STORAGE_RECORD_CHANGE_DESCRIPTIONS_KEY =
+  'React::DevTools::recordChangeDescriptions';
+export const SESSION_STORAGE_RECORD_TIMELINE_KEY =
+  'React::DevTools::recordTimeline';
+export const SESSION_STORAGE_RELOAD_AND_PROFILE_KEY =
+  'React::DevTools::reloadAndProfile';
+export const LOCAL_STORAGE_BROWSER_THEME = 'React::DevTools::theme';
+export const LOCAL_STORAGE_TRACE_UPDATES_ENABLED_KEY =
+  'React::DevTools::traceUpdatesEnabled';
+export const LOCAL_STORAGE_SUPPORTS_PROFILING_KEY =
+  'React::DevTools::supportsProfiling';
+
+export const PROFILER_EXPORT_VERSION = 5;
+
+export const FIREFOX_CONSOLE_DIMMING_COLOR = 'color: rgba(124, 124, 124, 0.75)';
+export const ANSI_STYLE_DIMMING_TEMPLATE = '\x1b[2;38;2;124;124;124m%s\x1b[0m';
+export const ANSI_STYLE_DIMMING_TEMPLATE_WITH_COMPONENT_STACK =
+  '\x1b[2;38;2;124;124;124m%s %o\x1b[0m';

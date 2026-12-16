@@ -1,0 +1,62 @@
+{
+ "one_low": [
+  {
+   "path": "vllm/model_executor/models/qwen2_vl.py",
+   "start_line": 822,
+   "end_line": 823,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The hardcoded per-item token maxima (16384 image, 98304 video) are returned regardless of the model's config, the processor's min_pixels/max_pixels overrides, or the profiling seq_len and mm_counts. They also ignore the old profiling path, which capped video at _MAX_FRAMES_PER_VIDEO and the requested limits. The video value is very likely far larger than what profiling actually produced. Per-modality limits are not applied either, and Qwen2.5-VL and other subclasses that inherit this info class get the same constants. The result can be wrong encoder-budget and memory-profiling numbers: over-reserved cache and scheduler budget, or OOM and under-reservation when users raise max_pixels. Compute the values from the processor's max_pixels and the patch/merge sizes, or from the config."
+  },
+  {
+   "path": "vllm/multimodal/profiling.py",
+   "start_line": 256,
+   "end_line": 258,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "low",
+   "comment": "The early return bypasses _get_dummy_mm_inputs, so the profiler no longer checks that seq_len and mm_counts are consistent with the dummy inputs. It also returns the model-provided mapping as is, with no filtering to modalities that have a nonzero limit. Callers that expect only the enabled modalities, or that rely on dummy-input validation, now get different results for models that override the hook."
+  }
+ ],
+ "one_high": [
+  {
+   "path": "vllm/multimodal/profiling.py",
+   "start_line": 256,
+   "end_line": 258,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The new early return bypasses `_get_dummy_mm_inputs` and `_get_mm_num_tokens`. It also ignores `mm_counts`. It returns the hardcoded per-item maximums as-is, and the original path did neither of these. The original path built dummy inputs from `mm_counts` and returned token totals for the requested counts. It also respected the limits in `get_supported_mm_limits`. Callers that treat the result as a per-modality total for the profiling run will now get a per-item value. Two cases show the error. When the count is greater than 1, the total is under-reported. When the count is 0 or the modality is disabled, the modality is still reported with a non-zero value. Either case can distort encoder-budget and memory profiling. The result is also no longer limited to modalities present in `mm_counts`. The override should be scaled by `mm_counts` and filtered to the requested modalities, or the method should be renamed and its callers updated so the semantics are explicit."
+  },
+  {
+   "path": "vllm/model_executor/models/qwen2_vl.py",
+   "start_line": 822,
+   "end_line": 823,
+   "side": "right",
+   "category": "Maintainability and Readability",
+   "severity": "medium",
+   "comment": "`get_max_tokens_per_item` returns the magic numbers 16384 and 98304. They are not derived from the processor config (`max_pixels`, patch size, merge size, temporal patch size, or the `_MAX_FRAMES_PER_VIDEO` constant of 16). The override is also inherited by subclasses and related models, such as Qwen2.5-VL, which may use different limits. If a user or checkpoint overrides `max_pixels` or the video limits, the hardcoded values become wrong. They would then over- or under-estimate the profiling budget. This can cause OOM or wasted memory, with no signal that the numbers are stale. Compute the values from the processing info, for example from the largest image size and `_get_vision_info`, or document how the numbers were derived and guard them against config changes."
+  }
+ ],
+ "two_low": [
+  {
+   "path": "vllm/multimodal/profiling.py",
+   "start_line": 256,
+   "end_line": 258,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The early return ignores `mm_counts` and the supported limits. The original path returned token counts only for modalities in the dummy inputs, which were built from `mm_counts`. The new path always returns every modality the model hardcodes. For example, if a user sets `limit_mm_per_prompt` to 0 for video, or the model supports only image, the result still includes that modality. Downstream code that budgets encoder cache or scheduler tokens per modality may then reserve space for modalities that are disabled. The fast path should filter the result to the modalities with non-zero counts in `mm_counts`. It should also use the per-item value as the baseline, not a fixed total."
+  },
+  {
+   "path": "vllm/model_executor/models/qwen2_vl.py",
+   "start_line": 822,
+   "end_line": 823,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The hardcoded per-item token maxima (16384 image, 98304 video) are returned regardless of the model's config, the processor's min_pixels/max_pixels overrides, or the profiling seq_len and mm_counts. They also ignore the old profiling path, which capped video at _MAX_FRAMES_PER_VIDEO and the requested limits. The video value is very likely far larger than what profiling actually produced. Per-modality limits are not applied either, and Qwen2.5-VL and other subclasses that inherit this info class get the same constants. The result can be wrong encoder-budget and memory-profiling numbers: over-reserved cache and scheduler budget, or OOM and under-reservation when users raise max_pixels. Compute the values from the processor's max_pixels and the patch/merge sizes, or from the config."
+  }
+ ]
+}

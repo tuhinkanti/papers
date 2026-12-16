@@ -1,0 +1,62 @@
+{
+ "one_low": [
+  {
+   "path": "cmd/cmd.go",
+   "start_line": 122,
+   "end_line": 159,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "Blobs are now uploaded concurrently, and each createBlob call adds its own spinner to the shared Progress. The renderer then draws one line per spinner. The old code uploaded one file at a time, so only one spinner showed. The progress.go change caps the rendered lines at terminal height minus 1, but p.states[i] is indexed from the start. With many files, or a short terminal, the newest spinners are never drawn. In addition, the newline check `i < len(p.states)-1` compares against the full state count, not the number of lines drawn. A trailing newline is therefore printed after the last rendered line. This leaves the cursor in the wrong place, and the cursor-up logic for the next redraw probably uses the full state count, so it moves up too far. The result can be garbled or duplicated progress output."
+  },
+  {
+   "path": "progress/progress.go",
+   "start_line": 94,
+   "end_line": 123,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "low",
+   "comment": "The loop now draws only min(len(states), termHeight-1) lines. The newline condition still uses len(p.states)-1, so a trailing newline is emitted after the last drawn line whenever lines are truncated. The visible output would then not match the count the cursor-up code probably uses. If termHeight is 1 or less, the loop count is 0 or negative, so nothing is drawn. term.GetSize is also called on every render, which adds a syscall per frame. It would be cleaner to compute the drawn count once and use it for both the newline and the cursor-movement logic."
+  }
+ ],
+ "one_high": [
+  {
+   "path": "cmd/cmd.go",
+   "start_line": 126,
+   "end_line": 155,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "Concurrent createBlob goroutines each add their own spinner to the shared progress.Progress, and spinners/bars stay in p.states until stopped. This runs in parallel with the errgroup, but the PR doesn't show any change that makes Progress.Add/Stop and the state list safe for concurrent use beyond what already exists. More importantly, the loop variables f/digest are captured by closures, which is only correct with Go 1.22+ per-iteration semantics. The packet doesn't show go.mod's go version, so on an older language version every goroutine could upload the same (last) file and produce wrong or duplicated blobs. Also, if one upload fails, g.Wait() returns an error but other in-flight goroutines keep running with no shared cancelable context. cmd.Context() is used rather than an errgroup-derived context, so the failure doesn't cancel the remaining uploads."
+  },
+  {
+   "path": "progress/progress.go",
+   "start_line": 94,
+   "end_line": 124,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "render now truncates the displayed states to min(len(p.states), termHeight-1), but the newline logic still uses `i < len(p.states)-1`. When states are truncated, the last rendered line is followed by a trailing newline. The cursor-up logic that later erases previously drawn lines is also presumably based on the total number of states rather than the number actually drawn. The packet doesn't show that logic, so the cursor can move up the wrong number of lines and leave stale or duplicated output when there are more bars than terminal rows. This is exactly the many-parallel-uploads case this PR introduces. Also, termHeight can be 0 or 1 on some terminals or PTYs, and then `termHeight-1` is 0 or negative. `min(...)` yields a non-positive count, so no progress is rendered at all."
+  }
+ ],
+ "two_low": [
+  {
+   "path": "cmd/cmd.go",
+   "start_line": 122,
+   "end_line": 159,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "Blobs are now uploaded concurrently, and each createBlob call adds its own spinner to the shared Progress. The renderer then draws one line per spinner. The old code uploaded one file at a time, so only one spinner showed. The progress.go change caps the rendered lines at terminal height minus 1, but p.states[i] is indexed from the start. With many files, or a short terminal, the newest spinners are never drawn. In addition, the newline check `i < len(p.states)-1` compares against the full state count, not the number of lines drawn. A trailing newline is therefore printed after the last rendered line. This leaves the cursor in the wrong place, and the cursor-up logic for the next redraw probably uses the full state count, so it moves up too far. The result can be garbled or duplicated progress output."
+  },
+  {
+   "path": "cmd/cmd.go",
+   "start_line": 122,
+   "end_line": 159,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "Blob uploads now run concurrently, but createBlob's `progress.Progress` is shared. The progress renderer has to cope with many spinners at once. Also, `g.Go` closures capture the loop variables `f` and `digest`. That is only safe with Go 1.22 or later loop-variable semantics, and the packet doesn't show the module's Go version. On older semantics every goroutine would upload the last file. Also, `req.Files` and `req.Adapters` are rebuilt as empty maps even when the originals were nil. The request then serializes an empty map instead of omitting the field, which changes the payload. Pass the loop variables explicitly or confirm the go.mod version, and keep nil maps nil."
+  }
+ ]
+}

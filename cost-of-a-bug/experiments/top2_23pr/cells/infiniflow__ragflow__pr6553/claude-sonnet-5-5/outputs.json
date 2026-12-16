@@ -1,0 +1,62 @@
+{
+ "one_low": [
+  {
+   "path": "api/db/services/document_service.py",
+   "start_line": 331,
+   "end_line": 340,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "get_doc_ids_by_doc_names returns None when no documents match. In api_app.document_rm, the result is assigned to doc_ids and then used with `if doc_id not in doc_ids` and `doc_ids.append(...)`. If doc_names is empty or matches nothing, doc_ids is None, so the `in` check raises TypeError and `.append` raises AttributeError. Callers that pass only doc_ids, which is a normal case, will hit this and get a server error. The method should return an empty list instead of None."
+  },
+  {
+   "path": "api/db/services/common_service.py",
+   "start_line": 266,
+   "end_line": 275,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "delete_by_ids runs `delete().where(id.in_(pids))` without checking for an empty list. UserCanvasVersionService calls it with a list that can be empty. Some peewee and DB backends generate invalid or unexpected SQL for an empty IN clause. The method should return early when pids is empty. It also adds trailing whitespace on the blank line."
+  }
+ ],
+ "one_high": [
+  {
+   "path": "api/db/services/document_service.py",
+   "start_line": 338,
+   "end_line": 340,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "get_doc_ids_by_doc_names returns None when no rows match, which includes an empty doc_names list. In api_app.py, document_rm assigns this result to doc_ids. It then runs `if doc_id not in doc_ids` and `doc_ids.append(...)`. If doc_names is missing, empty, or matches nothing, doc_ids is None, so the loop over req['doc_ids'] raises TypeError. The old list comprehension always gave a list. A request that deletes only by doc_ids now fails with a server error. Return an empty list instead of None."
+  },
+  {
+   "path": "api/apps/api_app.py",
+   "start_line": 618,
+   "end_line": 618,
+   "side": "right",
+   "category": "Security Vulnerability",
+   "severity": "medium",
+   "comment": "The batched lookup selects every document whose name is in doc_names, with no filter on tenant or knowledge base. The old code called get_doc_id_by_doc_name, which returned one document. The new code returns every same-named document, including ones belonging to other tenants or KBs. Those IDs are all added to the delete list. Several same-named documents can now be removed in one call, including documents the API token owner shouldn't be able to touch. Scope the lookup to the token's tenant or KB, or check ownership before deleting."
+  }
+ ],
+ "two_low": [
+  {
+   "path": "api/db/services/document_service.py",
+   "start_line": 331,
+   "end_line": 340,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "get_doc_ids_by_doc_names returns None when no names match, including when doc_names is empty. In api_app.document_rm, the result is used directly as `doc_ids`, and the next loop calls `doc_ids.append(doc_id)` and `doc_id not in doc_ids`. That raises a TypeError (`NoneType` has no `append`). The error is caught and returned as a server error, so a request that passes only `doc_ids`, or names that match nothing, fails instead of deleting. The original list comprehension always produced a list. Return an empty list instead of None. The old per-name lookup also let the caller see a missing name, which this change hides."
+  },
+  {
+   "path": "api/db/services/common_service.py",
+   "start_line": 266,
+   "end_line": 275,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "delete_by_ids runs `delete().where(id.in_(pids))` without checking for an empty list. UserCanvasVersionService calls it with a list that can be empty. Some peewee and DB backends generate invalid or unexpected SQL for an empty IN clause. The method should return early when pids is empty. It also adds trailing whitespace on the blank line."
+  }
+ ]
+}

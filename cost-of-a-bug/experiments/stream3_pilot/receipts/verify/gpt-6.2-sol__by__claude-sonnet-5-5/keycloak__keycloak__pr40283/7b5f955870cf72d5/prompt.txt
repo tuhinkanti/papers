@@ -1,0 +1,296 @@
+=== CANDIDATE FINDING ===
+path: test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java
+lines: 62-66
+category: Code Defect
+severity: medium
+comment: `String.split(",")` drops trailing empty entries. A malformed setting such as `imageA,` therefore takes the single-image branch and runs `imageA` on every node, silently defeating the intended mixed-version test. Preserve empty entries when splitting and reject them before starting any nodes.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: keycloak/keycloak
+- Language: Java
+- PR Number: #40283
+- Title: Add clustering tests to new test framework
+- Base Commit: ad511cbc538f1d9727d17cc423420abc50367af4
+- Review Commit: 04ad5d530007517b60e2bf8706542556078d17f7
+
+
+=== TARGET FILE DIFF (test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java) ===
+diff --git a/test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java b/test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java
+new file mode 100644
+index 00000000..b228417c
+--- /dev/null
++++ b/test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java
+@@ -0,0 +1,151 @@
++/*
++ * Copyright 2025 Red Hat, Inc. and/or its affiliates
++ * and other contributors as indicated by the @author tags.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ * http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package org.keycloak.testframework.server;
++
++import java.net.URISyntaxException;
++import java.nio.file.Path;
++import java.nio.file.Paths;
++import java.util.Arrays;
++import java.util.Objects;
++
++import io.quarkus.bootstrap.utils.BuildToolHelper;
++import org.jboss.logging.Logger;
++import org.keycloak.it.utils.DockerKeycloakDistribution;
++import org.keycloak.testframework.database.JBossLogConsumer;
++import org.testcontainers.images.RemoteDockerImage;
++import org.testcontainers.utility.DockerImageName;
++import org.testcontainers.utility.LazyFuture;
++
++public class ClusteredKeycloakServer implements KeycloakServer {
++
++    private static final boolean MANUAL_STOP = true;
++    private static final int REQUEST_PORT = 8080;
++    private static final int MANAGEMENT_PORT = 9000;
++    public static final String SNAPSHOT_IMAGE = "-";
++
++    private final DockerKeycloakDistribution[] containers;
++    private final String images;
++
++    private static LazyFuture<String> defaultImage() {
++        Path classPathDir;
++        try {
++            classPathDir = Paths.get(Thread.currentThread().getContextClassLoader().getResource(".").toURI());
++        } catch (URISyntaxException e) {
++            throw new RuntimeException(e);
++        }
++        var quarkusModule = BuildToolHelper.getProjectDir(classPathDir).getParent().getParent().resolve("quarkus");
++        return DockerKeycloakDistribution.createImage(quarkusModule,true);
++    }
++
++    public ClusteredKeycloakServer(int mumServers, String images) {
++        containers = new DockerKeycloakDistribution[mumServers];
++        this.images = images;
++    }
++
++    @Override
++    public void start(KeycloakServerConfigBuilder configBuilder) {
++        String[] imagePeServer = null;
++        if (images == null || images.isEmpty() || (imagePeServer = images.split(",")).length == 1) {
++            startContainersWithSameImage(configBuilder, imagePeServer == null ? SNAPSHOT_IMAGE : imagePeServer[0]);
++        } else {
++            startContainersWithMixedImage(configBuilder, imagePeServer);
++        }
++    }
++
++    private void startContainersWithMixedImage(KeycloakServerConfigBuilder configBuilder, String[] imagePeServer) {
++        assert imagePeServer != null;
++        if (containers.length != imagePeServer.length) {
++            throw new IllegalArgumentException("The number of containers and the number of images must match");
++        }
++        int[] exposedPorts = new int[]{REQUEST_PORT, MANAGEMENT_PORT};
++        LazyFuture<String> snapshotImage = null;
++        for (int i = 0; i < containers.length; ++i) {
++            LazyFuture<String> resolvedImage;
++            if (SNAPSHOT_IMAGE.equals(imagePeServer[i])) {
++                if (snapshotImage == null) {
++                    snapshotImage = defaultImage();
++                }
++                resolvedImage = snapshotImage;
++            } else {
++                resolvedImage = new RemoteDockerImage(DockerImageName.parse(imagePeServer[i]));
++            }
++            var container = new DockerKeycloakDistribution(false, MANUAL_STOP, REQUEST_PORT, exposedPorts, resolvedImage);
++            containers[i] = container;
++
++            copyProvidersAndConfigs(container, configBuilder);
++
++            container.setCustomLogConsumer(new JBossLogConsumer(Logger.getLogger("managed.keycloak." + i)));
++            container.run(configBuilder.toArgs());
++        }
++    }
++
++    private void startContainersWithSameImage(KeycloakServerConfigBuilder configBuilder, String image) {
++        int[] exposedPorts = new int[]{REQUEST_PORT, MANAGEMENT_PORT};
++        LazyFuture<String> imageFuture = image == null || SNAPSHOT_IMAGE.equals(image) ?
++                defaultImage() :
++                new RemoteDockerImage(DockerImageName.parse(image));
++        for (int i = 0; i < containers.length; ++i) {
++            var container = new DockerKeycloakDistribution(false, MANUAL_STOP, REQUEST_PORT, exposedPorts, imageFuture);
++            containers[i] = container;
++
++            copyProvidersAndConfigs(container, configBuilder);
++
++            container.setCustomLogConsumer(new JBossLogConsumer(Logger.getLogger("managed.keycloak." + i)));
++            container.run(configBuilder.toArgs());
++        }
++    }
++
++    private void copyProvidersAndConfigs(DockerKeycloakDistribution container, KeycloakServerConfigBuilder configBuilder) {
++        for (var dependency : configBuilder.toDependencies()) {
++            container.copyProvider(dependency.getGroupId(), dependency.getArtifactId());
++        }
++
++        for(var config : configBuilder.toConfigFiles()) {
++            container.copyConfigFile(config);
++        }
++    }
++
++    @Override
++    public void stop() {
++        Arrays.stream(containers)
++                .filter(Objects::nonNull)
++                .forEach(DockerKeycloakDistribution::stop);
++    }
++
++    @Override
++    public String getBaseUrl() {
++        return getBaseUrl(0);
++    }
++
++    @Override
++    public String getManagementBaseUrl() {
++        return getManagementBaseUrl(0);
++    }
++
++    public String getBaseUrl(int index) {
++        return "http://localhost:%d".formatted(containers[index].getMappedPort(REQUEST_PORT));
++    }
++
++    public String getManagementBaseUrl(int index) {
++        return "http://localhost:%d".formatted(containers[index].getMappedPort(MANAGEMENT_PORT));
++    }
++
++    public int clusterSize() {
++        return containers.length;
++    }
++}
+
+=== SURROUNDING CODE WINDOW (test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java, lines 2-126) ===
+    2 |     2 |  * Copyright 2025 Red Hat, Inc. and/or its affiliates
+    3 |     3 |  * and other contributors as indicated by the @author tags.
+    4 |     4 |  *
+    5 |     5 |  * Licensed under the Apache License, Version 2.0 (the "License");
+    6 |     6 |  * you may not use this file except in compliance with the License.
+    7 |     7 |  * You may obtain a copy of the License at
+    8 |     8 |  *
+    9 |     9 |  * http://www.apache.org/licenses/LICENSE-2.0
+   10 |    10 |  *
+   11 |    11 |  * Unless required by applicable law or agreed to in writing, software
+   12 |    12 |  * distributed under the License is distributed on an "AS IS" BASIS,
+   13 |    13 |  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   14 |    14 |  * See the License for the specific language governing permissions and
+   15 |    15 |  * limitations under the License.
+   16 |    16 |  */
+   17 |    17 | 
+   18 |    18 | package org.keycloak.testframework.server;
+   19 |    19 | 
+   20 |    20 | import java.net.URISyntaxException;
+   21 |    21 | import java.nio.file.Path;
+   22 |    22 | import java.nio.file.Paths;
+   23 |    23 | import java.util.Arrays;
+   24 |    24 | import java.util.Objects;
+   25 |    25 | 
+   26 |    26 | import io.quarkus.bootstrap.utils.BuildToolHelper;
+   27 |    27 | import org.jboss.logging.Logger;
+   28 |    28 | import org.keycloak.it.utils.DockerKeycloakDistribution;
+   29 |    29 | import org.keycloak.testframework.database.JBossLogConsumer;
+   30 |    30 | import org.testcontainers.images.RemoteDockerImage;
+   31 |    31 | import org.testcontainers.utility.DockerImageName;
+   32 |    32 | import org.testcontainers.utility.LazyFuture;
+   33 |    33 | 
+   34 |    34 | public class ClusteredKeycloakServer implements KeycloakServer {
+   35 |    35 | 
+   36 |    36 |     private static final boolean MANUAL_STOP = true;
+   37 |    37 |     private static final int REQUEST_PORT = 8080;
+   38 |    38 |     private static final int MANAGEMENT_PORT = 9000;
+   39 |    39 |     public static final String SNAPSHOT_IMAGE = "-";
+   40 |    40 | 
+   41 |    41 |     private final DockerKeycloakDistribution[] containers;
+   42 |    42 |     private final String images;
+   43 |    43 | 
+   44 |    44 |     private static LazyFuture<String> defaultImage() {
+   45 |    45 |         Path classPathDir;
+   46 |    46 |         try {
+   47 |    47 |             classPathDir = Paths.get(Thread.currentThread().getContextClassLoader().getResource(".").toURI());
+   48 |    48 |         } catch (URISyntaxException e) {
+   49 |    49 |             throw new RuntimeException(e);
+   50 |    50 |         }
+   51 |    51 |         var quarkusModule = BuildToolHelper.getProjectDir(classPathDir).getParent().getParent().resolve("quarkus");
+   52 |    52 |         return DockerKeycloakDistribution.createImage(quarkusModule,true);
+   53 |    53 |     }
+   54 |    54 | 
+   55 |    55 |     public ClusteredKeycloakServer(int mumServers, String images) {
+   56 |    56 |         containers = new DockerKeycloakDistribution[mumServers];
+   57 |    57 |         this.images = images;
+   58 |    58 |     }
+   59 |    59 | 
+   60 |    60 |     @Override
+   61 |    61 |     public void start(KeycloakServerConfigBuilder configBuilder) {
+   62 |    62 |         String[] imagePeServer = null;
+   63 |    63 |         if (images == null || images.isEmpty() || (imagePeServer = images.split(",")).length == 1) {
+   64 |    64 |             startContainersWithSameImage(configBuilder, imagePeServer == null ? SNAPSHOT_IMAGE : imagePeServer[0]);
+   65 |    65 |         } else {
+   66 |    66 |             startContainersWithMixedImage(configBuilder, imagePeServer);
+   67 |    67 |         }
+   68 |    68 |     }
+   69 |    69 | 
+   70 |    70 |     private void startContainersWithMixedImage(KeycloakServerConfigBuilder configBuilder, String[] imagePeServer) {
+   71 |    71 |         assert imagePeServer != null;
+   72 |    72 |         if (containers.length != imagePeServer.length) {
+   73 |    73 |             throw new IllegalArgumentException("The number of containers and the number of images must match");
+   74 |    74 |         }
+   75 |    75 |         int[] exposedPorts = new int[]{REQUEST_PORT, MANAGEMENT_PORT};
+   76 |    76 |         LazyFuture<String> snapshotImage = null;
+   77 |    77 |         for (int i = 0; i < containers.length; ++i) {
+   78 |    78 |             LazyFuture<String> resolvedImage;
+   79 |    79 |             if (SNAPSHOT_IMAGE.equals(imagePeServer[i])) {
+   80 |    80 |                 if (snapshotImage == null) {
+   81 |    81 |                     snapshotImage = defaultImage();
+   82 |    82 |                 }
+   83 |    83 |                 resolvedImage = snapshotImage;
+   84 |    84 |             } else {
+   85 |    85 |                 resolvedImage = new RemoteDockerImage(DockerImageName.parse(imagePeServer[i]));
+   86 |    86 |             }
+   87 |    87 |             var container = new DockerKeycloakDistribution(false, MANUAL_STOP, REQUEST_PORT, exposedPorts, resolvedImage);
+   88 |    88 |             containers[i] = container;
+   89 |    89 | 
+   90 |    90 |             copyProvidersAndConfigs(container, configBuilder);
+   91 |    91 | 
+   92 |    92 |             container.setCustomLogConsumer(new JBossLogConsumer(Logger.getLogger("managed.keycloak." + i)));
+   93 |    93 |             container.run(configBuilder.toArgs());
+   94 |    94 |         }
+   95 |    95 |     }
+   96 |    96 | 
+   97 |    97 |     private void startContainersWithSameImage(KeycloakServerConfigBuilder configBuilder, String image) {
+   98 |    98 |         int[] exposedPorts = new int[]{REQUEST_PORT, MANAGEMENT_PORT};
+   99 |    99 |         LazyFuture<String> imageFuture = image == null || SNAPSHOT_IMAGE.equals(image) ?
+  100 |   100 |                 defaultImage() :
+  101 |   101 |                 new RemoteDockerImage(DockerImageName.parse(image));
+  102 |   102 |         for (int i = 0; i < containers.length; ++i) {
+  103 |   103 |             var container = new DockerKeycloakDistribution(false, MANUAL_STOP, REQUEST_PORT, exposedPorts, imageFuture);
+  104 |   104 |             containers[i] = container;
+  105 |   105 | 
+  106 |   106 |             copyProvidersAndConfigs(container, configBuilder);
+  107 |   107 | 
+  108 |   108 |             container.setCustomLogConsumer(new JBossLogConsumer(Logger.getLogger("managed.keycloak." + i)));
+  109 |   109 |             container.run(configBuilder.toArgs());
+  110 |   110 |         }
+  111 |   111 |     }
+  112 |   112 | 
+  113 |   113 |     private void copyProvidersAndConfigs(DockerKeycloakDistribution container, KeycloakServerConfigBuilder configBuilder) {
+  114 |   114 |         for (var dependency : configBuilder.toDependencies()) {
+  115 |   115 |             container.copyProvider(dependency.getGroupId(), dependency.getArtifactId());
+  116 |   116 |         }
+  117 |   117 | 
+  118 |   118 |         for(va
+
+Return ONLY the JSON verdict object (KEEP or DROP).

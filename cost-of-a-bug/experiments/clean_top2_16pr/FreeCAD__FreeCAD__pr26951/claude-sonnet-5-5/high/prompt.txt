@@ -1,0 +1,1587 @@
+# Pull Request Under Review
+- Repository: FreeCAD/FreeCAD
+- Language: C++
+- PR Number: #26951
+- Title: LibE57format to v3.3.0
+- Base Commit: 3d9f64030032d5dc7aafe5b86abf68ab59a5553b
+- Review Commit: 3a553dc4f9637a6f9224d434703a19e7348d8d4e
+
+## Unified Diff
+```diff
+diff --git a/src/3rdParty/libE57Format/.github/workflows/build.yml b/src/3rdParty/libE57Format/.github/workflows/build.yml
+index 053502a9..a3dc0781 100644
+--- a/src/3rdParty/libE57Format/.github/workflows/build.yml
++++ b/src/3rdParty/libE57Format/.github/workflows/build.yml
+@@ -92,12 +92,12 @@ jobs:
+ 
+     steps:
+       - name: Checkout
+-        uses: actions/checkout@v4
++        uses: actions/checkout@v5
+         with:
+           submodules: recursive
+ 
+       - name: Checkout Test Data
+-        uses: actions/checkout@v4
++        uses: actions/checkout@v5
+         with:
+           repository: 'asmaloney/libE57Format-test-data'
+           path: libE57Format-test-data
+@@ -105,7 +105,7 @@ jobs:
+       - name: Install Dependencies (macOS)
+         if: matrix.platform == 'macos'
+         run: |
+-          brew install ccache ninja xerces-c
++          brew install ccache xerces-c
+ 
+       - name: Install Dependencies (Linux)
+         if: matrix.platform == 'linux'
+@@ -118,13 +118,14 @@ jobs:
+         if: matrix.platform == 'windows'
+         uses: conda-incubator/setup-miniconda@v3
+         with:
+-          channels: conda-forge
++          channels: conda-forge,defaults
+ 
+       - name: Install More Dependencies (Windows)
+         if: matrix.platform == 'windows'
+         shell: bash -el {0}
+         run: |
+           conda install conda-forge::xerces-c
++          echo "CMAKE_PREFIX_PATH=${CONDA_PREFIX}/Library" >> "$GITHUB_ENV"
+           choco upgrade ccache ninja
+           ccache --version | head -n 1
+           echo "ninja $(ninja --version)"
+diff --git a/src/3rdParty/libE57Format/CHANGELOG.md b/src/3rdParty/libE57Format/CHANGELOG.md
+index bf76395c..c5ce6af3 100644
+--- a/src/3rdParty/libE57Format/CHANGELOG.md
++++ b/src/3rdParty/libE57Format/CHANGELOG.md
+@@ -2,7 +2,7 @@
+ 
+ All notable changes to this project will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+ 
+-## 3.3.0 - (in progress)
++## [3.3.0](https://github.com/asmaloney/libE57Format/releases/tag/v3.3.0) - 2025-10-24
+ 
+ ### Added
+ 
+@@ -14,10 +14,20 @@ All notable changes to this project will be documented in this file. The format
+ 
+ ### Fixed
+ 
+-- {cmake} Added missing include for GNUInstallDirs ([#315](https://github.com/asmaloney/libE57Format/pull/315)) (Thanks Adrian!)
++- Fix clang 17 warnings about `@throw` documentation. ([#327](https://github.com/asmaloney/libE57Format/pull/327))
++
++- Fix MSVC C++17 deprecation of `codecvt_utf8_utf16`; replaced with `MultiByteToWideChar` if compiling with C++ &gt;= 17. ([#326](https://github.com/asmaloney/libE57Format/pull/326)) (Thanks Christophe!)
++
++- {ci} Fix some CI warnings and update actions. ([#328](https://github.com/asmaloney/libE57Format/pull/328))
++
++- {ci} Fix GitHub CI for Windows. ([#325](https://github.com/asmaloney/libE57Format/pull/325)) (Thanks Christophe!)
++
++- {cmake} Add missing include for GNUInstallDirs ([#315](https://github.com/asmaloney/libE57Format/pull/315)) (Thanks Adrian!)
+ 
+   If you built without testing on, the cmake files were not installed to the correct location.
+ 
++- {standard conformance} Don't try to fill in intensity limits when using the simple API. They are for the limits that the sensor can produce, not the limits of the data (8.4.19).
++
+ ## [3.2.0](https://github.com/asmaloney/libE57Format/releases/tag/v3.2.0) - 2024-06-27
+ 
+ ### Added
+diff --git a/src/3rdParty/libE57Format/CMakeLists.txt b/src/3rdParty/libE57Format/CMakeLists.txt
+index b087e853..586b8b52 100644
+--- a/src/3rdParty/libE57Format/CMakeLists.txt
++++ b/src/3rdParty/libE57Format/CMakeLists.txt
+@@ -36,12 +36,12 @@ set( CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/"
+ message( STATUS "Using CMake ${CMAKE_VERSION}" )
+ 
+ project( E57Format
+-	DESCRIPTION
+-	    "E57Format is a library to read and write E57 files"
+-	LANGUAGES
+-	    CXX
+-	VERSION
+-	    3.2.0
++    DESCRIPTION
++        "E57Format is a library to read and write E57 files"
++    LANGUAGES
++        CXX
++    VERSION
++        3.3.0
+ )
+ 
+ string( TOUPPER ${PROJECT_NAME} PROJECT_NAME_UPPERCASE )
+diff --git a/src/3rdParty/libE57Format/README.md b/src/3rdParty/libE57Format/README.md
+index 065188fb..188dd99f 100644
+--- a/src/3rdParty/libE57Format/README.md
++++ b/src/3rdParty/libE57Format/README.md
+@@ -106,6 +106,7 @@ This _Simple API_ has evolved since this original port to fix some problems and
+ These projects use hard forks of libE57Format:
+ 
+ - [FreeCAD](https://github.com/FreeCAD/FreeCAD)
++- [MicMac](https://github.com/micmacIGN/micmac)
+ - [PDAL](https://github.com/PDAL/PDAL)
+ 
+ There are also many commercial products using libE57Format. If any of them would like to sponsor the project and be listed here, please <a href="mailto:asmaloney@gmail.com?subject=libE57Format Sponsorship">contact Andy</a>.
+diff --git a/src/3rdParty/libE57Format/include/E57SimpleData.h b/src/3rdParty/libE57Format/include/E57SimpleData.h
+index b6bd6d58..9ac9b1e5 100644
+--- a/src/3rdParty/libE57Format/include/E57SimpleData.h
++++ b/src/3rdParty/libE57Format/include/E57SimpleData.h
+@@ -634,8 +634,8 @@ namespace e57
+ 
+       @param [in] data3D Completed header which indicates the fields we are using
+ 
+-      @throw ::ErrorValueOutOfBounds
+-      @throw ::ErrorInvalidNodeType
++      @throw ::ErrorValueOutOfBounds (n/c)
++      @throw ::ErrorInvalidNodeType (n/c)
+       */
+       explicit Data3DPointsData_t( e57::Data3D &data3D );
+ 
+diff --git a/src/3rdParty/libE57Format/src/BlobNode.cpp b/src/3rdParty/libE57Format/src/BlobNode.cpp
+index 4824bdd1..09ae5ee5 100644
+--- a/src/3rdParty/libE57Format/src/BlobNode.cpp
++++ b/src/3rdParty/libE57Format/src/BlobNode.cpp
+@@ -126,10 +126,10 @@ is an error to attempt to attach the BlobNode to a different ImageFile.
+ must be true).
+ @pre byteCount >= 0
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorImageFileNotOpen
+-@throw ::ErrorFileReadOnly
+-@throw ::ErrorInternal All objects in undocumented state
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
++@throw ::ErrorFileReadOnly (n/c)
++@throw ::ErrorInternal All objects in undocumented state (n/c)
+ 
+ @see Node, BlobNode::read, BlobNode::write
+ */
+@@ -200,7 +200,7 @@ bool BlobNode::isAttached() const
+ 
+ @return The declared size of the blob when it was created.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see BlobNode::read, BlobNode::write
+@@ -233,11 +233,11 @@ zero or more times.
+ @pre 0 <= count
+ @pre (@a start + @a count) < byteCount()
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorImageFileNotOpen
+-@throw ::ErrorSeekFailed
+-@throw ::ErrorReadFailed
+-@throw ::ErrorBadChecksum
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
++@throw ::ErrorSeekFailed (n/c)
++@throw ::ErrorReadFailed (n/c)
++@throw ::ErrorBadChecksum (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see BlobNode::byteCount, BlobNode::write
+@@ -276,14 +276,14 @@ destImageFile().isWritable()).
+ @pre 0 <= count
+ @pre (@a start + @a count) < byteCount()
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorImageFileNotOpen
+-@throw ::ErrorFileReadOnly
+-@throw ::ErrorNodeUnattached
+-@throw ::ErrorSeekFailed
+-@throw ::ErrorReadFailed
+-@throw ::ErrorWriteFailed
+-@throw ::ErrorBadChecksum
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
++@throw ::ErrorFileReadOnly (n/c)
++@throw ::ErrorNodeUnattached (n/c)
++@throw ::ErrorSeekFailed (n/c)
++@throw ::ErrorReadFailed (n/c)
++@throw ::ErrorWriteFailed (n/c)
++@throw ::ErrorBadChecksum (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see BlobNode::byteCount, BlobNode::read
+@@ -340,7 +340,7 @@ The handle @a n must be for an underlying BlobNode, otherwise an exception is th
+ that need to avoid the exception, use Node::type() to determine the actual type of the @a n before
+ downcasting. This function must be explicitly called (c++ compiler cannot insert it automatically).
+ 
+-@throw ::ErrorBadNodeDowncast
++@throw ::ErrorBadNodeDowncast (n/c)
+ 
+ @see Node::type(), BlobNode::operator Node()
+ */
+diff --git a/src/3rdParty/libE57Format/src/CheckedFile.cpp b/src/3rdParty/libE57Format/src/CheckedFile.cpp
+index cf251965..ab6881bb 100644
+--- a/src/3rdParty/libE57Format/src/CheckedFile.cpp
++++ b/src/3rdParty/libE57Format/src/CheckedFile.cpp
+@@ -32,8 +32,13 @@
+ 
+ #if defined( _WIN32 )
+ #if defined( _MSC_VER )
+-#include <codecvt>
++#include <codecvt> //  codecvt_utf8_utf16 is deprecated in C++17, removed in C++226
+ #include <io.h>
++#define NOMINMAX // prevents <windows.h> to  #define min and max. Sigh ...
++// clang-format off: <windows.h> MUST be included before <stringapiset.h>
++#include <windows.h>
++#include <stringapiset.h> // Use WIN32 API to replace codecvt_utf8_utf16
++// clang-format on
+ #elif defined( __GNUC__ )
+ #ifndef _LARGEFILE64_SOURCE
+ #define _LARGEFILE64_SOURCE
+@@ -233,12 +238,31 @@ CheckedFile::CheckedFile( const char *input, uint64_t size, ReadChecksumPolicy p
+ int CheckedFile::open64( const ustring &fileName, int flags, int mode )
+ {
+ #if defined( _MSC_VER )
+-   // Ref: https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/sopen-s-wsopen-s
+ 
+-   // Handle UTF-8 file names - Windows requires conversion to UTF-16
++// Handle UTF-8 file names - Windows requires conversion to UTF-16
++#if ( ( defined( _MSVC_LANG ) && _MSVC_LANG >= 201703L ) || __cplusplus >= 201703L )
++   // Ref:
++   // https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-multibytetowidechar
++   std::wstring widePath;
++   int sizeUtf16 = ::MultiByteToWideChar( CP_UTF8, 0, fileName.c_str(), -1, NULL, 0 );
++   if ( sizeUtf16 > 0 )
++   {
++      widePath.resize( sizeUtf16 + 1 );
++      sizeUtf16 =
++         ::MultiByteToWideChar( CP_UTF8, 0, fileName.c_str(), -1, &widePath[0], sizeUtf16 );
++   }
++   if ( sizeUtf16 <= 0 )
++   {
++      throw E57_EXCEPTION2( ErrorOpenFailed,
++                            "Error in converting file name to UTF16. fileName=" + fileName );
++   }
++#else
++   // Until C++17
+    std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>> converter;
+    std::wstring widePath = converter.from_bytes( fileName );
++#endif
+ 
++   // Ref: https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/sopen-s-wsopen-s
+    int handle;
+    errno_t err = _wsopen_s( &handle, widePath.c_str(), flags, _SH_DENYNO, mode );
+    if ( err != 0 )
+diff --git a/src/3rdParty/libE57Format/src/CompressedVectorNode.cpp b/src/3rdParty/libE57Format/src/CompressedVectorNode.cpp
+index 666f3a7e..b16f3a2e 100644
+--- a/src/3rdParty/libE57Format/src/CompressedVectorNode.cpp
++++ b/src/3rdParty/libE57Format/src/CompressedVectorNode.cpp
+@@ -197,12 +197,12 @@ prototype.isRoot())
+ @post prototype.isAttached()
+ @post codecs.isAttached()
+ 
+-@throw ::ErrorImageFileNotOpen
+-@throw ::ErrorFileReadOnly
+-@throw ::ErrorBadPrototype
+-@throw ::ErrorBadCodecs
+-@throw ::ErrorAlreadyHasParent
+-@throw ::ErrorDifferentDestImageFile
++@throw ::ErrorImageFileNotOpen (n/c)
++@throw ::ErrorFileReadOnly (n/c)
++@throw ::ErrorBadPrototype (n/c)
++@throw ::ErrorBadCodecs (n/c)
++@throw ::ErrorAlreadyHasParent (n/c)
++@throw ::ErrorDifferentDestImageFile (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see SourceDestBuffer, Node, CompressedVectorNode::reader, CompressedVectorNode::writer
+@@ -275,7 +275,7 @@ any writes completed.
+ 
+ @return Current number of records in CompressedVectorNode.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see CompressedVectorNode::reader, CompressedVectorNode::writer
+@@ -293,7 +293,7 @@ int64_t CompressedVectorNode::childCount() const
+ 
+ @return A smart Node handle referencing the root of the prototype tree.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see CompressedVectorNode::CompressedVectorNode, SourceDestBuffer, CompressedVectorNode::reader,
+@@ -313,7 +313,7 @@ CompressedVectorNode.
+ 
+ @return A smart VectorNode handle referencing the root of the codecs tree.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see CompressedVectorNode::CompressedVectorNode, SourceDestBuffer, CompressedVectorNode::reader,
+@@ -372,7 +372,7 @@ designs that need to avoid the exception, use Node::type() to determine the actu
+ before downcasting. This function must be explicitly called (c++ compiler cannot insert it
+ automatically).
+ 
+-@throw ::ErrorBadNodeDowncast
++@throw ::ErrorBadNodeDowncast (n/c)
+ 
+ @see Node::type(), CompressedVectorNode::operator, Node()
+ */
+@@ -422,17 +422,17 @@ CompressedVectorNode cannot be set twice).
+ 
+ @return A smart CompressedVectorWriter handle referencing the underlying iterator object.
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorImageFileNotOpen
+-@throw ::ErrorFileReadOnly
+-@throw ::ErrorSetTwice
+-@throw ::ErrorTooManyWriters
+-@throw ::ErrorTooManyReaders
+-@throw ::ErrorNodeUnattached
+-@throw ::ErrorPathUndefined
+-@throw ::ErrorBufferSizeMismatch
+-@throw ::ErrorBufferDuplicatePathName
+-@throw ::ErrorNoBufferForElement
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
++@throw ::ErrorFileReadOnly (n/c)
++@throw ::ErrorSetTwice (n/c)
++@throw ::ErrorTooManyWriters (n/c)
++@throw ::ErrorTooManyReaders (n/c)
++@throw ::ErrorNodeUnattached (n/c)
++@throw ::ErrorPathUndefined (n/c)
++@throw ::ErrorBufferSizeMismatch (n/c)
++@throw ::ErrorBufferDuplicatePathName (n/c)
++@throw ::ErrorNoBufferForElement (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see CompressedVectorWriter, SourceDestBuffer, CompressedVectorNode::CompressedVectorNode,
+@@ -461,14 +461,14 @@ prototype. It is not an error to create a CompressedVectorReader for an empty Co
+ 
+ @return A smart CompressedVectorReader handle referencing the underlying iterator object.
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorImageFileNotOpen
+-@throw ::ErrorTooManyWriters
+-@throw ::ErrorNodeUnattached
+-@throw ::ErrorPathUndefined
+-@throw ::ErrorBufferSizeMismatch
+-@throw ::ErrorBufferDuplicatePathName
+-@throw ::ErrorBadCVHeader
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
++@throw ::ErrorTooManyWriters (n/c)
++@throw ::ErrorNodeUnattached (n/c)
++@throw ::ErrorPathUndefined (n/c)
++@throw ::ErrorBufferSizeMismatch (n/c)
++@throw ::ErrorBufferDuplicatePathName (n/c)
++@throw ::ErrorBadCVHeader (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see CompressedVectorReader, SourceDestBuffer, CompressedVectorNode::CompressedVectorNode,
+diff --git a/src/3rdParty/libE57Format/src/CompressedVectorReader.cpp b/src/3rdParty/libE57Format/src/CompressedVectorReader.cpp
+index 6e595db6..d315cb72 100644
+--- a/src/3rdParty/libE57Format/src/CompressedVectorReader.cpp
++++ b/src/3rdParty/libE57Format/src/CompressedVectorReader.cpp
+@@ -162,29 +162,19 @@ destroyed.
+ 
+ @return The number of records read.
+ 
+-@throw ::ErrorImageFileNotOpen
+-@throw ::ErrorReaderNotOpen
+-@throw ::ErrorConversionRequired            This CompressedVectorReader
+-in undocumented state
+-@throw ::ErrorValueNotRepresentable        This CompressedVectorReader
+-in undocumented state
+-@throw ::ErrorScaledValueNotRepresentable This CompressedVectorReader
+-in undocumented state
+-@throw ::ErrorReal64TooLarge               This CompressedVectorReader
+-in undocumented state
+-@throw ::ErrorExpectingNumeric              This CompressedVectorReader
+-in undocumented state
+-@throw ::ErrorExpectingUString              This CompressedVectorReader
+-in undocumented state
+-@throw ::ErrorBadCVPacket      This CompressedVectorReader, associated
+-ImageFile in undocumented state
+-@throw ::ErrorSeekFailed       This CompressedVectorReader, associated
+-ImageFile in undocumented state
+-@throw ::ErrorReadFailed        This CompressedVectorReader, associated
+-ImageFile in undocumented state
+-@throw ::ErrorBadChecksum       This CompressedVectorReader, associated
+-ImageFile in undocumented state
+-@throw ::ErrorInternal           All objects in undocumented state
++@throw ::ErrorImageFileNotOpen (n/c)
++@throw ::ErrorReaderNotOpen (n/c)
++@throw ::ErrorConversionRequired This CompressedVectorReader in undocumented state
++@throw ::ErrorValueNotRepresentable This CompressedVectorReader in undocumented state
++@throw ::ErrorScaledValueNotRepresentable This CompressedVectorReader in undocumented state
++@throw ::ErrorReal64TooLarge This CompressedVectorReader in undocumented state
++@throw ::ErrorExpectingNumeric This CompressedVectorReader in undocumented state
++@throw ::ErrorExpectingUString This CompressedVectorReader in undocumented state
++@throw ::ErrorBadCVPacket This CompressedVectorReader, associated ImageFile in undocumented state
++@throw ::ErrorSeekFailed This CompressedVectorReader, associated ImageFile in undocumented state
++@throw ::ErrorReadFailed This CompressedVectorReader, associated ImageFile in undocumented state
++@throw ::ErrorBadChecksum This CompressedVectorReader, associated ImageFile in undocumented state
++@throw ::ErrorInternal  All objects in undocumented state
+ 
+ @see CompressedVectorReader::read(std::vector<SourceDestBuffer>&),
+ CompressedVectorNode::reader, SourceDestBuffer,
+@@ -230,11 +220,11 @@ detect that a memory buffer been destroyed.
+ 
+ @return The number of records read.
+ 
+-@throw ::ErrorImageFileNotOpen
+-@throw ::ErrorReaderNotOpen
+-@throw ::ErrorPathUndefined
+-@throw ::ErrorBufferSizeMismatch
+-@throw ::ErrorBufferDuplicatePathName
++@throw ::ErrorImageFileNotOpen nc
++@throw ::ErrorReaderNotOpen (n/c)
++@throw ::ErrorPathUndefined (n/c)
++@throw ::ErrorBufferSizeMismatch (n/c)
++@throw ::ErrorBufferDuplicatePathName (n/c)
+ @throw ::ErrorConversionRequired This CompressedVectorReader in undocumented state
+ @throw ::ErrorValueNotRepresentable This CompressedVectorReader in undocumented state
+ @throw ::ErrorScaledValueNotRepresentable This CompressedVectorReader in undocumented state
+@@ -269,13 +259,13 @@ childCount() (i.e. to one record past end of CompressedVectorNode).
+ @pre The associated ImageFile must be open.
+ @pre This CompressedVectorReader must be open (i.e isOpen())
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorImageFileNotOpen
+-@throw ::ErrorReaderNotOpen
+-@throw ::ErrorBadCVPacket
+-@throw ::ErrorSeekFailed
+-@throw ::ErrorReadFailed
+-@throw ::ErrorBadChecksum
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
++@throw ::ErrorReaderNotOpen (n/c)
++@throw ::ErrorBadCVPacket (n/c)
++@throw ::ErrorSeekFailed (n/c)
++@throw ::ErrorReadFailed (n/c)
++@throw ::ErrorBadChecksum (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see CompressedVectorNode::reader
+@@ -308,7 +298,7 @@ void CompressedVectorReader::close()
+ 
+ @pre The associated ImageFile must be open.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal           All objects in undocumented state
+ 
+ @see CompressedVectorReader::close, CompressedVectorNode::reader
+@@ -328,7 +318,7 @@ It is not an error if this CompressedVectorReader is closed.
+ 
+ @return A smart CompressedVectorNode handle referencing the underlying object being read from.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal           All objects in undocumented state
+ 
+ @see CompressedVectorReader::close, CompressedVectorNode::reader
+diff --git a/src/3rdParty/libE57Format/src/CompressedVectorWriter.cpp b/src/3rdParty/libE57Format/src/CompressedVectorWriter.cpp
+index 4ab85318..bc169b80 100644
+--- a/src/3rdParty/libE57Format/src/CompressedVectorWriter.cpp
++++ b/src/3rdParty/libE57Format/src/CompressedVectorWriter.cpp
+@@ -152,13 +152,13 @@ all writes to the CompressedVectorNode will be lost (it will have zero children)
+ @pre The associated ImageFile must be open.
+ @pre This CompressedVectorWriter must be open (i.e isOpen())
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorImageFileNotOpen
+-@throw ::ErrorWriterNotOpen
+-@throw ::ErrorPathUndefined
+-@throw ::ErrorNoBufferForElement
+-@throw ::ErrorBufferSizeMismatch
+-@throw ::ErrorBufferDuplicatePathName
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
++@throw ::ErrorWriterNotOpen (n/c)
++@throw ::ErrorPathUndefined (n/c)
++@throw ::ErrorNoBufferForElement (n/c)
++@throw ::ErrorBufferSizeMismatch (n/c)
++@throw ::ErrorBufferDuplicatePathName (n/c)
+ @throw ::ErrorConversionRequired This CompressedVectorWriter in undocumented state, associated
+ CompressedVectorNode modified but consistent, associated ImageFile modified but consistent.
+ @throw ::ErrorValueOutOfBounds This CompressedVectorWriter in undocumented state, associated
+@@ -218,13 +218,13 @@ is invoked, all writes to the CompressedVectorNode will be lost (it will have ze
+ @pre The associated ImageFile must be open.
+ @pre This CompressedVectorWriter must be open (i.e isOpen())
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorImageFileNotOpen
+-@throw ::ErrorWriterNotOpen
+-@throw ::ErrorPathUndefined
+-@throw ::ErrorNoBufferForElement
+-@throw ::ErrorBufferSizeMismatch
+-@throw ::ErrorBufferDuplicatePathName
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
++@throw ::ErrorWriterNotOpen (n/c)
++@throw ::ErrorPathUndefined (n/c)
++@throw ::ErrorNoBufferForElement (n/c)
++@throw ::ErrorBufferSizeMismatch (n/c)
++@throw ::ErrorBufferDuplicatePathName (n/c)
+ @throw ::ErrorConversionRequired This CompressedVectorWriter in undocumented state, associated
+ ImageFile modified but consistent.
+ @throw ::ErrorValueOutOfBounds This CompressedVectorWriter in undocumented state, associated
+@@ -269,7 +269,7 @@ writes to the CompressedVectorNode will be lost (it will have zero children).
+ @pre The associated ImageFile must be open.
+ @post This CompressedVectorWriter is closed (i.e !isOpen())
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorSeekFailed This CompressedVectorWriter, associated ImageFile in undocumented state
+ @throw ::ErrorReadFailed  This CompressedVectorWriter, associated ImageFile in undocumented state
+ @throw ::ErrorWriteFailed This CompressedVectorWriter, associated ImageFile in undocumented state
+@@ -288,7 +288,7 @@ void CompressedVectorWriter::close()
+ 
+ @pre The associated ImageFile must be open.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see CompressedVectorWriter::close, CompressedVectorNode::writer
+@@ -305,7 +305,7 @@ bool CompressedVectorWriter::isOpen()
+ 
+ @return A smart CompressedVectorNode handle referencing the underlying object being written to.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see CompressedVectorNode::writer
+diff --git a/src/3rdParty/libE57Format/src/FloatNode.cpp b/src/3rdParty/libE57Format/src/FloatNode.cpp
+index c60c5ec3..6f4406db 100644
+--- a/src/3rdParty/libE57Format/src/FloatNode.cpp
++++ b/src/3rdParty/libE57Format/src/FloatNode.cpp
+@@ -141,10 +141,10 @@ if 0 is within bounds, or a @a value = @a minimum if 0 is not within bounds.
+ be true).
+ @pre minimum <= value <= maximum
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorImageFileNotOpen
+-@throw ::ErrorFileReadOnly
+-@throw ::ErrorValueOutOfBounds
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
++@throw ::ErrorFileReadOnly (n/c)
++@throw ::ErrorValueOutOfBounds (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see FloatPrecision, FloatNode::value, Node, CompressedVectorNode, CompressedVectorNode::prototype
+@@ -222,7 +222,7 @@ is ::PrecisionDouble, the double precision value is returned as a double.
+ 
+ @return The IEEE floating point value stored, represented as a double.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal           All objects in undocumented state
+ 
+ @see FloatNode::minimum, FloatNode::maximum
+@@ -241,7 +241,7 @@ double FloatNode::value() const
+ @return The declared precision of the floating point number, either ::PrecisionSingle or
+ ::PrecisionDouble.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see FloatPrecision
+@@ -263,7 +263,7 @@ precision is ::PrecisionDouble, the double precision minimum is returned as a do
+ 
+ @return The declared minimum that the value may take.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see FloatNode::maximum, FloatNode::value
+@@ -285,7 +285,7 @@ precision is ::PrecisionDouble, the double precision maximum is returned as a do
+ 
+ @return The declared maximum that the value may take.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see FloatNode::minimum, FloatNode::value
+@@ -340,7 +340,7 @@ The handle @a n must be for an underlying FloatNode, otherwise an exception is t
+ that need to avoid the exception, use Node::type() to determine the actual type of the @a n before
+ downcasting. This function must be explicitly called (c++ compiler cannot insert it automatically).
+ 
+-@throw ::ErrorBadNodeDowncast
++@throw ::ErrorBadNodeDowncast (n/c)
+ 
+ @see Node::type(), FloatNode::operator Node()
+ */
+diff --git a/src/3rdParty/libE57Format/src/ImageFile.cpp b/src/3rdParty/libE57Format/src/ImageFile.cpp
+index c3ce843b..376061e1 100644
+--- a/src/3rdParty/libE57Format/src/ImageFile.cpp
++++ b/src/3rdParty/libE57Format/src/ImageFile.cpp
+@@ -265,19 +265,19 @@ read-only). There is no API support for appending data onto an existing E57 data
+ 
+ @post Resulting ImageFile is in @c open state if constructor succeeds (no exception thrown).
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorOpenFailed
+-@throw ::ErrorSeekFailed
+-@throw ::ErrorReadFailed
+-@throw ::ErrorWriteFailed
+-@throw ::ErrorBadChecksum
+-@throw ::ErrorBadFileSignature
+-@throw ::ErrorUnknownFileVersion
+-@throw ::ErrorBadFileLength
+-@throw ::ErrorXMLParserInit
+-@throw ::ErrorXMLParser
+-@throw ::ErrorBadXMLFormat
+-@throw ::ErrorBadConfiguration
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorOpenFailed (n/c)
++@throw ::ErrorSeekFailed (n/c)
++@throw ::ErrorReadFailed (n/c)
++@throw ::ErrorWriteFailed (n/c)
++@throw ::ErrorBadChecksum (n/c)
++@throw ::ErrorBadFileSignature (n/c)
++@throw ::ErrorUnknownFileVersion (n/c)
++@throw ::ErrorBadFileLength (n/c)
++@throw ::ErrorXMLParserInit (n/c)
++@throw ::ErrorXMLParser (n/c)
++@throw ::ErrorBadXMLFormat (n/c)
++@throw ::ErrorBadConfiguration (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see IntegerNode, ScaledIntegerNode, FloatNode, StringNode, BlobNode, StructureNode, VectorNode,
+@@ -307,7 +307,7 @@ is empty in a newly created write mode ImageFile.
+ 
+ @return A smart StructureNode handle referencing the underlying object.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see StructureNode.
+@@ -339,11 +339,11 @@ It is not an error if ImageFile is already closed.
+ 
+ @post ImageFile is in @c closed state.
+ 
+-@throw ::ErrorSeekFailed
+-@throw ::ErrorReadFailed
+-@throw ::ErrorWriteFailed
+-@throw ::ErrorCloseFailed
+-@throw ::ErrorBadChecksum
++@throw ::ErrorSeekFailed (n/c)
++@throw ::ErrorReadFailed (n/c)
++@throw ::ErrorWriteFailed (n/c)
++@throw ::ErrorCloseFailed (n/c)
++@throw ::ErrorBadChecksum (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ImageFile::cancel, ImageFile::isOpen
+@@ -432,7 +432,7 @@ CompressedVectorWriter objects are created by the CompressedVectorNode::writer f
+ 
+ @return The current number of open CompressedVectorWriter objects writing to ImageFile.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see  CompressedVectorNode::writer, CompressedVectorWriter
+@@ -454,7 +454,7 @@ CompressedVectorReader objects are created by the CompressedVectorNode::reader f
+ 
+ @return The current number of open CompressedVectorReader objects reading from ImageFile.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see CompressedVectorNode::reader, CompressedVectorReader
+@@ -496,11 +496,11 @@ See the class discussion at bottom of ImageFile page for more details about name
+ @pre prefix != ""
+ @pre uri != ""
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorImageFileNotOpen
+-@throw ::ErrorFileReadOnly
+-@throw ::ErrorDuplicateNamespacePrefix
+-@throw ::ErrorDuplicateNamespaceURI
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
++@throw ::ErrorFileReadOnly (n/c)
++@throw ::ErrorDuplicateNamespacePrefix (n/c)
++@throw ::ErrorDuplicateNamespaceURI (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ImageFile::extensionsCount, ImageFile::extensionsLookupPrefix, ImageFile::extensionsLookupUri
+@@ -524,8 +524,8 @@ an error if @a prefix contains an illegal character combination for E57 namespac
+ 
+ @return true if prefix is declared in the ImageFile.
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ImageFile::extensionsLookupUri
+@@ -554,8 +554,8 @@ namespace prefixes. It is not an error if @a prefix is well-formed, but not defi
+ 
+ @return true if prefix is declared in the ImageFile.
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
+ 
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+@@ -584,8 +584,8 @@ function just returns false).
+ 
+ @return true if URI is declared in the ImageFile.
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ImageFile::extensionsLookupPrefix
+@@ -606,7 +606,7 @@ The default E57 namespace does not count as an extension.
+ 
+ @return The number of E57 extensions defined in the ImageFile.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ImageFile::extensionsPrefix, ImageFile::extensionsUri
+@@ -632,8 +632,8 @@ counted as an extension.
+ 
+ @return The E57 extension prefix at the given index.
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see  ImageFile::extensionsCount, ImageFile::extensionsUri
+@@ -659,8 +659,8 @@ as an extension.
+ 
+ @return The E57 extension URI at the given index.
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ImageFile::extensionsCount, ImageFile::extensionsPrefix
+@@ -704,7 +704,7 @@ prefixed form, the prefix does not have to be declared in the ImageFile.
+ 
+ @post No visible state is modified.
+ 
+-@throw ::ErrorBadPathName
++@throw ::ErrorBadPathName (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ImageFile::isElementNameExtended
+diff --git a/src/3rdParty/libE57Format/src/IntegerNode.cpp b/src/3rdParty/libE57Format/src/IntegerNode.cpp
+index 1e018ae2..7eee78d7 100644
+--- a/src/3rdParty/libE57Format/src/IntegerNode.cpp
++++ b/src/3rdParty/libE57Format/src/IntegerNode.cpp
+@@ -134,10 +134,10 @@ ignored). If the IntegerNode is to be used in a prototype, it is recommended to
+ be true).
+ @pre minimum <= value <= maximum
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorImageFileNotOpen
+-@throw ::ErrorFileReadOnly
+-@throw ::ErrorValueOutOfBounds
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
++@throw ::ErrorFileReadOnly (n/c)
++@throw ::ErrorValueOutOfBounds (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see IntegerNode::value, Node, CompressedVectorNode, CompressedVectorNode::prototype
+@@ -211,7 +211,7 @@ bool IntegerNode::isAttached() const
+ 
+ @return integer value stored.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal  All objects in undocumented state
+ 
+ @see IntegerNode::minimum, IntegerNode::maximum
+@@ -229,7 +229,7 @@ int64_t IntegerNode::value() const
+ 
+ @return The declared minimum that the value may take.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see IntegerNode::value
+@@ -247,7 +247,7 @@ int64_t IntegerNode::minimum() const
+ 
+ @return The declared maximum that the value may take.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see IntegerNode::value
+@@ -303,7 +303,7 @@ The handle @a n must be for an underlying IntegerNode, otherwise an exception is
+ that need to avoid the exception, use Node::type() to determine the actual type of the @a n before
+ downcasting. This function must be explicitly called (c++ compiler cannot insert it automatically).
+ 
+-@throw ::ErrorBadNodeDowncast
++@throw ::ErrorBadNodeDowncast (n/c)
+ 
+ @see Node::type(), IntegerNode::operator Node()
+ */
+diff --git a/src/3rdParty/libE57Format/src/Node.cpp b/src/3rdParty/libE57Format/src/Node.cpp
+index c8d8f277..9feb7cb2 100644
+--- a/src/3rdParty/libE57Format/src/Node.cpp
++++ b/src/3rdParty/libE57Format/src/Node.cpp
+@@ -372,7 +372,7 @@ relationship (see Node::isAttached and CompressedVectorNode::CompressedVectorNod
+ 
+ @return true if this node is a root node.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see Node::parent, Node::isAttached, CompressedVectorNode::CompressedVectorNode
+@@ -407,7 +407,7 @@ infinite recursion.
+ 
+ @return A smart Node handle referencing the parent node or this node if is a root node.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see Node::isRoot, Node::isAttached, CompressedVectorNode::CompressedVectorNode, Node::elementName
+@@ -441,7 +441,7 @@ root node has the empty string ("") as its elementName.
+ 
+ @return The absolute path name of the node.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see Node::elementName, Node::parent, Node::isRoot
+@@ -473,7 +473,7 @@ by the position of the child.
+ 
+ @return The element name of the node, or "" if a root node.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see Node::pathName, Node::parent, Node::isRoot
+@@ -524,7 +524,7 @@ eventually attached to the ImageFile.
+ @return @c true if node is child of (or in codecs or prototype of a child CompressedVectorNode of)
+ the root node of an ImageFile.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see Node::destImageFile, ImageFile::root
+diff --git a/src/3rdParty/libE57Format/src/ScaledIntegerNode.cpp b/src/3rdParty/libE57Format/src/ScaledIntegerNode.cpp
+index 750bd8e0..eb991697 100644
+--- a/src/3rdParty/libE57Format/src/ScaledIntegerNode.cpp
++++ b/src/3rdParty/libE57Format/src/ScaledIntegerNode.cpp
+@@ -139,10 +139,10 @@ be true).
+ @pre minimum <= rawValue <= maximum
+ @pre scale != 0
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorImageFileNotOpen
+-@throw ::ErrorFileReadOnly
+-@throw ::ErrorValueOutOfBounds
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
++@throw ::ErrorFileReadOnly (n/c)
++@throw ::ErrorValueOutOfBounds (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ScaledIntegerNode::rawValue, Node, CompressedVectorNode, CompressedVectorNode::prototype
+@@ -201,10 +201,10 @@ be true).
+ @pre scaledMinimum <= scaledValue <= scaledMaximum
+ @pre scale != 0
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorImageFileNotOpen
+-@throw ::ErrorFileReadOnly
+-@throw ::ErrorValueOutOfBounds
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
++@throw ::ErrorFileReadOnly (n/c)
++@throw ::ErrorValueOutOfBounds (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ScaledIntegerNode::scaledValue, Node, CompressedVectorNode, CompressedVectorNode::prototype
+@@ -280,7 +280,7 @@ bool ScaledIntegerNode::isAttached() const
+ 
+ @return The raw unscaled integer value stored.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ScaledIntegerNode::scaledValue, ScaledIntegerNode::minimum, ScaledIntegerNode::maximum
+@@ -298,7 +298,7 @@ int64_t ScaledIntegerNode::rawValue() const
+ 
+ @return The scaled value (rawValue*scale + offset) calculated from the rawValue stored.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ScaledIntegerNode::rawValue
+@@ -316,7 +316,7 @@ double ScaledIntegerNode::scaledValue() const
+ 
+ @return The declared minimum that the rawValue may take.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ScaledIntegerNode::maximum, ScaledIntegerNode::rawValue
+@@ -334,7 +334,7 @@ int64_t ScaledIntegerNode::minimum() const
+ 
+ @return The declared minimum that the rawValue may take.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ScaledIntegerNode::scaledMaximum, ScaledIntegerNode::scaledValue
+@@ -352,7 +352,7 @@ double ScaledIntegerNode::scaledMinimum() const
+ 
+ @return The declared maximum that the rawValue may take.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ScaledIntegerNode::minimum, ScaledIntegerNode::rawValue
+@@ -370,7 +370,7 @@ int64_t ScaledIntegerNode::maximum() const
+ 
+ @return The declared maximum that the rawValue may take.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ScaledIntegerNode::scaledMinimum, ScaledIntegerNode::scaledValue
+@@ -388,7 +388,7 @@ double ScaledIntegerNode::scaledMaximum() const // Added by SC
+ 
+ @return The scaling factor used to compute scaledValue from rawValue.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ScaledIntegerNode::scaledValue
+@@ -406,7 +406,7 @@ double ScaledIntegerNode::scale() const
+ 
+ @return The offset used to compute scaledValue from rawValue.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ScaledIntegerNode::scaledValue
+@@ -463,7 +463,7 @@ designs that need to avoid the exception, use Node::type() to determine the actu
+ before downcasting. This function must be explicitly called (c++ compiler cannot insert it
+ automatically).
+ 
+-@throw ::ErrorBadNodeDowncast
++@throw ::ErrorBadNodeDowncast (n/c)
+ 
+ @see Node::type(), ScaledIntegerNode::operator, Node()
+ */
+diff --git a/src/3rdParty/libE57Format/src/SourceDestBuffer.cpp b/src/3rdParty/libE57Format/src/SourceDestBuffer.cpp
+index 667cc310..9a62c36e 100644
+--- a/src/3rdParty/libE57Format/src/SourceDestBuffer.cpp
++++ b/src/3rdParty/libE57Format/src/SourceDestBuffer.cpp
+@@ -149,10 +149,10 @@ transfer with a CompressedVectorNode.
+ @pre The @a destImageFile must be open (i.e. destImageFile.isOpen() must be true).
+ @pre The stride must be >= sizeof(*b)
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorBadPathName
+-@throw ::ErrorBadBuffer
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorBadPathName (n/c)
++@throw ::ErrorBadBuffer (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ImageFile::reader, ImageFile::writer,
+@@ -287,10 +287,10 @@ destroyed).
+ @pre b.size() must be > 0.
+ @pre The @a destImageFile must be open (i.e. destImageFile.isOpen() must be true).
+ 
+-@throw ::ErrorBadAPIArgument
+-@throw ::ErrorBadPathName
+-@throw ::ErrorBadBuffer
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorBadAPIArgument (n/c)
++@throw ::ErrorBadPathName (n/c)
++@throw ::ErrorBadBuffer (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see SourceDestBuffer::doConversion for discussion on representations compatible with string
+@@ -397,7 +397,7 @@ CompressedVectorReader or CompressedVectorWriter is created).
+ 
+ @return true if conversions will be performed to match the memory type of buffer.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ */
+ bool SourceDestBuffer::doConversion() const
+diff --git a/src/3rdParty/libE57Format/src/StringNode.cpp b/src/3rdParty/libE57Format/src/StringNode.cpp
+index dc151b1c..057b1359 100644
+--- a/src/3rdParty/libE57Format/src/StringNode.cpp
++++ b/src/3rdParty/libE57Format/src/StringNode.cpp
+@@ -103,8 +103,8 @@ If the StringNode is to be used in a CompressedVectorNode prototype, it is recom
+ @pre The @a destImageFile must have been opened in write mode (i.e. destImageFile.isWritable() must
+ be true).
+ 
+-@throw ::ErrorImageFileNotOpen
+-@throw ::ErrorFileReadOnly
++@throw ::ErrorImageFileNotOpen (n/c)
++@throw ::ErrorFileReadOnly (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see StringNode::value, Node, CompressedVectorNode, CompressedVectorNode::prototype
+@@ -177,7 +177,7 @@ bool StringNode::isAttached() const
+ 
+ @return  The Unicode character string value stored.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ */
+ ustring StringNode::value() const
+@@ -232,7 +232,7 @@ The handle @a n must be for an underlying StringNode, otherwise an exception is
+ that need to avoid the exception, use Node::type() to determine the actual type of the @a n before
+ downcasting. This function must be explicitly called (c++ compiler cannot insert it automatically).
+ 
+-@throw ::ErrorBadNodeDowncast
++@throw ::ErrorBadNodeDowncast (n/c)
+ 
+ @see Node::type(), StringNode::operator Node()
+ */
+diff --git a/src/3rdParty/libE57Format/src/StructureNode.cpp b/src/3rdParty/libE57Format/src/StructureNode.cpp
+index e31ffcb3..1b108b85 100644
+--- a/src/3rdParty/libE57Format/src/StructureNode.cpp
++++ b/src/3rdParty/libE57Format/src/StructureNode.cpp
+@@ -127,7 +127,7 @@ to attach the StructureNode to a different ImageFile.
+ @pre The @a destImageFile must have been opened in write mode (i.e. destImageFile.isWritable() must
+ be true).
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see Node
+@@ -199,7 +199,7 @@ bool StructureNode::isAttached() const
+ 
+ @return Number of child nodes contained by this StructureNode.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see StructureNode::get(int64_t) const,
+@@ -225,8 +225,8 @@ is not attached to an ImageFile, the @a pathName origin root will not the root n
+ 
+ @return true if pathName is currently defined.
+ 
+-@throw ::ErrorBadPathName
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorBadPathName (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ImageFile::root, VectorNode::isDefined
+@@ -251,8 +251,8 @@ the StructureNode. The order of children may change if more children are added t
+ 
+ @return A smart Node handle referencing the child node.
+ 
+-@throw ::ErrorChildIndexOutOfBounds
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorChildIndexOutOfBounds (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see StructureNode::childCount,
+@@ -278,9 +278,9 @@ an ImageFile.
+ 
+ @return A smart Node handle referencing the child node.
+ 
+-@throw ::ErrorBadPathName
+-@throw ::ErrorPathUndefined
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorBadPathName (n/c)
++@throw ::ErrorPathUndefined (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see StructureNode::get(int64_t) const
+@@ -321,14 +321,14 @@ destImageFile().isWritable()).
+ destImageFile() == n.destImageFile()).
+ @post The @a pathName will be defined (i.e. isDefined(pathName)).
+ 
+-@throw ::ErrorImageFileNotOpen
+-@throw ::ErrorBadPathName
+-@throw ::ErrorPathUndefined
+-@throw ::ErrorSetTwice
+-@throw ::ErrorAlreadyHasParent
+-@throw ::ErrorDifferentDestImageFile
+-@throw ::ErrorHomogeneousViolation
+-@throw ::ErrorFileReadOnly
++@throw ::ErrorImageFileNotOpen (n/c)
++@throw ::ErrorBadPathName (n/c)
++@throw ::ErrorPathUndefined (n/c)
++@throw ::ErrorSetTwice (n/c)
++@throw ::ErrorAlreadyHasParent (n/c)
++@throw ::ErrorDifferentDestImageFile (n/c)
++@throw ::ErrorHomogeneousViolation (n/c)
++@throw ::ErrorFileReadOnly (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see VectorNode::append
+@@ -386,7 +386,7 @@ designs that need to avoid the exception, use Node::type() to determine the actu
+ before downcasting. This function must be explicitly called (c++ compiler cannot insert it
+ automatically).
+ 
+-@throw ::ErrorBadNodeDowncast
++@throw ::ErrorBadNodeDowncast (n/c)
+ 
+ @see Node::type(), StructureNode::operator Node()
+ */
+diff --git a/src/3rdParty/libE57Format/src/VectorNode.cpp b/src/3rdParty/libE57Format/src/VectorNode.cpp
+index ead301e7..d9202711 100644
+--- a/src/3rdParty/libE57Format/src/VectorNode.cpp
++++ b/src/3rdParty/libE57Format/src/VectorNode.cpp
+@@ -146,7 +146,7 @@ unconstrained.
+ @pre The @a destImageFile must have been opened in write mode (i.e. destImageFile.isWritable() must
+ be true).
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see Node, VectorNode::allowHeteroChildren, ::ErrorHomogeneousViolation
+@@ -223,7 +223,7 @@ changed.
+ 
+ @return True if child elements can be different types.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see ::ErrorHomogeneousViolation
+@@ -241,7 +241,7 @@ bool VectorNode::allowHeteroChildren() const
+ 
+ @return Number of child elements in this VectorNode.
+ 
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see VectorNode::get(int64_t), VectorNode::append, StructureNode::childCount
+@@ -268,8 +268,8 @@ The element names of child elements of VectorNodes are numbers, encoded as strin
+ 
+ @return true if pathName is currently defined.
+ 
+-@throw ::ErrorBadPathName
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorBadPathName (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see StructureNode::isDefined
+@@ -290,8 +290,8 @@ bool VectorNode::isDefined( const ustring &pathName ) const
+ 
+ @return A smart Node handle referencing the child node.
+ 
+-@throw ::ErrorChildIndexOutOfBounds
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorChildIndexOutOfBounds (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see VectorNode::childCount, VectorNode::append, StructureNode::get(int64_t) const
+@@ -319,9 +319,9 @@ The element names of child elements of VectorNodes are numbers, encoded as strin
+ 
+ @return A smart Node handle referencing the child node.
+ 
+-@throw ::ErrorBadPathName
+-@throw ::ErrorPathUndefined
+-@throw ::ErrorImageFileNotOpen
++@throw ::ErrorBadPathName (n/c)
++@throw ::ErrorPathUndefined (n/c)
++@throw ::ErrorImageFileNotOpen (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see VectorNode::childCount, VectorNode::append, StructureNode::get(int64_t) const
+@@ -352,11 +352,11 @@ The VectorNode must not be a descendent of a homogeneous VectorNode with more th
+ destImageFile().isWritable()).
+ @post the childCount is incremented.
+ 
+-@throw ::ErrorImageFileNotOpen
+-@throw ::ErrorHomogeneousViolation
+-@throw ::ErrorFileReadOnly
+-@throw ::ErrorAlreadyHasParent
+-@throw ::ErrorDifferentDestImageFile
++@throw ::ErrorImageFileNotOpen (n/c)
++@throw ::ErrorHomogeneousViolation (n/c)
++@throw ::ErrorFileReadOnly (n/c)
++@throw ::ErrorAlreadyHasParent (n/c)
++@throw ::ErrorDifferentDestImageFile (n/c)
+ @throw ::ErrorInternal All objects in undocumented state
+ 
+ @see VectorNode::childCount, VectorNode::get(int64_t), StructureNode::set
+@@ -413,7 +413,7 @@ The handle @a n must be for an underlying VectorNode, otherwise an exception is
+ that need to avoid the exception, use Node::type() to determine the actual type of the @a n before
+ downcasting. This function must be explicitly called (c++ compiler cannot insert it automatically).
+ 
+-@throw ::ErrorBadNodeDowncast
++@throw ::ErrorBadNodeDowncast (n/c)
+ 
+ @see Node::type(), VectorNode::operator Node()
+ */
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `src/3rdParty/libE57Format/.github/workflows/build.yml` (at 3a553dc4f963)
+```
+    1 | name: Build
+    2 | 
+    3 | on: [push, pull_request]
+    4 | 
+    5 | jobs:
+    6 |   build:
+    7 |     strategy:
+    8 |       fail-fast: false
+    9 |       matrix:
+   10 |         include:
+   11 |           - name: 🍏 macOS (Clang - Debug)
+   12 |             os: macos-latest
+   13 |             platform: macos
+   14 |             build_type: Debug
+   15 |             build_shared: OFF
+   16 |             build_test: ON
+   17 |             validation_level: 2
+   18 |           - name: 🍏 macOS (Clang, no validation - Release)
+   19 |             os: macos-latest
+   20 |             platform: macos
+   21 |             build_type: Release
+   22 |             build_shared: OFF
+   23 |             build_test: ON
+   24 |             validation_level: 0 # build one with no validation
+   25 |           - name: 🍏 macOS (Clang, Shared - Release)
+   26 |             os: macos-latest
+   27 |             platform: macos
+   28 |             build_type: Release
+   29 |             build_shared: ON
+   30 |             build_test: ON
+   31 |             validation_level: 2
+   32 | 
+   33 |           - name: 🐧 Linux (GCC - Debug)
+   34 |             os: ubuntu-latest
+   35 |             platform: linux
+   36 |             build_type: Debug
+   37 |             build_shared: OFF
+   38 |             build_test: ON
+   39 |             validation_level: 2
+   40 |           - name: 🐧 Linux (GCC, extra validation - Release)
+   41 |             os: ubuntu-latest
+   42 |             platform: linux
+   43 |             build_type: Release
+   44 |             build_shared: OFF
+   45 |             build_test: ON
+   46 |             validation_level: 1 # build one with basic validation
+   47 |           - name: 🐧 Linux (GCC, Shared - Release)
+   48 |             os: ubuntu-latest
+   49 |             platform: linux
+   50 |             build_type: Release
+   51 |             build_shared: ON
+   52 |             build_test: ON
+   53 |             validation_level: 2
+   54 | 
+   55 |           - name: 🪟 Windows (MSVC - Debug)
+   56 |             os: windows-latest
+   57 |             platform: windows
+   58 |             arch: x86_64
+   59 |             build_type: Debug
+   60 |             build_debug: ON
+   61 |             build_shared: OFF
+   62 |             build_test: ON
+   63 |             validation_level: 2
+   64 |           - name: 🪟 Windows (MSVC [32-bit] - Debug)
+   65 |             os: windows-latest
+   66 |             platform: windows
+   67 |             arch: x86
+   68 |             build_type: Debug
+   69 |             build_debug: ON
+   70 |             build_shared: OFF
+   71 |             build_test: OFF
+   72 |             validation_level: 2
+   73 |           - name: 🪟 Windows (MSVC - Release)
+   74 |             os: windows-latest
+   75 |             platform: windows
+   76 |             arch: x86_64
+   77 |             build_type: Release
+   78 |             build_shared: OFF
+   79 |             build_test: ON
+   80 |             validation_level: 2
+   81 |           - name: 🪟 Windows (MSVC, Shared - Release)
+   82 |             os: windows-latest
+   83 |             platform: windows
+   84 |             arch: x86_64
+   85 |             build_type: Release
+   86 |             build_shared: ON
+   87 |             build_test: ON
+   88 |             validation_level: 2
+   89 | 
+   90 |     name: ${{ matrix.name }}
+   91 |     runs-on: ${{ matrix.os }}
+   92 | 
+   93 |     steps:
+   94 |       - name: Checkout
+   95 |         uses: actions/checkout@v5
+   96 |         with:
+   97 |           submodules: recursive
+   98 | 
+   99 |       - name: Checkout Test Data
+  100 |         uses: actions/checkout@v5
+  101 |         with:
+  102 |           repository: 'asmaloney/libE57Format-test-data'
+  103 |           path: libE57Format-test-data
+  104 | 
+  105 |       - name: Install Dependencies (macOS)
+  106 |         if: matrix.platform == 'macos'
+  107 |         run: |
+  108 |           brew install ccache xerces-c
+  109 | 
+  110 |       - name: Install Dependencies (Linux)
+  111 |         if: matrix.platform == 'linux'
+  112 |         run: |
+  113 |           sudo apt-get update
+  114 |           sudo apt-get install -y ccache libxerces-c-dev ninja-build
+  115 |           sudo locale-gen fr_FR
+  116 | 
+  117 |       - name: Install Dependencies (Windows)
+  118 |         if: matrix.platform == 'windows'
+  119 |         uses: conda-incubator/setup-miniconda@v3
+  120 |         with:
+  121 |           channels: conda-forge,defaults
+  122 | 
+  123 |       - name: Install More Dependencies (Windows)
+  124 |         if: matrix.platform == 'windows'
+  125 |         shell: bash -el {0}
+  126 |         run: |
+  127 |           conda install conda-forge::xerces-c
+  128 |           echo "CMAKE_PREFIX_PATH=${CONDA_PREFIX}/Library" >> "$GITHUB_ENV"
+  129 |           choco upgrade ccache ninja
+  130 |           ccache --version | head -n 1
+  131 |           echo "ninja $(ninja --version)"
+  132 | 
+  133 |       - name: ccache
+  134 |         uses: hendrikmuhs/ccache-action@v1
+  135 |         with:
+  136 |           max-size: '5G'
+  137 |           key: ${{ matrix.os }}-${{ matrix.build_type }}
+  138 | 
+  139 |       - name: Configure MSVC console (Windows)
+  140 |         if: matrix.platform == 'windows'
+  141 |         uses: ilammy/msvc-dev-cmd@v1
+  142 |         with:
+  143 |           arch: ${{ matrix.arch }}
+  144 | 
+  145 |       - name: Output conda info (Windows)
+  146 |         if: matrix.platform == 'windows'
+  147 |         run: |
+  148 |           conda info
+  149 |           conda list
+  150 |           conda config --show-sources
+  151 |           conda config --show
+  152 |           printenv | sort
+  153 | 
+  154 |       - name: Configure
+  155 |         run: >
+  156 |           mkdir libE57Format-build
+  157 | 
+  158 |           cmake
+  159 |           -B libE57Format-build
+  160 |           -G "Ninja"
+  161 |           -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+  162 |           -DE57_BUILD_SHARED=${{ matrix.build_shared }}
+  163 |           -DE57_BUILD_TEST=${{ matrix.build_test }}
+  164 |           -DE57_VALIDATION_LEVEL=${{ matrix.validation_level }}
+  165 |           -DE57FORMAT_WARNING_AS_ERROR:BOOL=ON
+  166 |           -DE57FORMAT_SANITIZE_ALL:BOOL=ON
+  167 |           .
+  168 | 
+  169 |       - name: Build
+  170 |         run: cmake --build libE57Format-build
+  171 | 
+  172 |       - name: Test
+  173 |         if: matrix.build_test == 'ON'
+  174 |         run: libE57Format-build/testE57
+```
+
+### File: `src/3rdParty/libE57Format/CHANGELOG.md` (at 3a553dc4f963)
+```
+    1 | # Changelog
+    2 | 
+    3 | All notable changes to this project will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+    4 | 
+    5 | ## [3.3.0](https://github.com/asmaloney/libE57Format/releases/tag/v3.3.0) - 2025-10-24
+    6 | 
+    7 | ### Added
+    8 | 
+    9 | - {cmake} Generate a package version file ([#316](https://github.com/asmaloney/libE57Format/pull/316)) (Thanks SunBlack!)
+   10 | 
+   11 | ### Changed
+   12 | 
+   13 | - {cmake} Require XercesC 3.2 and remove `USING_STATIC_XERCES` ([#317](https://github.com/asmaloney/libE57Format/pull/317)) (Thanks SunBlack!)
+   14 | 
+   15 | ### Fixed
+   16 | 
+   17 | - Fix clang 17 warnings about `@throw` documentation. ([#327](https://github.com/asmaloney/libE57Format/pull/327))
+   18 | 
+   19 | - Fix MSVC C++17 deprecation of `codecvt_utf8_utf16`; replaced with `MultiByteToWideChar` if compiling with C++ &gt;= 17. ([#326](https://github.com/asmaloney/libE57Format/pull/326)) (Thanks Christophe!)
+   20 | 
+   21 | - {ci} Fix some CI warnings and update actions. ([#328](https://github.com/asmaloney/libE57Format/pull/328))
+   22 | 
+   23 | - {ci} Fix GitHub CI for Windows. ([#325](https://github.com/asmaloney/libE57Format/pull/325)) (Thanks Christophe!)
+   24 | 
+   25 | - {cmake} Add missing include for GNUInstallDirs ([#315](https://github.com/asmaloney/libE57Format/pull/315)) (Thanks Adrian!)
+   26 | 
+   27 |   If you built without testing on, the cmake files were not installed to the correct location.
+   28 | 
+   29 | - {standard conformance} Don't try to fill in intensity limits when using the simple API. They are for the limits that the sensor can produce, not the limits of the data (8.4.19).
+   30 | 
+   31 | ## [3.2.0](https://github.com/asmaloney/libE57Format/releases/tag/v3.2.0) - 2024-06-27
+   32 | 
+   33 | ### Added
+   34 | 
+   35 | - {cmake} Added `E57_INSTALL_CMAKEDIR` option to override where the cmake files are installed. ([#305](https://github.com/asmaloney/libE57Format/pull/305))
+   36 | 
+   37 |   This defaults to `lib/cmake/E57Format` and the path is relative to `CMAKE_INSTALL_PREFIX`.
+   38 | 
+   39 | ### Changed
+   40 | 
+   41 | - {cmake} If building as a shared library, set [VERSION](https://cmake.org/cmake/help/v3.15/prop_tgt/VERSION.html) & [SOVERSION](https://cmake.org/cmake/help/v3.15/prop_tgt/SOVERSION.html). ([#304](https://github.com/asmaloney/libE57Format/pull/304))
+   42 | - {cmake} Don't force warnings as errors when building self. ([#299](https://github.com/asmaloney/libE57Format/pull/299))
+   43 | - {cmake} Use git tag in library version for more precision. ([#298](https://github.com/asmaloney/libE57Format/pull/298))
+   44 | - {license} Re-license all my (asmaloney) MIT files to BSL-1.0. It is just easier to have it all under one license. ([#296](https://github.com/asmaloney/libE57Format/pull/296))
+   45 | - {format} Update to clang-format 18 & reformat code. ([#286](https://github.com/asmaloney/libE57Format/pull/286))
+   46 | - Add "E57\_" to macros in E57Exception.h. ([#285](https://github.com/asmaloney/libE57Format/pull/285))
+   47 | - "De-deprecate" methods in **E57SimpleWriter**. These methods can be useful when writing batches. ([#284](https://github.com/asmaloney/libE57Format/pull/284))
+   48 | 
+   49 | ### Fixed
+   50 | 
+   51 | - Update CRCpp to fix MSVC and MinGW warnings. ([#302](https://github.com/asmaloney/libE57Format/pull/302))
+   52 | - Fix warnings about redefinition of `_LARGEFILE64_SOURCE` and `__LARGE64_FILES` ([#301](https://github.com/asmaloney/libE57Format/pull/301)) (Thanks Niklas!)
+   53 | - Fix building with emscripten. (Note that the project doesn't officially support emscripten.) ([#288](https://github.com/asmaloney/libE57Format/pull/288)) (Thanks maz-1!)
+   54 | - {standard conformance} CompressedVectors always write an index packet. This is required by the standard (9.3.5). ([#295](https://github.com/asmaloney/libE57Format/pull/295))
+   55 | - {standard conformance} **E57SimpleReader** accepts files containing zero scans. ([#283](https://github.com/asmaloney/libE57Format/pull/283))
+   56 | - {cmake} Replace deprecated "exec_program" with "execute_process". ([#282](https://github.com/asmaloney/libE57Format/pull/282))
+   57 | - Fix potential invalid range exceptions when reading integer nodes. ([#278](https://github.com/asmaloney/libE57Format/pull/278))
+   58 | 
+   59 | ## [3.1.1](https://github.com/asmaloney/libE57Format/releases/tag/v3.1.1) - 2023-11-28
+   60 | 
+   61 | ### Fixed
+   62 | 
+   63 | - Fix library version in CMakeLists.txt. (Thanks Olli!)
+   64 | 
+   65 | ## [3.1.0](https://github.com/asmaloney/libE57Format/releases/tag/v3.1.0) - 2023-11-20
+   66 | 
+   67 | ### Added
+   68 | 
+   69 | - {cmake} New option `E57_RELEASE_LTO` controls whether link-time optimization is on for release builds. It defaults to `ON`. ([#254](https://github.com/asmaloney/libE57Format/pull/254))
+   70 | 
+   71 |   CMake forces "thin" LTO (see [this issue](https://gitlab.kitware.com/cmake/cmake/-/issues/23136)) which is a problem if compiling statically for distribution (e.g. in a package manager). Generally you will only want to turn this off for distributing static release builds.
+   72 | 
+   73 | ### Changed
+   74 | 
+   75 | - Trying to read a Data3D with zero records which has an ill-formed header will now throw an `ErrorData3DReadInvalidZeroRecords` exception instead of `ErrorInternal`. ([#264](https://github.com/asmaloney/libE57Format/pull/264))
+   76 |   > Note that previous versions of this library (and E57RefImpl itself) could write these headers incorrectly. This was also fixed in this release (see below).
+   77 | - {cmake} Remove `E57_VISIBILITY_HIDDEN` option. ([#259](https://github.com/asmaloney/libE57Format/pull/259))
+   78 | 
+   79 |   I cannot get extern templates to work across all of gcc, clang, apple clang, and MSVC when using "hidden" visibility with shared libraries.
+   80 | 
+   81 | ### Fixed
+   82 | 
+   83 | - Fix #include to avoid MSVC compilation error with Visual Studio 2017 ([#268](https://github.com/asmaloney/libE57Format/pull/268)) (Thanks Thomas!)
+   84 | - {standard conformance} A compressed vector with 0 records must still write a data packet. ([#266](https://github.com/asmaloney/libE57Format/pull/266))
+   85 | - {standard conformance} Fix reading a compressed vector with 0 points which has an empty data packet. ([#267](https://github.com/asmaloney/libE57Format/pull/267))
+   86 | - {standard conformance} Compressed vectors with an invalid section ID now throw an `ErrorBadCVPacket` exception if `E57_VALIDATION_LEVEL` > 0. ([#265](https://github.com/asmaloney/libE57Format/pull/265))
+   87 | - Fix clang warnings about implicit conversions in _SourceDestBufferImpl.cpp_. Apple's clang doesn't warn about these, but it looks like the official clang releases do. ([#257](https://github.com/asmaloney/libE57Format/pull/257)) (Thanks Martin!)
+   88 | 
+   89 | ## [3.0.2](https://github.com/asmaloney/libE57Format/releases/tag/v3.0.2) - 2023-07-22
+   90 | 
+   91 | ### Fixed
+   92 | 
+   93 | - Fix `E57_VERBOSE` build. ([#251](https://github.com/asmaloney/libE57Format/pull/251)) (Thanks Jia!)
+   94 | - {standard conformance} Fix invalid range exception in FloatNode implementation. ([#250](https://github.com/asmaloney/libE57Format/pull/250))
+   95 | - Fix reading of index packets. ([#249](https://github.com/asmaloney/libE57Format/pull/249))
+   96 | - Fix several places where we should be checking for MSVC, not WIN32. ([#248](https://github.com/asmaloney/libE57Format/pull/248))
+   97 | - Fix "unnecessary semicolons" warnings which prevented building with GCC <= 10. ([#241](https://github.com/asmaloney/libE57Format/pull/241)) (Thanks Andre!)
+   98 | 
+   99 | ## [3.0.1](https://github.com/asmaloney/libE57Format/releases/tag/v3.0.1) - 2023-03-15
+  100 | 
+  101 | ### Added
+  102 | 
+  103 | - {ci} Added an MSVC 32-bit build. ([#235](https://github.com/asmaloney/libE57Format/pull/235))
+  104 | 
+  105 | ### Fixed
+  106 | 
+  107 | - {cmake} Turn off inter-procedural optimization in debug builds. Link-time optimization can make debugging more difficult. ([#240](https://github.com/asmaloney/libE57Format/pull/240))
+  108 | - {cmake} Don't force a debug postfix if `CMAKE_DEBUG_POSTFIX` is defined.([#239](https://github.com/asmaloney/libE57Format/pull/239))
+  109 | - {cmake} Don't force install locations. This prevents overriding them using `CMAKE_INSTALL_BINDIR` & `CMAKE_INSTALL_LIBDIR`.([#237](https://github.com/asmaloney/libE57Format/pull/237))
+  110 | - Fix warnings which prevented building on 32-bit systems. ([#233](https://github.com/asmaloney/libE57Format/pull/233), [#234](https://github.com/asmaloney/libE57Format/pull/234))
+  111 | 
+  112 | ## [3.0.0](https://github.com/asmaloney/libE57Format/releases/tag/v3.0.0) - 2023-02-23
+  113 | 
+  114 | There have been _many_ changes around the `Simple API` in this release to fix some problems, avoid potential errors, and simplify the use of the API. Where possible these changes are marked as `deprecated` to be removed later. The compiler will produce warnings for these indicating what needs to change. Other changes could not be marked deprecated but will break the API, requiring code changes. The notable ones are marked with 🚧 below.
+  115 | 
+  116 | ### Added
+  117 | 
+  118 | - Add address (ASan) and undefined behaviour (UBSan) sanitizers. These are controlled by `E57FORMAT_SANITIZE_ALL`, `E57FORMAT_SANITIZE_ADDRESS` and `E57FORMAT_SANITIZE_ADDRESS`. They are not included when building with MSVC.
+  119 | - Add new `E57Version.h` header for more convenient access to version information. ([#197](https://github.com/asmaloney/libE57Format/pull/197)).
+  120 | - Add `ImageFile::extensionsLookupPrefix()` overload for more concise user code. ([#161](https://github.com/asmaloney/libE57Format/pull/161))
+  121 | - Added a constructor & destructor for **E57SimpleData**'s `Data3DPointsData_t`. This will create all the required buffers based on an `e57::Data3D` struct and handle their cleanup. See the `SimpleWriter` tests for examples. ([#149](https://github.com/asmaloney/libE57Format/pull/149))
+  122 | 
+  123 |   > **Note:** I strongly recommend these new constructors be used to simplify your code and help prevent errors.
+  124 | 
+  125 | - A new **E57SimpleReader** constructor takes a `ReaderOptions` struct which allows setting the checksum policy.
+  126 |   ```cpp
+  127 |   Reader( const ustring &filePath, const ReaderOptions &options );
+  128 |   ```
+  129 | - {test} Added testing using [GoogleTest](https://github.com/google/googletest). For details, please see [test/README.md](test/README.md) ([#121](https://github.com/asmaloney/libE57Format/pull/121))
+  130 | - Added `E57Exception::errorStr()` to get the error string directly. ([#128](https://github.com/asmaloney/libE57Format/pull/128))
+  131 | - {cmake} Use [ccache](https://ccache.dev/) if available. ([#129](https://github.com/asmaloney/libE57Format/pull/129))
+  132 | - {ci} Added a CI check for proper clang-formatted code. ([#125](https://github.com/asmaloney/libE57Format/pull/125))
+  133 | 
+  134 | ### Changed
+  135 | 
+  136 |

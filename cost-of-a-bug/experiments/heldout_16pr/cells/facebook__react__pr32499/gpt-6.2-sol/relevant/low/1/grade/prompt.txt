@@ -1,0 +1,52 @@
+Pull Request: facebook__react#pr32499
+
+=== REFERENCE COMMENTS (16) ===
+[REF 0] path=packages/react-devtools-shared/src/backend/fiber/renderer.js lines=149-149 cat=Maintainability and Readability note=The added import of `ActivityComponent` from `react-reconciler/src/ReactWorkTags` violates React's public API boundary by accessing internal implementation details, risking instability and future breakage.
+[REF 1] path=packages/react-devtools-shared/src/backend/fiber/renderer.js lines=1491-1491 cat=Code Defect note=ActivityComponent must be visible in React DevTools as it represents user-rendered content, not an internal implementation detail; adding it to the hidden components list is incorrect.
+[REF 2] path=packages/react-reconciler/src/ReactFiber.js lines=593-593 cat=Maintainability and Readability note=The Offscreen case in the `createFiberFromTypeAndProps` type switch appears redundant with the new `REACT_ACTIVITY_TYPE` addition and should be removed.
+[REF 3] path=packages/react-reconciler/src/ReactFiber.js lines=879-879 cat=Code Defect note=Setting `fiber.elementType` to `REACT_ACTIVITY_TYPE` in `createFiberFromActivity` overrides the element's actual type (e.g., when wrapped in `React.lazy`), breaking reconciliation. Remove this assignment to preserve the original element type, as fixed for portals in PR #32640.
+[REF 4] path=packages/react-reconciler/src/ReactFiber.js lines=881-886 cat=Code Defect note=`createFiberFromActivity` currently types `pendingProps` as `OffscreenProps`. If Activity has different props (or a dedicated `ActivityProps` type), this will silently allow incorrect shapes and reduce type safety. Consider introducing/using a specific props type for Activity (and importing it) or, if it truly reuses Offscreen props, add a brief rationale and ensure the name reflects that reuse.
+
+[REF 5] path=packages/react-reconciler/src/ReactFiber.js lines=881-881 cat=Code Defect note=The `createFiberFromActivity` function doesn't initialize the `stateNode` property like `createFiberFromOffscreen` does (see line 878). 
+
+Should this function also include:
+```javascript
+const primaryChildInstance: OffscreenInstance = {
+  _visibility: OffscreenVisible,
+  _pendingVisibility: OffscreenVisible,
+  _pendingMarkers: null,
+  _retryCache: null,
+  _transitions: null,
+  _current: null,
+  detach: () => detachOffscreenInstance(primaryChildInstance),
+  attach: () => attachOffscreenInstance(primaryChildInstance),
+};
+fiber.stateNode = primaryChildInstance;
+```
+
+Or does Activity intentionally not need state management? If intentional, a comment explaining why would be helpful.
+[REF 6] path=packages/react-reconciler/src/ReactFiberBeginWork.js lines=871-883 cat=Maintainability and Readability note=This function largely duplicates the Offscreen/LegacyHidden mounting+updating pattern (creating/updating an Offscreen fiber, wiring `ref`, `child`, and `return`). Consider extracting a shared helper (or reusing `updateOffscreenComponent`/`updateLegacyHiddenComponent` if semantics match) to reduce divergence risk when Offscreen behavior changes (e.g. flags, lanes, ref handling). If semantics intentionally differ, add a short comment explaining why Activity needs its own fork.
+[REF 7] path=packages/react-reconciler/src/ReactFiberBeginWork.js lines=871-871 cat=Code Defect note=The `updateActivityComponent` function creates an Offscreen child fiber internally. A few questions:
+
+1. Should there be a feature flag check for Activity support, similar to how other experimental features are gated?
+2. The function always creates an Offscreen fiber as a child - is this the intended behavior? This seems to indicate Activity is a wrapper around Offscreen rather than a replacement.
+3. Consider adding a JSDoc comment explaining the relationship between Activity and Offscreen components, especially since this is a new abstraction separating hydration semantics.
+[REF 8] path=packages/react-reconciler/src/ReactFiberBeginWork.js lines=897-897 cat=Maintainability and Readability note=The use of `any` type casting violates the code quality guideline. According to the TypeScript type rules, avoid using `any` type; if necessary, please add a comment explaining the reason. Consider following the pattern used in `updateOffscreenComponent` (line 687) which assigns directly without type casting: `let currentChild = (workInProgress.child = current.child);`
+
+[REF 9] path=packages/react-reconciler/src/ReactWorkTags.js lines=73-73 cat=Maintainability and Readability note=Consider adding a brief comment explaining what ActivityComponent represents, similar to other exported tags, to maintain consistency and aid future maintenance.
+
+[REF 10] path=packages/react-reconciler/src/getComponentNameFromFiber.js lines=90-90 cat=Maintainability and Readability note=Consider verifying if 'Activity' as a component name aligns with naming conventions used elsewhere in the codebase. If there's a constant or shared definition for this name, it might be better to reuse it instead of hardcoding the string here.
+
+[REF 11] path=packages/react-server/src/ReactFizzServer.js lines=2265-2268 cat=Maintainability and Readability note=REACT_ACTIVITY_TYPE is now rendered via `renderOffscreen` by falling through to the Offscreen case. Please confirm this is intended for server rendering (Fizz):
+- Activity’s props/semantics are fully compatible with `renderOffscreen` (e.g. expected prop names/shape, visibility/hidden behavior, and any special Activity-only behavior).
+- If this is only a temporary implementation detail, consider adding a short inline note (or a thin `renderActivity` wrapper calling `renderOffscreen`) to make the coupling explicit and reduce regression risk if Activity and Offscreen behavior diverge later.
+[REF 12] path=packages/shared/ReactSymbols.js lines=36-36 cat=Maintainability and Readability note=REACT_OFFSCREEN_TYPE symbol is unnecessary and should be removed; Offscreen is handled internally by tag without requiring reconciliation via elementType.
+[REF 13] path=packages/shared/ReactSymbols.js lines=37-37 cat=Code Defect note=Adding a new well-known symbol is fine, but please double-check API surface consistency: this symbol string ('react.activity') must remain stable and unique (it becomes part of the public/DevTools contract). Also, since ReactClient switched unstable_Activity from REACT_OFFSCREEN_TYPE to REACT_ACTIVITY_TYPE, verify any other codepaths still expecting Offscreen for Activity semantics won’t break (e.g., reconciler/server/DevTools symbol/type checks). Consider adding/adjusting tests that validate unstable_Activity maps to the intended tag/type and is accepted by isValidElementType.
+[REF 14] path=packages/shared/ReactSymbols.js lines=37-37 cat=Maintainability and Readability note=Consider placing `REACT_ACTIVITY_TYPE` before `REACT_OFFSCREEN_TYPE` for alphabetical ordering. This would make the symbol definitions more maintainable and consistent with the rest of the file where symbols appear to follow alphabetical order (lazy, memo, offscreen, scope, etc.).
+[REF 15] path=packages/shared/isValidElementType.js lines=54-54 cat=Code Defect note=The REACT_ACTIVITY_TYPE check should be wrapped with the enableActivity feature flag for consistency with other experimental element types. Similar to how REACT_LEGACY_HIDDEN_TYPE uses enableLegacyHidden, REACT_SCOPE_TYPE uses enableScopeAPI, etc., this check should be: (enableActivity && type === REACT_ACTIVITY_TYPE). You'll also need to import enableActivity from './ReactFeatureFlags'.
+
+
+=== CANDIDATE FINDINGS (1) ===
+[FINDING 0] path=packages/react-devtools-shared/src/backend/fiber/renderer.js lines=1491-1491 cat=Code Defect comment=This filter uses the imported reconciler constant (31) instead of the attached renderer's version-specific work tag. It will hide any fiber with tag 31 even for renderer versions whose map says Activity does not exist, and it will miss Activity if its tag changes independently of DevTools. Destructure ActivityComponent from ReactTypeOfWork in both switch scopes and remove the direct import.
+
+Return ONLY the JSON object with semantic matches.

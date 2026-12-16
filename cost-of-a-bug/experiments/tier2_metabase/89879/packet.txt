@@ -1,0 +1,365 @@
+diff --git a/.claude/skills/backend-model-rules/SKILL.md b/.claude/skills/backend-model-rules/SKILL.md
+index b571d3156a5d..0313e4742228 100644
+--- a/.claude/skills/backend-model-rules/SKILL.md
++++ b/.claude/skills/backend-model-rules/SKILL.md
+@@ -318,7 +318,7 @@ literal map such as `{:track [...] :skip [...] :schema ::segments.schema/segment
+ | `app-db-copy/spec` | always: every model | `:skip?` (always given, `true` or `false`), `:select`, `:transform`, `:sequence` |
+ | `change-log/spec` | the change log tracks it | `:track`, `:skip` |
+ | `serialization/spec` | it is exported | `:schema`, `:copy`, `:skip`, `:transform`, `:defaults`, `:identity`, `:children`, `:parent`, and the fns `:storage-paths`, `:resource-paths`, `:export-dependencies`, `:import-dependencies`, `:loaded-entities`, `:before-load`, `:after-load`, `:entity-ref`, `:rows-by-refs`, `:rows-by-parent-pks`, and the write functions `:insert!`, `:update!`, `:delete!` |
+-| `remote-sync/spec` | remote sync syncs it | `:synced-items` (unless it is a SerDes child), `:name`, `:synced-filter-clause`, `:built-in-filter-clause` |
++| `remote-sync/spec` | remote sync syncs it | `:synced-items` (unless it is a SerDes child), `:name`, `:synced-filter-clause` (built-in rows only with `:include-built-in?`), `:built-in-filter-clause`, `:ensure-built-ins` |
+ | `revisions/spec` | it has revisions; a child has none, its parent's `:schema` nests it | `:track`, `:skip`, `:schema`, `:same?`, `:snapshot`, `:defaults`, `:before-revert`, `:revert!`, `:describe`, `:diff-columns`, `:authorize` |
+ | `audit/spec` | a user's write of it records an audit row | `:track`, `:track-redacted`, `:skip`, `:hydrate`, `:details`, `:state`, `:same?`, `:topics`, `:parent`, `:moments`, `:subject`, `:context-details?`, `:touch` |
+ | `search/spec` | it is searchable | per search model name: `:attrs`, `:search-terms`, `:embedding-exclude`, `:render-terms`, `:visibility`, `:where`, `:bookmark`, `:joins` |
+diff --git a/docs/developers-guide/api-changelog.md b/docs/developers-guide/api-changelog.md
+index f59c6f0930a2..08192e6bfefc 100644
+--- a/docs/developers-guide/api-changelog.md
++++ b/docs/developers-guide/api-changelog.md
+@@ -278,6 +278,13 @@ summary: Breaking changes to the Metabase API, listed by release.
+   from the corresponding successful unsubscribe response. Send that token within five minutes. The email
+   link's `hash` can still be used to unsubscribe.
+ 
++- `POST /api/ee/remote-sync/export` and `POST /api/ee/remote-sync/stash` no longer write the Library's root
++  collections (the Library, Data and Metrics) to the git sync repository, and the first push after the upgrade removes
++  their files from the branch. The content of these collections, and the collections under them, are still pushed.
++  Upgrade every instance that shares a git sync repository together: an instance on an earlier build, which still
++  syncs these collections, deletes the Library, Data and Metrics, with everything in them, when it pulls a branch that
++  an upgraded instance pushed.
++
+ ## Metabase 0.65.0
+ 
+ - `POST /api/transform` and `PUT /api/transform/:id` answer a target table that already exists with
+diff --git a/enterprise/backend/src/metabase_enterprise/remote_sync/db.clj b/enterprise/backend/src/metabase_enterprise/remote_sync/db.clj
+index 9e9af1292c03..963e47e1ca36 100644
+--- a/enterprise/backend/src/metabase_enterprise/remote_sync/db.clj
++++ b/enterprise/backend/src/metabase_enterprise/remote_sync/db.clj
+@@ -38,7 +38,7 @@
+                    :where (remote-sync/synced-filter-clause model :entity nil)}))
+ 
+ (mu/defn built-in-entity-ids :- [:set :string]
+-  "Those of the `entity-ids` of rows of `model` that every instance has."
++  "Those of the `entity-ids` of the built-in rows of `model`."
+   [model      :- :keyword
+    entity-ids :- [:sequential :string]]
+   (into #{}
+@@ -51,7 +51,7 @@
+                             entity-ids)))
+ 
+ (mu/defn rows-not-built-in
+-  "The rows of `model` with the primary keys `pks` that not every instance has."
++  "The rows of `model` with the primary keys `pks` that are not built-in."
+   [model :- :keyword
+    pks   :- [:sequential [:or :int :string]]]
+   (let [pk (u/qualified-key :row (first (t2/primary-keys model)))]
+diff --git a/enterprise/backend/src/metabase_enterprise/remote_sync/dependencies.clj b/enterprise/backend/src/metabase_enterprise/remote_sync/dependencies.clj
+index 2a1d616c825c..9d5e9f29fc8a 100644
+--- a/enterprise/backend/src/metabase_enterprise/remote_sync/dependencies.clj
++++ b/enterprise/backend/src/metabase_enterprise/remote_sync/dependencies.clj
+@@ -14,7 +14,7 @@
+ (set! *warn-on-reflection* true)
+ 
+ (defn- built-in-keys
+-  "Those of the `[model ref]` keys `ks` of rows every instance has with the same entity id."
++  "Those of the `[model ref]` keys `ks` of built-in rows."
+   [ks]
+   (into #{}
+         (mapcat (fn [[model model-keys]]
+@@ -24,8 +24,8 @@
+         (group-by first ks)))
+ 
+ (defn missing-dependencies
+-  "For people, what the entities of `docs` depend on that is of a synced model but not among `docs` nor on every
+-  instance, keeping only the dependencies `dependency?` holds for, of the entities `referrer?` holds for, which must be
++  "For people, what the entities of `docs` depend on that is of a synced model but not among `docs` nor built-in,
++  keeping only the dependencies `dependency?` holds for, of the entities `referrer?` holds for, which must be
+   loaded."
+   ([docs]
+    (missing-dependencies docs (constantly true) (constantly true)))
+@@ -47,7 +47,7 @@
+             (if (sequential? ref) (str/join "." ref) ref))))))
+ 
+ (defn- unsynced-rows
+-  "The rows of `model` with the primary keys `pks` that not every instance has, by primary key."
++  "The rows of `model` with the primary keys `pks` that are not built-in, by primary key."
+   [model pks]
+   (let [pk (first (t2/primary-keys model))]
+     (into {}
+@@ -55,7 +55,7 @@
+           (remote-sync.db/rows-not-built-in model pks))))
+ 
+ (defn unsynced-dependencies
+-  "The `{:model :row :used-by}` of each row of a synced model that isn't synced nor on every instance, yet synced rows
++  "The `{:model :row :used-by}` of each row of a synced model that is neither synced nor built-in, yet synced rows
+   depend on, `:used-by` holding the `[model row]` of the rows of exported models that depend on it."
+   []
+   (let [synced  (into {}
+diff --git a/enterprise/backend/src/metabase_enterprise/remote_sync/sync.clj b/enterprise/backend/src/metabase_enterprise/remote_sync/sync.clj
+index 2342ec3c502b..d57e86a383e2 100644
+--- a/enterprise/backend/src/metabase_enterprise/remote_sync/sync.clj
++++ b/enterprise/backend/src/metabase_enterprise/remote_sync/sync.clj
+@@ -8,6 +8,7 @@
+    [metabase-enterprise.remote-sync.dependencies :as remote-sync.dependencies]
+    [metabase-enterprise.remote-sync.merge :as remote-sync.merge]
+    [metabase-enterprise.remote-sync.protocol :as protocol]
++   [metabase.remote-sync.core :as remote-sync]
+    [metabase.serialization.core :as serialization]
+    [metabase.util.i18n :refer [tru]]))
+ 
+@@ -158,8 +159,9 @@
+ (defn push!
+   "Pushes the synced content of the app DB to `branch` of `repo` with the commit `message`, overwriting a remote that
+   changed since `base-version` when `force?`, merging it in, also into the app DB, when `merge?`, and stopping
+-  otherwise."
++  otherwise. It first creates the built-in rows the app DB lacks, such as the Library."
+   [repo branch base-version options]
++  (remote-sync/ensure-built-ins!)
+   (retry-when-changed #(push-once! repo branch base-version options)))
+ 
+ (defn- pull-tip!
+@@ -195,8 +197,10 @@
+ (defn pull!
+   "Pulls the content of `branch` of `repo` into the app DB, keeping its changes since `base-version` unless `force?`,
+   and stops when the kept changes depend on content the pull removes; a pull that keeps them reads no documents when
+-  the tip of the branch is `base-version`."
++  the tip of the branch is `base-version`. It first creates the built-in rows the app DB lacks, such as the Library,
++  even when it reads no documents."
+   [repo branch base-version {:keys [force?] :as options}]
++  (remote-sync/ensure-built-ins!)
+   (let [tip (fetch-tip! repo branch)]
+     (if (and (= tip base-version) (not force?))
+       {:status  :success
+diff --git a/enterprise/backend/test/metabase_enterprise/remote_sync/api_test.clj b/enterprise/backend/test/metabase_enterprise/remote_sync/api_test.clj
+index 2ecf9dff55b4..7aeefa2578db 100644
+--- a/enterprise/backend/test/metabase_enterprise/remote_sync/api_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/remote_sync/api_test.clj
+@@ -138,8 +138,8 @@
+             (is (= "main" (remote-sync.settings/git-sync-branch)))
+             (is (= [false] @lookups))))))))
+ 
+-(deftest read-only-setup-replaces-library-with-branch-test
+-  (testing "read-only setup from branch without Library removes the synced Library and its content"
++(deftest read-only-setup-replaces-library-content-with-branch-test
++  (testing "read-only setup from a branch without a Library keeps the Library and Metrics and removes their content"
+     (remote-sync.tu/with-repository [url]
+       (mt/with-model-cleanup [:model/Card :model/Collection :model/RemoteSyncTask]
+         (mt/with-additional-premium-features #{:remote-sync :library}
+@@ -158,9 +158,30 @@
+                                                                :git-sync-type   "read-only"
+                                                                :collections        nil})]
+                   (is (=? {:status "successful"} (remote-sync.tu/wait-for-task! task_id))))
+-                (is (not (t2/exists? :model/Collection :id (:id library))))
++                (is (t2/exists? :model/Collection :id (:id library)))
++                (is (t2/exists? :model/Collection :id (:id metrics)))
+                 (is (not (t2/exists? :model/Card :id (:id card))))))))))))
+ 
++(deftest setup-and-library-creation-leave-nothing-dirty-test
++  (remote-sync.tu/with-repository [url]
++    (mt/with-model-cleanup [:model/Collection :model/RemoteSyncTask]
++      (mt/with-additional-premium-features #{:remote-sync :library}
++        (mt/with-temporary-setting-values [git-sync-url nil git-sync-token nil git-sync-branch nil git-sync-type nil]
++          (let [library-types #{collection/library-collection-type
++                                collection/library-data-collection-type
++                                collection/library-metrics-collection-type}
++                dirty-library (fn []
++                                (filterv #(and (= "collection" (:model %)) (library-types (get-in % [:data :type])))
++                                         (:dirty (mt/user-http-request :crowberto :get 200 "ee/remote-sync/dirty"))))]
++            (testing "setting up remote sync where there is no Library leaves no Library collection dirty"
++              (is (= {:success true}
++                     (mt/user-http-request :crowberto :put 200 "ee/remote-sync/settings"
++                                           {:git-sync-url url :git-sync-type "read-write"})))
++              (is (= [] (dirty-library))))
++            (testing "creating the Library then leaves none of its collections dirty"
++              (mt/user-http-request :crowberto :post 200 "ee/library")
++              (is (= [] (dirty-library))))))))))
++
+ (deftest settings-null-url-turns-off-test
+   (remote-sync.tu/with-repository [url]
+     (remote-sync.tu/with-remote-sync [url :read-write]
+@@ -282,6 +303,20 @@
+                       :data {:id (:id folder) :name "Deleted folder"}}]
+                     (filter #(= "collection" (:model %)) dirty)))))))))
+ 
++(deftest dirty-lists-snippet-in-snippets-root-test
++  (remote-sync.tu/with-repository [url]
++    (remote-sync.tu/with-remote-sync [url :read-write]
++      (let [dirty (fn [model id]
++                    (filterv (comp #{[model id]} (juxt :model :id))
++                             (:dirty (mt/user-http-request :crowberto :get 200 "ee/remote-sync/dirty"))))]
++        (mt/with-temp [:model/Collection synced {:name "Synced" :is_remote_synced true :location "/"}
++                       :model/Card       card   {:name "Synced card" :collection_id (:id synced)}]
++          (testing "the local changes list a new card in a synced collection"
++            (is (=? [{:name "Synced card" :sync_status "create"}] (dirty "card" (:id card)))))
++          (mt/with-temp [:model/NativeQuerySnippet snippet {:name "Root snippet"}]
++            (testing "the local changes list a new snippet in the root of the snippets namespace"
++              (is (=? [{:name "Root snippet" :sync_status "create"}] (dirty "nativequerysnippet" (:id snippet)))))))))))
++
+ (deftest trash-question-used-by-synced-dashboard-test
+   (remote-sync.tu/with-repository [url]
+     (remote-sync.tu/with-remote-sync [url :read-write]
+diff --git a/enterprise/backend/test/metabase_enterprise/remote_sync/db_test.clj b/enterprise/backend/test/metabase_enterprise/remote_sync/db_test.clj
+index 84ea8fc13d36..86381860dfa4 100644
+--- a/enterprise/backend/test/metabase_enterprise/remote_sync/db_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/remote_sync/db_test.clj
+@@ -2,7 +2,11 @@
+   (:require
+    [clojure.test :refer :all]
+    [metabase-enterprise.remote-sync.db :as remote-sync.db]
+-   [metabase.test :as mt]))
++   [metabase.app-db.core :as mdb]
++   [metabase.collections.models.collection :as collection]
++   [metabase.remote-sync.worktree-test-util :as worktree.tu]
++   [metabase.test :as mt]
++   [toucan2.core :as t2]))
+ 
+ (deftest ^:synchronized reads-over-partitions-test
+   (let [user-ids [(mt/user->id :rasta) (mt/user->id :crowberto) (mt/user->id :lucky)]]
+@@ -20,3 +24,36 @@
+     (testing "rows from partitions"
+       (is (= #{coll1 coll2 coll3}
+              (set (map :id (mt/with-partition-size 2 (remote-sync.db/rows-not-built-in :model/Collection [coll1 coll2 coll3])))))))))
++
++(deftest built-in-rows-test
++  (worktree.tu/with-worktree [worktree-id]
++    (mdb/with-worktree-scope worktree-id
++      (let [library (collection/library-collection)
++            roots   (t2/select :model/Collection :entity_id [:in ["librarylibrarylibrary"
++                                                                  "librarylibrarydatadat"
++                                                                  "librarylibrarymetrics"]])
++            [dashboards plain] (collection/create-collections!
++                                [{:name             "Dashboards"
++                                  :type             collection/library-dashboards-collection-type
++                                  :location         (collection/children-location library)
++                                  :entity_id        "librarylibrarydashbrd"
++                                  :is_remote_synced true}
++                                 {:name "Plain" :location "/"}])
++            hourly  (t2/select-one :model/TransformTag :built_in_type "hourly")]
++        (mt/with-temp [:model/TransformTag tag  {:name "User tag"}
++                       :model/Card         card {:name "Card" :collection_id (:id plain)}]
++          (let [collections (conj roots dashboards plain)]
++            (testing "the Library, Data and Metrics are built-in, and the Dashboards and other collections are not"
++              (is (= 3 (count roots)))
++              (is (= (set (map :entity_id roots))
++                     (remote-sync.db/built-in-entity-ids :model/Collection (mapv :entity_id collections))))
++              (is (= #{(:id dashboards) (:id plain)}
++                     (set (map :id (remote-sync.db/rows-not-built-in :model/Collection (mapv :id collections)))))))
++            (testing "a tag with a built-in type is built-in, and a user's tag is not"
++              (is (= #{(:entity_id hourly)}
++                     (remote-sync.db/built-in-entity-ids :model/TransformTag (mapv :entity_id [hourly tag]))))
++              (is (= [(:id tag)]
++                     (mapv :id (remote-sync.db/rows-not-built-in :model/TransformTag (mapv :id [hourly tag]))))))
++            (testing "a model without built-in rows has none"
++              (is (= #{} (remote-sync.db/built-in-entity-ids :model/Card [(:entity_id card)])))
++              (is (= [(:id card)] (mapv :id (remote-sync.db/rows-not-built-in :model/Card [(:id card)])))))))))))
+diff --git a/enterprise/backend/test/metabase_enterprise/remote_sync/sync_test.clj b/enterprise/backend/test/metabase_enterprise/remote_sync/sync_test.clj
+index 1e8578d034ef..203a3eb79b4c 100644
+--- a/enterprise/backend/test/metabase_enterprise/remote_sync/sync_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/remote_sync/sync_test.clj
+@@ -8,10 +8,13 @@
+    [metabase-enterprise.remote-sync.sync :as sync]
+    [metabase-enterprise.remote-sync.tasks :as tasks]
+    [metabase-enterprise.remote-sync.test-util :as remote-sync.tu]
++   [metabase.app-db.core :as mdb]
++   [metabase.collections.models.collection :as collection]
+    [metabase.dashboards.models.dashboard :as dashboard]
+    [metabase.lib.core :as lib]
+    [metabase.lib.metadata :as lib.metadata]
+    [metabase.queries.models.card :as card]
++   [metabase.remote-sync.worktree-test-util :as worktree.tu]
+    [metabase.serialization.core :as serialization]
+    [metabase.test :as mt]
+    [toucan2.core :as t2]))
+@@ -116,6 +119,188 @@
+             (is (= "Renamed remotely" (t2/select-one-fn :name :model/Card :id (:id card))))
+             (is (not (t2/exists? :model/Card :id (:id gone))))))))))
+ 
++(deftest pull-into-worktree-without-library-test
++  (remote-sync.tu/with-repository [url]
++    (remote-sync.tu/with-remote-sync [url :read-write]
++      (mt/with-model-cleanup [:model/Card :model/Collection]
++        (let [library  (collection/create-library-collection!)
++              metrics  (t2/select-one :model/Collection :location (collection/children-location library)
++                                      :type collection/library-metrics-collection-type)
++              [folder] (collection/create-collections! [{:name     "Folder"
++                                                         :location (collection/children-location metrics)}])
++              mp       (mt/metadata-provider)
++              query    (lib/aggregate (lib/query mp (lib.metadata/table mp (mt/id :venues))) (lib/count))]
++          (mt/with-temp [:model/Card in-root   {:name "Root metric" :type :metric :collection_id (:id metrics)
++                                                :dataset_query query}
++                         :model/Card in-folder {:name "Folder metric" :type :metric :collection_id (:id folder)
++                                                :dataset_query query}]
++            (let [{v1 :version} (remote-sync.tu/push! url nil)]
++              (testing "a push commits the content of the Library without the Library and Metrics collections"
++                (is (nil? (remote-sync.tu/entity-path! url "main" library)))
++                (is (nil? (remote-sync.tu/entity-path! url "main" metrics)))
++                (is (every? #(some? (remote-sync.tu/entity-path! url "main" %)) [folder in-root in-folder])))
++              (worktree.tu/with-worktree [worktree-id]
++                (mdb/with-worktree-scope worktree-id
++                  (testing "a pull into a worktree without a Library creates the Library and loads the content into it"
++                    (collection/delete-collections! [(:id (collection/library-collection))])
++                    (is (=? {:status :success :outcome {:kind "pulled"}} (remote-sync.tu/pull! url nil)))
++                    (let [eid->collection (t2/select-fn->fn :entity_id identity :model/Collection
++                                                            :entity_id [:in (mapv :entity_id [library metrics folder])])
++                          library-id      (get-in eid->collection [(:entity_id library) :id])
++                          metrics-id      (get-in eid->collection [(:entity_id metrics) :id])]
++                      (is (=? {:location "/" :is_remote_synced true} (eid->collection (:entity_id library))))
++                      (is (=? {:location (str "/" library-id "/") :is_remote_synced true}
++                              (eid->collection (:entity_id metrics))))
++                      (is (=? {:location (str "/" library-id "/") :is_remote_synced true}
++                              (t2/select-one :model/Collection :type collection/library-data-collection-type)))
++                      (is (=? {:location (str "/" library-id "/" metrics-id "/") :is_remote_synced true}
++                              (eid->collection (:entity_id folder))))
++                      (is (=? {:collection_id metrics-id} (t2/select-one :model/Card :entity_id (:entity_id in-root))))
++                      (is (=? {:collection_id (get-in eid->collection [(:entity_id folder) :id])}
++                              (t2/select-one :model/Card :entity_id (:entity_id in-folder))))))
++                  (testing "the pulled worktree has no local changes"
++                    (is (= [] (remote-sync.tu/local-changes! url v1)))))))))))))
++
++(defn- metric-query
++  "The query of a metric counting the venues."
++  []
++  (let [mp (mt/metadata-provider)]
++    (lib/aggregate (lib/query mp (lib.metadata/table mp (mt/id :venues))) (lib/count))))
++
++(defn- save-metric!
++  "Saves a metric named `metric-name` in the Collection with `collection-id` through the API as an admin, returning the
++  response status and the id of the saved metric."
++  [metric-name collection-id]
++  (let [{:keys [status body]} (mt/user-http-request-full-response :crowberto :post "card"
++                                                                  {:name                   metric-name
++                                                                   :type                   "metric"
++                                                                   :display                "scalar"
++                                                                   :visualization_settings {}
++                                                                   :collection_id          collection-id
++                                                                   :dataset_query          (metric-query)})]
++    [status (:id body)]))
++
++(deftest read-only-pull-keeps-metric-saved-in-unflagged-library-test
+
+[... file diff clipped ...]
+diff --git a/enterprise/backend/test/metabase_enterprise/remote_sync/test_util.clj b/enterprise/backend/test/metabase_enterprise/remote_sync/test_util.clj
+index 004d11afc5db..3868b54b8e7e 100644
+--- a/enterprise/backend/test/metabase_enterprise/remote_sync/test_util.clj
++++ b/enterprise/backend/test/metabase_enterprise/remote_sync/test_util.clj
+@@ -7,6 +7,7 @@
+    [metabase-enterprise.remote-sync.protocol :as protocol]
+    [metabase-enterprise.remote-sync.protocol.git :as git]
+    [metabase-enterprise.remote-sync.sync :as sync]
++   [metabase.collections.models.collection :as collection]
+    [metabase.test :as mt])
+   (:import
+    (java.io File)
+@@ -26,10 +27,13 @@
+        ~@body)))
+ 
+ (defn do-with-repository!
+-  "Calls `f` with the `file://` URL of a new bare repository whose `main` branch has one commit."
++  "Calls `f` with the `file://` URL of a new bare repository whose `main` branch has one commit, then deletes the
++  Library when there was none before, such as the Library that a pull creates."
+   [f]
+-  (let [dir ^File (.toFile (Files/createTempDirectory "remote-sync-test" (make-array FileAttribute 0)))
+-        url (str "file://" (.getAbsolutePath dir))]
++  (mt/initialize-if-needed! :db)
+
+[... file diff clipped ...]
+
+[Bounded packet: showing portions of 9 of 18 changed files.]

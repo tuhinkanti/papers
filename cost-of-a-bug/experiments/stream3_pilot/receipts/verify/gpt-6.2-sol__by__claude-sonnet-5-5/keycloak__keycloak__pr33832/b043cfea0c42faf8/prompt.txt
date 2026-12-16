@@ -1,0 +1,178 @@
+=== CANDIDATE FINDING ===
+path: authz/client/src/test/java/org/keycloak/authorization/client/test/ECDSAAlgorithmTest.java
+lines: 41-56
+category: Code Defect
+severity: medium
+comment: All three tests use the provider's default EC curve; selecting a different digest does not select a different curve. The ES384 and ES512 tests can therefore pass without exercising P-384 or P-521 component sizes, including the long-form DER sequence length used by P-521. Generate keys on the curve required by each algorithm and verify the reconstructed DER signature with JCA.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: keycloak/keycloak
+- Language: Java
+- PR Number: #33832
+- Title: Add AuthzClientCryptoProvider to authz-client in keycloak main reposi…
+- Base Commit: 10aca5552314d6e5c9226f3c6d0107861c38c693
+- Review Commit: 79d11c4890cc4792e3dc3535af59e4e5f7a2739d
+
+
+=== TARGET FILE DIFF (authz/client/src/test/java/org/keycloak/authorization/client/test/ECDSAAlgorithmTest.java) ===
+diff --git a/authz/client/src/test/java/org/keycloak/authorization/client/test/ECDSAAlgorithmTest.java b/authz/client/src/test/java/org/keycloak/authorization/client/test/ECDSAAlgorithmTest.java
+new file mode 100644
+index 00000000..01d8a7ce
+--- /dev/null
++++ b/authz/client/src/test/java/org/keycloak/authorization/client/test/ECDSAAlgorithmTest.java
+@@ -0,0 +1,74 @@
++/*
++ * Copyright 2024 Red Hat, Inc. and/or its affiliates
++ *  and other contributors as indicated by the @author tags.
++ *
++ *  Licensed under the Apache License, Version 2.0 (the "License");
++ *  you may not use this file except in compliance with the License.
++ *  You may obtain a copy of the License at
++ *
++ *  http://www.apache.org/licenses/LICENSE-2.0
++ *
++ *  Unless required by applicable law or agreed to in writing, software
++ *  distributed under the License is distributed on an "AS IS" BASIS,
++ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ *
++ *  See the License for the specific language governing permissions and
++ *  limitations under the License.
++ *
++ */
++
++package org.keycloak.authorization.client.test;
++
++import java.nio.charset.StandardCharsets;
++import java.security.KeyPair;
++import java.security.KeyPairGenerator;
++import java.security.Signature;
++
++import org.junit.Assert;
++import org.junit.Test;
++import org.keycloak.authorization.client.util.crypto.AuthzClientCryptoProvider;
++import org.keycloak.crypto.ECDSAAlgorithm;
++import org.keycloak.crypto.JavaAlgorithm;
++
++/**
++ *
++ * @author rmartinc
++ */
++public class ECDSAAlgorithmTest {
++
++    private final KeyPair keyPair;
++
++    public ECDSAAlgorithmTest() throws Exception {
++        keyPair = KeyPairGenerator.getInstance("EC").genKeyPair();
++    }
++
++
++    private void test(ECDSAAlgorithm algorithm) throws Exception {
++        AuthzClientCryptoProvider prov = new AuthzClientCryptoProvider();
++        byte[] data = "Something to sign".getBytes(StandardCharsets.UTF_8);
++        Signature signature = Signature.getInstance(JavaAlgorithm.getJavaAlgorithm(algorithm.name()));
++        signature.initSign(keyPair.getPrivate());
++        signature.update(data);
++        byte[] sign = signature.sign();
++        byte[] rsConcat = prov.getEcdsaCryptoProvider().asn1derToConcatenatedRS(sign, algorithm.getSignatureLength());
++        byte[] asn1Des = prov.getEcdsaCryptoProvider().concatenatedRSToASN1DER(rsConcat, algorithm.getSignatureLength());
++        byte[] rsConcat2 = prov.getEcdsaCryptoProvider().asn1derToConcatenatedRS(asn1Des, algorithm.getSignatureLength());
++        Assert.assertArrayEquals(rsConcat, rsConcat2);
++    }
++
++    @Test
++    public void testES256() throws Exception {
++        test(ECDSAAlgorithm.ES256);
++    }
++
++    @Test
++    public void testES384() throws Exception {
++        test(ECDSAAlgorithm.ES384);
++    }
++
++    @Test
++    public void testES512() throws Exception {
++        test(ECDSAAlgorithm.ES512);
++    }
++}
++
+
+=== SURROUNDING CODE WINDOW (authz/client/src/test/java/org/keycloak/authorization/client/test/ECDSAAlgorithmTest.java, lines 1-116) ===
+    1 |     1 | /*
+    2 |     2 |  * Copyright 2024 Red Hat, Inc. and/or its affiliates
+    3 |     3 |  *  and other contributors as indicated by the @author tags.
+    4 |     4 |  *
+    5 |     5 |  *  Licensed under the Apache License, Version 2.0 (the "License");
+    6 |     6 |  *  you may not use this file except in compliance with the License.
+    7 |     7 |  *  You may obtain a copy of the License at
+    8 |     8 |  *
+    9 |     9 |  *  http://www.apache.org/licenses/LICENSE-2.0
+   10 |    10 |  *
+   11 |    11 |  *  Unless required by applicable law or agreed to in writing, software
+   12 |    12 |  *  distributed under the License is distributed on an "AS IS" BASIS,
+   13 |    13 |  *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   14 |    14 |  *
+   15 |    15 |  *  See the License for the specific language governing permissions and
+   16 |    16 |  *  limitations under the License.
+   17 |    17 |  *
+   18 |    18 |  */
+   19 |    19 | 
+   20 |    20 | package org.keycloak.authorization.client.test;
+   21 |    21 | 
+   22 |    22 | import java.nio.charset.StandardCharsets;
+   23 |    23 | import java.security.KeyPair;
+   24 |    24 | import java.security.KeyPairGenerator;
+   25 |    25 | import java.security.Signature;
+   26 |    26 | 
+   27 |    27 | import org.junit.Assert;
+   28 |    28 | import org.junit.Test;
+   29 |    29 | import org.keycloak.authorization.client.util.crypto.AuthzClientCryptoProvider;
+   30 |    30 | import org.keycloak.crypto.ECDSAAlgorithm;
+   31 |    31 | import org.keycloak.crypto.JavaAlgorithm;
+   32 |    32 | 
+   33 |    33 | /**
+   34 |    34 |  *
+   35 |    35 |  * @author rmartinc
+   36 |    36 |  */
+   37 |    37 | public class ECDSAAlgorithmTest {
+   38 |    38 | 
+   39 |    39 |     private final KeyPair keyPair;
+   40 |    40 | 
+   41 |    41 |     public ECDSAAlgorithmTest() throws Exception {
+   42 |    42 |         keyPair = KeyPairGenerator.getInstance("EC").genKeyPair();
+   43 |    43 |     }
+   44 |    44 | 
+   45 |    45 | 
+   46 |    46 |     private void test(ECDSAAlgorithm algorithm) throws Exception {
+   47 |    47 |         AuthzClientCryptoProvider prov = new AuthzClientCryptoProvider();
+   48 |    48 |         byte[] data = "Something to sign".getBytes(StandardCharsets.UTF_8);
+   49 |    49 |         Signature signature = Signature.getInstance(JavaAlgorithm.getJavaAlgorithm(algorithm.name()));
+   50 |    50 |         signature.initSign(keyPair.getPrivate());
+   51 |    51 |         signature.update(data);
+   52 |    52 |         byte[] sign = signature.sign();
+   53 |    53 |         byte[] rsConcat = prov.getEcdsaCryptoProvider().asn1derToConcatenatedRS(sign, algorithm.getSignatureLength());
+   54 |    54 |         byte[] asn1Des = prov.getEcdsaCryptoProvider().concatenatedRSToASN1DER(rsConcat, algorithm.getSignatureLength());
+   55 |    55 |         byte[] rsConcat2 = prov.getEcdsaCryptoProvider().asn1derToConcatenatedRS(asn1Des, algorithm.getSignatureLength());
+   56 |    56 |         Assert.assertArrayEquals(rsConcat, rsConcat2);
+   57 |    57 |     }
+   58 |    58 | 
+   59 |    59 |     @Test
+   60 |    60 |     public void testES256() throws Exception {
+   61 |    61 |         test(ECDSAAlgorithm.ES256);
+   62 |    62 |     }
+   63 |    63 | 
+   64 |    64 |     @Test
+   65 |    65 |     public void testES384() throws Exception {
+   66 |    66 |         test(ECDSAAlgorithm.ES384);
+   67 |    67 |     }
+   68 |    68 | 
+   69 |    69 |     @Test
+   70 |    70 |     public void testES512() throws Exception {
+   71 |    71 |         test(ECDSAAlgorithm.ES512);
+   72 |    72 |     }
+   73 |    73 | }
+   74 |    74 | 
+   75 | ```
+   76 | 
+
+Return ONLY the JSON verdict object (KEEP or DROP).

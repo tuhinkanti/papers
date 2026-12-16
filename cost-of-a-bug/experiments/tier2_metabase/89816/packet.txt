@@ -1,0 +1,507 @@
+diff --git a/enterprise/backend/test/metabase_enterprise/remote_sync/api_test.clj b/enterprise/backend/test/metabase_enterprise/remote_sync/api_test.clj
+index 4d3af29d1b96..2ecf9dff55b4 100644
+--- a/enterprise/backend/test/metabase_enterprise/remote_sync/api_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/remote_sync/api_test.clj
+@@ -518,20 +518,19 @@
+           (mt/user-http-request :crowberto :put 200 "ee/remote-sync/settings" {:collections {(:id parent) true}})
+           (is (true? (t2/select-one-fn :is_remote_synced :model/Collection :id (:id parent)))))))))
+ 
+-(deftest settings-sync-clears-authority-level-test
++(deftest settings-sync-keeps-authority-level-test
+   (remote-sync.tu/with-repository [url]
+     (remote-sync.tu/with-remote-sync [url :read-write]
+       (mt/with-temp [:model/Collection official {:name "Official" :location "/" :authority_level "official"}
+                      :model/Collection child    {:name            "Official child"
+                                                  :location        (format "/%d/" (:id official))
+-                                                 :authority_level "official"}
+-                     :model/Collection other    {:name "Other official" :location "/" :authority_level "official"}]
++                                                 :authority_level "official"}]
+         (mt/user-http-request :crowberto :put 200 "ee/remote-sync/settings" {:collections {(:id official) true}})
+-        (testing "a synced collection and its sub-collections are not official"
+-          (is (= {(:id official) nil (:id child) nil}
+-                 (t2/select-pk->fn :authority_level :model/Collection :id [:in [(:id official) (:id child)]]))))
+-        (testing "a collection that doesn't sync stays official"
+-          (is (= :official (t2/select-one-fn :authority_level :model/Collection :id (:id other)))))))))
++        (testing "a synced collection and its sub-collections stay official"
++          (is (= {(:id official) {:is_remote_synced true :authority_level :official}
++                  (:id child)    {:is_remote_synced true :authority_level :official}}
++                 (t2/select-pk->fn #(select-keys % [:is_remote_synced :authority_level])
++                                   :model/Collection :id [:in [(:id official) (:id child)]]))))))))
+ 
+ (deftest settings-collections-statement-count-test
+   (remote-sync.tu/with-repository [url]
+diff --git a/enterprise/frontend/src/embedding/data-picker/saved-entity-picker/SavedEntityList.tsx b/enterprise/frontend/src/embedding/data-picker/saved-entity-picker/SavedEntityList.tsx
+index 3260cb293e96..4e0b727dcfa0 100644
+--- a/enterprise/frontend/src/embedding/data-picker/saved-entity-picker/SavedEntityList.tsx
++++ b/enterprise/frontend/src/embedding/data-picker/saved-entity-picker/SavedEntityList.tsx
+@@ -9,8 +9,6 @@ import { SelectList } from "metabase/common/components/SelectList";
+ import { getVisibleStatusIcon } from "metabase/common/moderation/utils";
+ import { useTranslateContent } from "metabase/content-translation/hooks";
+ import type { DataSource } from "metabase/embedding-sdk/types/components/data-picker";
+-import { useSelector } from "metabase/redux";
+-import { getIsRemoteSyncEnabled } from "metabase/settings";
+ import { Box } from "metabase/ui";
+ import type { CollectionId, DatabaseId } from "metabase-types/api";
+ 
+@@ -35,7 +33,6 @@ export const SavedEntityList = ({
+   onSelect,
+ }: SavedEntityListProps): JSX.Element => {
+   const tc = useTranslateContent();
+-  const isRemoteSyncEnabled = useSelector(getIsRemoteSyncEnabled);
+   const emptyState = (
+     <Box m="7.5rem 0">
+       <EmptyState message={t`Nothing here`} />
+@@ -95,7 +92,6 @@ export const SavedEntityList = ({
+                   onSelect={() => onSelect(source)}
+                   rightIcon={getVisibleStatusIcon(
+                     moderated_status ?? undefined,
+-                    { isRemoteSyncEnabled },
+                   )}
+                 />
+               );
+diff --git a/enterprise/frontend/src/metabase-enterprise/content-verification/components/EntityModerationIcon/EntityModerationIcon.tsx b/enterprise/frontend/src/metabase-enterprise/content-verification/components/EntityModerationIcon/EntityModerationIcon.tsx
+index 20293092100c..78e796b89204 100644
+--- a/enterprise/frontend/src/metabase-enterprise/content-verification/components/EntityModerationIcon/EntityModerationIcon.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/content-verification/components/EntityModerationIcon/EntityModerationIcon.tsx
+@@ -4,18 +4,16 @@ import { getLatestModerationReview } from "metabase/common/moderation/utils";
+ import { getUser } from "metabase/current-user";
+ import type { EntityModerationIconProps } from "metabase/plugins";
+ import { useSelector } from "metabase/redux";
+-import { getIsRemoteSyncEnabled } from "metabase/settings";
+ 
+ import ModerationReviewIcon from "../ModerationReviewIcon";
+ 
+ export const EntityModerationIcon = ({
+   moderationReviews = [],
+ }: EntityModerationIconProps): JSX.Element | null => {
+-  const isRemoteSyncEnabled = useSelector(getIsRemoteSyncEnabled);
+   const currentUser = useSelector(getUser);
+   const review = getLatestModerationReview(moderationReviews);
+ 
+-  if (review && !isRemoteSyncEnabled) {
++  if (review) {
+     return <ModerationReviewIcon review={review} currentUser={currentUser} />;
+   } else {
+     return null;
+diff --git a/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationReviewText/ModerationReviewText.tsx b/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationReviewText/ModerationReviewText.tsx
+index 05c0b5c6de5b..4bcf500a1c9b 100644
+--- a/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationReviewText/ModerationReviewText.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationReviewText/ModerationReviewText.tsx
+@@ -10,7 +10,6 @@ import type {
+   ModerationReviewTextForQuestionProps,
+ } from "metabase/plugins";
+ import { useSelector } from "metabase/redux";
+-import { getIsRemoteSyncEnabled } from "metabase/settings";
+ import { FixedSizeIcon, Flex, Text } from "metabase/ui";
+ import { getRelativeTime } from "metabase/utils/time-dayjs";
+ import type { ModerationReview } from "metabase-types/api";
+@@ -50,9 +49,8 @@ const ModerationReviewText = ({
+     latestModerationReview?.moderator_id ?? skipToken,
+   );
+   const currentUser = useSelector(getUser);
+-  const isRemoteSyncEnabled = useSelector(getIsRemoteSyncEnabled);
+ 
+-  if (!latestModerationReview || isRemoteSyncEnabled) {
++  if (!latestModerationReview) {
+     return null;
+   }
+ 
+diff --git a/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationStatusIcon/ModerationStatusIcon.tsx b/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationStatusIcon/ModerationStatusIcon.tsx
+index f7169ae035aa..5aafa87d7945 100644
+--- a/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationStatusIcon/ModerationStatusIcon.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationStatusIcon/ModerationStatusIcon.tsx
+@@ -1,7 +1,5 @@
+ import { getStatusIcon } from "metabase/common/moderation/utils";
+ import type { ModerationStatusIconProps } from "metabase/plugins";
+-import { useSelector } from "metabase/redux";
+-import { getIsRemoteSyncEnabled } from "metabase/settings";
+ import { FixedSizeIcon } from "metabase/ui";
+ 
+ export const ModerationStatusIcon = ({
+@@ -9,12 +7,11 @@ export const ModerationStatusIcon = ({
+   filled = false,
+   ...iconProps
+ }: ModerationStatusIconProps) => {
+-  const isRemoteSyncEnabled = useSelector(getIsRemoteSyncEnabled);
+   const { name: iconName, color: iconColor } = getStatusIcon(
+     status ?? null,
+     filled,
+   );
+-  if (!iconName || isRemoteSyncEnabled) {
++  if (!iconName) {
+     return null;
+   }
+   const reformattedIconProps = {
+diff --git a/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationStatusIcon/ModerationStatusIcon.unit.spec.tsx b/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationStatusIcon/ModerationStatusIcon.unit.spec.tsx
+index 4827620beeff..930647e78238 100644
+--- a/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationStatusIcon/ModerationStatusIcon.unit.spec.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationStatusIcon/ModerationStatusIcon.unit.spec.tsx
+@@ -20,12 +20,12 @@ describe("ModerationStatusIcon", () => {
+     expect(queryIcon("verified")).not.toBeInTheDocument();
+   });
+ 
+-  it("should not show icon when remote sync is enabled", () => {
++  it("should show an icon when remote sync is enabled", () => {
+     renderWithProviders(<ModerationStatusIcon status="verified" />, {
+       storeInitialState: createMockState({
+         settings: mockSettings({ "git-sync-enabled": true }),
+       }),
+     });
+-    expect(queryIcon("verified")).not.toBeInTheDocument();
++    expect(getIcon("verified")).toBeInTheDocument();
+   });
+ });
+diff --git a/enterprise/frontend/src/metabase-enterprise/content-verification/hooks.tsx b/enterprise/frontend/src/metabase-enterprise/content-verification/hooks.tsx
+index a3641c0f6dd7..298a5a5de6a8 100644
+--- a/enterprise/frontend/src/metabase-enterprise/content-verification/hooks.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/content-verification/hooks.tsx
+@@ -8,7 +8,6 @@ import {
+ } from "metabase/common/moderation/utils";
+ import { getUserIsAdmin } from "metabase/current-user";
+ import { useSelector } from "metabase/redux";
+-import { getIsRemoteSyncEnabled } from "metabase/settings";
+ import { Icon, Menu } from "metabase/ui";
+ import type { Card, Dashboard, ModerationReview } from "metabase-types/api";
+ 
+@@ -61,14 +60,13 @@ const useMenuItems = ({
+   latestModerationReview?: ModerationReview;
+ }) => {
+   const isModerator = useSelector(getUserIsAdmin);
+-  const isRemoteSyncEnabled = useSelector(getIsRemoteSyncEnabled);
+   const [editItemVerification] = useEditItemVerificationMutation();
+ 
+   const { name: verifiedIconName } = getStatusIcon(MODERATION_STATUS.verified);
+ 
+   const isVerified = isItemVerified(latestModerationReview);
+ 
+-  if (isModerator && !isRemoteSyncEnabled) {
++  if (isModerator) {
+     const testId = isVerified
+       ? "moderation-remove-verification-action"
+       : "moderation-verify-action";
+diff --git a/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelDisplay.tsx b/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelDisplay.tsx
+index 1a0ebc7e9cb4..09edb3f70580 100644
+--- a/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelDisplay.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelDisplay.tsx
+@@ -3,8 +3,6 @@ import { t } from "ttag";
+ 
+ import type { ObjectWithModel } from "metabase/common/utils/icon";
+ import { useGetIcon } from "metabase/hooks/use-icon";
+-import { useSelector } from "metabase/redux";
+-import { getIsRemoteSyncEnabled } from "metabase/settings";
+ import { Group, Icon, Text } from "metabase/ui";
+ import type { Collection } from "metabase-types/api";
+ 
+@@ -14,7 +12,6 @@ export const CollectionAuthorityLevelDisplay = ({
+   collection: Collection;
+ }) => {
+   const getIcon = useGetIcon();
+-  const isRemoteSyncEnabled = useSelector(getIsRemoteSyncEnabled);
+   const iconProps = useMemo(
+     () =>
+       // Unjustified type cast. FIXME
+@@ -25,7 +22,7 @@ export const CollectionAuthorityLevelDisplay = ({
+     [collection, getIcon],
+   );
+ 
+-  if (isRemoteSyncEnabled || collection.authority_level !== "official") {
++  if (collection.authority_level !== "official") {
+     return null;
+   }
+ 
+diff --git a/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelIcon.tsx b/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelIcon.tsx
+index 6e567c53669d..d321b3803c5c 100644
+--- a/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelIcon.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelIcon.tsx
+@@ -1,8 +1,6 @@
+ import { OFFICIAL_COLLECTION } from "metabase/common/collections/constants";
+ import { isOfficialCollection } from "metabase/common/collections/utils";
+ import type { CollectionAuthorityLevelIconProps } from "metabase/plugins";
+-import { useSelector } from "metabase/redux";
+-import { getIsRemoteSyncEnabled } from "metabase/settings";
+ import { Icon } from "metabase/ui";
+ import { color } from "metabase/ui/utils/colors";
+ 
+@@ -12,8 +10,7 @@ export const CollectionAuthorityLevelIcon = ({
+   archived,
+   ...iconProps
+ }: CollectionAuthorityLevelIconProps) => {
+-  const isRemoteSyncEnabled = useSelector(getIsRemoteSyncEnabled);
+-  if (!isOfficialCollection(collection, { isRemoteSyncEnabled })) {
++  if (!isOfficialCollection(collection)) {
+     return null;
+   }
+   const levelColor = OFFICIAL_COLLECTION.color
+diff --git a/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelIcon.unit.spec.tsx b/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelIcon.unit.spec.tsx
+index f47269e0aa2f..9f6ff934ad90 100644
+--- a/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelIcon.unit.spec.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelIcon.unit.spec.tsx
+@@ -64,7 +64,7 @@ describe("CollectionAuthorityLevelIcon", () => {
+       expect(queryOfficialIcon()).toBeInTheDocument();
+     });
+ 
+-    it("doesn't render when remote sync is enabled", () => {
++    it("renders when remote sync is enabled", () => {
+       renderWithProviders(
+         <CollectionAuthorityLevelIcon collection={OFFICIAL_COLLECTION} />,
+         {
+@@ -74,8 +74,8 @@ describe("CollectionAuthorityLevelIcon", () => {
+         },
+       );
+       expect(
+-        screen.queryByLabelText("official_collection icon"),
+-      ).not.toBeInTheDocument();
++        screen.getByLabelText("official_collection icon"),
++      ).toBeInTheDocument();
+     });
+ 
+     it(`displays a tooltip by default`, async () => {
+diff --git a/enterprise/frontend/src/metabase-enterprise/official-collections/components/FormCollectionAuthorityLevel.tsx b/enterprise/frontend/src/metabase-enterprise/official-collections/components/FormCollectionAuthorityLevel.tsx
+index 908d04bd4f7f..6d111fa9c7da 100644
+--- a/enterprise/frontend/src/metabase-enterprise/official-collections/components/FormCollectionAuthorityLevel.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/official-collections/components/FormCollectionAuthorityLevel.tsx
+@@ -9,8 +9,6 @@ import {
+ } from "metabase/common/collections/constants";
+ import { useUniqueId } from "metabase/common/hooks/use-unique-id";
+ import { FormField } from "metabase/forms";
+-import { useSelector } from "metabase/redux";
+-import { getIsRemoteSyncEnabled } from "metabase/settings";
+ import { SegmentedControl } from "metabase/ui";
+ 
+ interface Props extends HTMLAttributes<HTMLDivElement> {
+@@ -39,12 +37,6 @@ export function FormCollectionAuthorityLevel({
+ }: Props) {
+   const id = useUniqueId();
+   const [{ value }, { error, touched }, { setValue }] = useField(name);
+-  const isRemoteSyncEnabled = useSelector(getIsRemoteSyncEnabled);
+-
+-  if (isRemoteSyncEnabled) {
+-    return null;
+-  }
+-
+   const handleChange = (val: string) => {
+     setValue(val === "null" ? null : val);
+   };
+diff --git a/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/OfficialCollectionsWarning/OfficialCollectionsTable/OfficialCollectionMenu/OfficialCollectionMenu.tsx b/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/OfficialCollectionsWarning/OfficialCollectionsTable/OfficialCollectionMenu/OfficialCollectionMenu.tsx
+deleted file mode 100644
+index 5d3727ee6460..000000000000
+--- a/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/OfficialCollectionsWarning/OfficialCollectionsTable/OfficialCollectionMenu/OfficialCollectionMenu.tsx
++++ /dev/null
+@@ -1,80 +0,0 @@
+-import { t } from "ttag";
+-
+-import { useUpdateCollectionMutation } from "metabase/api";
+-import { getErrorMessage } from "metabase/api/utils/errors";
+-import { REGULAR_COLLECTION } from "metabase/common/collections/constants";
+-import { ForwardRefLink } from "metabase/common/components/Link";
+-import { MoreMenuButton } from "metabase/common/data-studio/components/MoreMenuButton";
+-import { useMetadataToasts } from "metabase/common/hooks";
+-import { getIsCurrentWorktreeReadOnly } from "metabase/common/remote-sync/selectors";
+-import { useSelector } from "metabase/redux";
+-import { Icon, Loader, Menu, PORTAL_CONTAINER_ID, Tooltip } from "metabase/ui";
+-import * as Urls from "metabase/urls";
+-
+-import type { OfficialCollectionsTableRow } from "../types";
+-
+-type OfficialCollectionMenuProps = {
+-  readonly row: OfficialCollectionsTableRow;
+-};
+-
+-export function OfficialCollectionMenu({ row }: OfficialCollectionMenuProps) {
+-  return (
+-    <Menu position="bottom-end">
+-      <Menu.Target>
+-        <MoreMenuButton aria-label={t`${row.name} options`} />
+-      </Menu.Target>
+-      <Menu.Dropdown>
+-        <Menu.Item
+-          component={ForwardRefLink}
+-          to={Urls.collection(row)}
+-          target="_blank"
+-          leftSection={<Icon name="external" />}
+-        >
+-          {t`Open`}
+-        </Menu.Item>
+-        {row.isOfficial && <RemoveOfficialBadgeMenuItem row={row} />}
+-      </Menu.Dropdown>
+-    </Menu>
+-  );
+-}
+-
+-type RemoveOfficialBadgeMenuItemProps = {
+-  readonly row: OfficialCollectionsTableRow;
+-};
+-
+-function RemoveOfficialBadgeMenuItem({
+-  row,
+-}: RemoveOfficialBadgeMenuItemProps) {
+-  const isRemoteSyncReadOnly = useSelector(getIsCurrentWorktreeReadOnly);
+-  const [updateCollection, { isLoading }] = useUpdateCollectionMutation();
+-  const { sendErrorToast } = useMetadataToasts();
+-
+-  const handleClick = async () => {
+-    const { error } = await updateCollection({
+-      id: row.id,
+-      authority_level: REGULAR_COLLECTION.type,
+-    });
+-    if (error) {
+-      sendErrorToast(getErrorMessage(error));
+-    }
+-  };
+-
+-  return (
+-    <Tooltip
+-      label={t`Official badges can't be removed while synced content is read-only here`}
+-      disabled={!isRemoteSyncReadOnly}
+-      position="right"
+-      portalProps={{ target: `#${PORTAL_CONTAINER_ID}` }}
+-    >
+-      <Menu.Item
+-        leftSection={<Icon name="close" />}
+-        rightSection={isLoading ? <Loader size="xs" /> : undefined}
+-        closeMenuOnClick={false}
+-        disabled={isRemoteSyncReadOnly || isLoading}
+-        onClick={handleClick}
+-      >
+-        {t`Remove Official badge`}
+-      </Menu.Item>
+-    </Tooltip>
+-  );
+-}
+diff --git a/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/OfficialCollectionsWarning/OfficialCollectionsTable/OfficialCollectionMenu/OfficialCollectionMenu.unit.spec.tsx b/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/OfficialCollectionsWarning/OfficialCollectionsTable/OfficialCollectionMenu/OfficialCollectionMenu.unit.spec.tsx
+deleted file mode 100644
+index 43e966931b81..000000000000
+--- a/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/OfficialCollectionsWarning/OfficialCollectionsTable/OfficialCollectionMenu/OfficialCollectionMenu.unit.spec.tsx
++++ /dev/null
+@@ -1,185 +0,0 @@
+-import userEvent from "@testing-library/user-event";
+-import fetchMock from "fetch-mock";
+-
+-import {
+-  setupUpdateCollectionEndpoint,
+-  setupUpdateCollectionEndpointWithError,
+-} from "__support__/server-mocks";
+-import { mockSettings } from "__support__/settings";
+-import { createMockState } from "__support__/state";
+-import { renderWithProviders, screen, waitFor, within } from "__support__/ui";
+-import { defer } from "metabase/utils/promise";
+-import type { Collection, RemoteSyncType } from "metabase-types/api";
+-import { createMockCollection } from "metabase-types/api/mocks";
+-
+-import type { OfficialCollectionsTableRow } from "../types";
+-
+-import { OfficialCollectionMenu } from "./OfficialCollectionMenu";
+-
+-const COLLECTION = createMockCollection({
+-  id: 1,
+-  name: "Sales",
+-  authority_level: "official",
+-});
+-
+-const UPDATE_URL = `path:/api/collection/${COLLECTION.id}`;
+-
+-type SetupOpts = {
+-  isOfficial?: boolean;
+-  isRemoteSyncEnabled?: boolean;
+-  remoteSyncType?: RemoteSyncType;
+-  isBranchReadOnly?: boolean;
+-  updateResponse?: Promise<Collection>;
+-  updateError?: string;
+-};
+-
+-function setup({
+-  isOfficial = true,
+-  isRemoteSyncEnabled = false,
+-  remoteSyncType = "read-write",
+-  isBranchReadOnly = false,
+-  updateResponse,
+-  updateError,
+-}: SetupOpts = {}) {
+-  const row: OfficialCollectionsTableRow = {
+-    id: COLLECTION.id,
+-    name: COLLECTION.name,
+-    isOfficial,
+-    children: [],
+-  };
+-
+-  if (updateError != null) {
+-    setupUpdateCollectionEndpointWithError(COLLECTION.id, {
+-      error: updateError,
+-      status: 403,
+-    });
+-  } else {
+-    setupUpdateCollectionEndpoint(COLLECTION, updateResponse, {
+-      body: { authority_level: null },
+-    });
+-  }
+-
+-  renderWithProviders(<OfficialCollectionMenu row={row} />, {
+-    storeInitialState: createMockState({
+-      settings: mockSettings({
+-        "git-sync-enabled": isRemoteSyncEnabled,
+-        "git-sync-type": remoteSyncType,
+-        "git-sync-branch-read-only": isBranchReadOnly,
+-      }),
+-    }),
+-    withUndos: true,
+-  });
+-}
+-
+-async function openMenu() {
+-  await userEvent.click(screen.getByRole("button", { name: "Sales options" }));
+-}
+-
+-function getRemoveItem() {
+-  return screen.getByRole("menuitem", { name: /Remove Official badge/ });
+-}
+-
+-describe("OfficialCollectionMenu", () => {
+-  it("links to collection in new tab", async () => {
+-    setup();
+-    await openMenu();
+-
+-    const openItem = screen.getByRole("menuitem", { name: /Open/ });
+-    expect(openItem).toHaveAttribute("href", "/collection/1-sales");
+-    expect(openItem).toHaveAttribute("target", "_blank");
+-  });
+-
+-  it("removes Official badge", async () => {
+-    setup();
+-    await openMenu();
+-    await userEvent.click(getRemoveItem());
+-
+-    await waitFor(() =>
+-      expect(fetchMock.callHistory.called(UPDATE_URL)).toBe(true),
+-    );
+-  });
+-
+-  it("shows loader while removing Official badge", async () => {
+-    const response = defer<Collection>();
+-    setup({ updateResponse: response.promise });
+-    await openMenu();
+-    await userEvent.click(getRemoveItem());
+-
+-    expect(
+-      await within(getRemoveItem()).findByTestId("loading-indicator"),
+-    ).toBeInTheDocument();
+-    expect(getRemoveItem()).toBeDisabled();
+-
+-    response.resolve(COLLECTION);
+-    await waitFor(() =>
+-      expect(
+-        within(getRemoveItem()).queryByTestId("loading-indicator"),
+-      ).not.toBeInTheDocument(),
+-    );
+-    expect(getRemoveItem()).toBeEnabled();
+-  });
+-
+-  it("shows server error when removing Official badge fails", async () => {
+-    setup({ updateError: "You don't have permissions to do that." });
+-    await openMenu();
+-    await userEvent.click(getRemoveItem());
+-
+-    expect(
+
+[... file diff clipped ...]
+
+[Bounded packet: showing portions of 13 of 54 changed files.]

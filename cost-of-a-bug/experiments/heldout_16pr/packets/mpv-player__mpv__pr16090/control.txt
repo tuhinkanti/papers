@@ -1,0 +1,786 @@
+# Pull Request Under Review
+- Repository: mpv-player/mpv
+- Language: C
+- PR Number: #16090
+- Title: (unavailable)
+- Base Commit: 5ba7ee513751dd005379a06fb627303e6fe1b3dd
+- Review Commit: ff45a8103e3c5ec3e786b950b4852c2750de936f
+
+## Unified Diff
+```diff
+diff --git a/filters/f_auto_filters.c b/filters/f_auto_filters.c
+index 5b472f8..d7ee230 100644
+--- a/filters/f_auto_filters.c
++++ b/filters/f_auto_filters.c
+@@ -332,6 +332,127 @@ struct mp_filter *mp_autorotate_create(struct mp_filter *parent)
+     return f;
+ }
+ 
++struct vflip_priv {
++    struct mp_subfilter sub;
++    int prev_vflip;
++    int prev_imgfmt;
++    int target_vflip;
++};
++
++static void vflip_process(struct mp_filter *f)
++{
++    struct vflip_priv *p = f->priv;
++
++    if (!mp_subfilter_read(&p->sub))
++        return;
++
++    struct mp_frame frame = p->sub.frame;
++
++    if (mp_frame_is_signaling(frame)) {
++        mp_subfilter_continue(&p->sub);
++        return;
++    }
++
++    if (frame.type != MP_FRAME_VIDEO) {
++        MP_ERR(f, "video input required!\n");
++        return;
++    }
++
++    struct mp_image *img = frame.data;
++
++    if (img->params.vflip == p->prev_vflip &&
++        img->imgfmt == p->prev_imgfmt)
++    {
++        img->params.vflip = p->target_vflip;
++        mp_subfilter_continue(&p->sub);
++        return;
++    }
++
++    if (!mp_subfilter_drain_destroy(&p->sub))
++        return;
++
++    mp_assert(!p->sub.filter);
++
++    int vflip = p->prev_vflip = img->params.vflip;
++    p->target_vflip = vflip;
++    p->prev_imgfmt = img->imgfmt;
++
++    struct mp_stream_info *info = mp_filter_find_stream_info(f);
++    if (!vflip || (info && info->vflip)) {
++        mp_subfilter_continue(&p->sub);
++        return;
++    }
++
++    if (!mp_sws_supports_input(img->imgfmt)) {
++        MP_ERR(f, "Video vflip with this format not supported\n");
++        mp_subfilter_continue(&p->sub);
++        return;
++    }
++
++    char *args[] = {NULL};
++
++    p->sub.filter = mp_create_user_filter(f, MP_OUTPUT_CHAIN_VIDEO, "vflip", args);
++
++    if (p->sub.filter) {
++        MP_INFO(f, "Inserting vflip filter.\n");
++        p->target_vflip = 0;
++    } else {
++        MP_ERR(f, "could not create vflip filter\n");
++    }
++
++    mp_subfilter_continue(&p->sub);
++}
++
++static void vflip_reset(struct mp_filter *f)
++{
++    struct vflip_priv *p = f->priv;
++
++    mp_subfilter_reset(&p->sub);
++}
++
++static void vflip_destroy(struct mp_filter *f)
++{
++    struct vflip_priv *p = f->priv;
++
++    mp_subfilter_reset(&p->sub);
++    TA_FREEP(&p->sub.filter);
++}
++
++static bool vflip_command(struct mp_filter *f, struct mp_filter_command *cmd)
++{
++    struct vflip_priv *p = f->priv;
++
++    if (cmd->type == MP_FILTER_COMMAND_IS_ACTIVE) {
++        cmd->is_active = !!p->sub.filter;
++        return true;
++    }
++    return false;
++}
++
++static const struct mp_filter_info vflip_filter = {
++    .name = "autovflip",
++    .priv_size = sizeof(struct vflip_priv),
++    .command = vflip_command,
++    .process = vflip_process,
++    .reset = vflip_reset,
++    .destroy = vflip_destroy,
++};
++
++struct mp_filter *mp_autovflip_create(struct mp_filter *parent)
++{
++    struct mp_filter *f = mp_filter_create(parent, &vflip_filter);
++    if (!f)
++        return NULL;
++
++    struct vflip_priv *p = f->priv;
++    p->prev_vflip = -1;
++
++    p->sub.in = mp_filter_add_pin(f, MP_PIN_IN, "in");
++    p->sub.out = mp_filter_add_pin(f, MP_PIN_OUT, "out");
++
++    return f;
++}
++
+ struct aspeed_priv {
+     struct mp_subfilter sub;
+     double cur_speed, cur_speed_drop;
+diff --git a/filters/f_auto_filters.h b/filters/f_auto_filters.h
+index f926f6e..485cd27 100644
+--- a/filters/f_auto_filters.h
++++ b/filters/f_auto_filters.h
+@@ -6,6 +6,9 @@
+ // hardware decode mode and the deinterlace user option.
+ struct mp_filter *mp_deint_create(struct mp_filter *parent);
+ 
++// Flip according to mp_image.vflip
++struct mp_filter *mp_autovflip_create(struct mp_filter *parent);
++
+ // Rotate according to mp_image.rotate and VO capabilities.
+ struct mp_filter *mp_autorotate_create(struct mp_filter *parent);
+ 
+diff --git a/filters/f_output_chain.c b/filters/f_output_chain.c
+index 0bdea90..43ec3db 100644
+--- a/filters/f_output_chain.c
++++ b/filters/f_output_chain.c
+@@ -376,6 +376,7 @@ void mp_output_chain_set_vo(struct mp_output_chain *c, struct vo *vo)
+ 
+     p->stream_info.hwdec_devs = vo ? vo->hwdec_devs : NULL;
+     p->stream_info.osd = vo ? vo->osd : NULL;
++    p->stream_info.vflip = vo ? vo->driver->caps & VO_CAP_VFLIP : false;
+     p->stream_info.rotate90 = vo ? vo->driver->caps & VO_CAP_ROTATE90 : false;
+     p->stream_info.dr_vo = vo;
+     p->vo = vo;
+@@ -652,6 +653,13 @@ static void create_video_things(struct chain *p)
+         abort();
+     MP_TARRAY_APPEND(p, p->pre_filters, p->num_pre_filters, f);
+ 
++    f = create_wrapper_filter(p);
++    f->name = "autovflip";
++    f->f = mp_autovflip_create(f->wrapper);
++    if (!f->f)
++        abort();
++    MP_TARRAY_APPEND(p, p->post_filters, p->num_post_filters, f);
++
+     f = create_wrapper_filter(p);
+     f->name = "autorotate";
+     f->f = mp_autorotate_create(f->wrapper);
+diff --git a/filters/filter.h b/filters/filter.h
+index b19169a..a86ffc1 100644
+--- a/filters/filter.h
++++ b/filters/filter.h
+@@ -405,6 +405,7 @@ struct mp_stream_info {
+ 
+     struct mp_hwdec_devices *hwdec_devs;
+     struct osd_state *osd;
++    bool vflip;
+     bool rotate90;
+     struct vo *dr_vo; // for calling vo_get_image()
+ };
+diff --git a/video/mp_image.c b/video/mp_image.c
+index 7890b9f..527b490 100644
+--- a/video/mp_image.c
++++ b/video/mp_image.c
+@@ -1095,9 +1095,15 @@ struct mp_image *mp_image_from_av_frame(struct AVFrame *src)
+ 
+     sd = av_frame_get_side_data(src, AV_FRAME_DATA_DISPLAYMATRIX);
+     if (sd) {
+-        double r = av_display_rotation_get((int32_t *)(sd->data));
+-        if (!isnan(r))
++        int32_t *matrix = (int32_t *) sd->data;
++        // determinant
++        int vflip = ((int64_t)matrix[0] * (int64_t)matrix[4]
++                    - (int64_t)matrix[1] * (int64_t)matrix[3]) < 0;
++        double r = av_display_rotation_get(matrix);
++        if (!isnan(r)) {
+             dst->params.rotate = (((int)(-r) % 360) + 360) % 360;
++            dst->params.vflip = vflip;
++        }
+     }
+ 
+     sd = av_frame_get_side_data(src, AV_FRAME_DATA_ICC_PROFILE);
+diff --git a/video/mp_image.h b/video/mp_image.h
+index 1064b36..48dddec 100644
+--- a/video/mp_image.h
++++ b/video/mp_image.h
+@@ -57,6 +57,8 @@ struct mp_image_params {
+ 
+     enum mp_csp_light light;
+     enum pl_chroma_location chroma_location;
++    // The image should be flipped vertically before rotating
++    int vflip;
+     // The image should be rotated clockwise (0-359 degrees).
+     int rotate;
+     enum mp_stereo3d_mode stereo3d; // image is encoded with this mode
+diff --git a/video/out/gpu/libmpv_gpu.c b/video/out/gpu/libmpv_gpu.c
+index 6c812f9..1b13c79 100644
+--- a/video/out/gpu/libmpv_gpu.c
++++ b/video/out/gpu/libmpv_gpu.c
+@@ -89,7 +89,7 @@ static int init(struct render_backend *ctx, mpv_render_param *params)
+ 
+     ctx->hwdec_devs = hwdec_devices_create();
+     gl_video_init_hwdecs(p->renderer, p->context->ra_ctx, ctx->hwdec_devs, true);
+-    ctx->driver_caps = VO_CAP_ROTATE90;
++    ctx->driver_caps = VO_CAP_ROTATE90 | VO_CAP_VFLIP;
+     return 0;
+ }
+ 
+diff --git a/video/out/gpu/video.c b/video/out/gpu/video.c
+index 5796ef1..3dded67 100644
+--- a/video/out/gpu/video.c
++++ b/video/out/gpu/video.c
+@@ -3737,6 +3737,7 @@ static bool pass_upload_image(struct gl_video *p, struct mp_image *mpi, uint64_t
+                     .w = mp_image_plane_w(&layout, n),
+                     .h = mp_image_plane_h(&layout, n),
+                     .tex = tex[n],
++                    .flipped = layout.params.vflip,
+                 };
+             }
+         } else {
+@@ -3750,6 +3751,10 @@ static bool pass_upload_image(struct gl_video *p, struct mp_image *mpi, uint64_t
+     mp_assert(mpi->num_planes == p->plane_count);
+ 
+     timer_pool_start(p->upload_timer);
++
++    if (mpi->params.vflip)
++        mp_image_vflip(mpi);
++
+     for (int n = 0; n < p->plane_count; n++) {
+         struct texplane *plane = &vimg->planes[n];
+         if (!plane->tex) {
+diff --git a/video/out/vo.c b/video/out/vo.c
+index 180cee5..f00864d 100644
+--- a/video/out/vo.c
++++ b/video/out/vo.c
+@@ -579,6 +579,9 @@ static void check_vo_caps(struct vo *vo)
+                    "video output does not support this.\n", rot);
+         }
+     }
++    if (vo->params->vflip && !(vo->driver->caps & VO_CAP_VFLIP))
++        MP_WARN(vo, "Video is flagged as vertically flipped, but the "
++                    "video output does not support this.\n");
+ }
+ 
+ static void run_reconfig(void *p)
+diff --git a/video/out/vo.h b/video/out/vo.h
+index 8d1a893..40da6b1 100644
+--- a/video/out/vo.h
++++ b/video/out/vo.h
+@@ -206,6 +206,8 @@ enum {
+     VO_CAP_UNTIMED      = 1 << 4,
+     // VO is responsible for freeing frames.
+     VO_CAP_FRAMEOWNER   = 1 << 5,
++    // VO does handle mp_image_params.vflip
++    VO_CAP_VFLIP        = 1 << 6,
+ };
+ 
+ enum {
+diff --git a/video/out/vo_dmabuf_wayland.c b/video/out/vo_dmabuf_wayland.c
+index 70614c8..eb9c045 100644
+--- a/video/out/vo_dmabuf_wayland.c
++++ b/video/out/vo_dmabuf_wayland.c
+@@ -541,6 +541,7 @@ static void resize(struct vo *vo)
+     vo->target_params->w = mp_rect_w(dst);
+     vo->target_params->h = mp_rect_h(dst);
+     vo->target_params->rotate = (vo->params->rotate % 90) * 90;
++    vo->target_params->vflip = vo->params->vflip;
+     mp_mutex_unlock(&vo->params_mutex);
+ }
+ 
+@@ -709,7 +710,7 @@ done:
+     vo->target_params = &p->target_params;
+     mp_mutex_unlock(&vo->params_mutex);
+ 
+-    wl_surface_set_buffer_transform(vo->wl->video_surface, img->params.rotate / 90);
++    wl_surface_set_buffer_transform(vo->wl->video_surface, img->params.rotate / 90 + 4 * !!img->params.vflip);
+ 
+     // Immediately destroy all buffers if params change.
+     destroy_buffers(vo);
+diff --git a/video/out/vo_gpu.c b/video/out/vo_gpu.c
+index 57e70d1..8436833 100644
+--- a/video/out/vo_gpu.c
++++ b/video/out/vo_gpu.c
+@@ -327,7 +327,7 @@ err_out:
+ const struct vo_driver video_out_gpu = {
+     .description = "Shader-based GPU Renderer",
+     .name = "gpu",
+-    .caps = VO_CAP_ROTATE90,
++    .caps = VO_CAP_ROTATE90 | VO_CAP_VFLIP,
+     .preinit = preinit,
+     .query_format = query_format,
+     .reconfig = reconfig,
+diff --git a/video/out/vo_gpu_next.c b/video/out/vo_gpu_next.c
+index 8bbb79b..9631b27 100644
+--- a/video/out/vo_gpu_next.c
++++ b/video/out/vo_gpu_next.c
+@@ -920,6 +920,12 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+     if (frame->still)
+         params.frame_mixer = NULL;
+ 
++    if (frame->current->params.vflip) {
++        pl_matrix2x2 m = { .m = {{1, 0}, {0, -1}}, };
++        pars->distort_params.transform.mat = m;
++        params.distort_params = &pars->distort_params;
++    }
++
+     // pl_queue advances its internal virtual PTS and culls available frames
+     // based on this value and the VPS/FPS ratio. Requesting a non-monotonic PTS
+     // is an invalid use of pl_queue. Reset it if this happens in an attempt to
+@@ -2344,6 +2350,7 @@ const struct vo_driver video_out_gpu_next = {
+     .name = "gpu-next",
+     .caps = VO_CAP_ROTATE90 |
+             VO_CAP_FILM_GRAIN |
++            VO_CAP_VFLIP |
+             0x0,
+     .preinit = preinit,
+     .query_format = query_format,
+diff --git a/video/out/vo_libmpv.c b/video/out/vo_libmpv.c
+index f3f0fd0..a91016d 100644
+--- a/video/out/vo_libmpv.c
++++ b/video/out/vo_libmpv.c
+@@ -744,7 +744,7 @@ static int preinit(struct vo *vo)
+ const struct vo_driver video_out_libmpv = {
+     .description = "render API for libmpv",
+     .name = "libmpv",
+-    .caps = VO_CAP_ROTATE90,
++    .caps = VO_CAP_ROTATE90 | VO_CAP_VFLIP,
+     .preinit = preinit,
+     .query_format = query_format,
+     .reconfig = reconfig,
+
+```
+
+## Source excerpt: video/out/opengl/context_drm_egl.c (line 1)
+/*
+ * This file is part of mpv.
+ *
+ * mpv is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ *
+ * mpv is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with mpv.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <string.h>
+#include <poll.h>
+#include <unistd.h>
+
+#include <gbm.h>
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <drm_fourcc.h>
+
+#include "mpv/render_gl.h"
+#include "common/common.h"
+#include "osdep/timer.h"
+#include "video/out/drm_atomic.h"
+#include "video/out/drm_common.h"
+#include "video/out/present_sync.h"
+
+#include "egl_helpers.h"
+#include "common.h"
+#include "context.h"
+
+#ifndef EGL_PLATFORM_GBM_MESA
+#define EGL_PLATFORM_GBM_MESA 0x31D7
+#endif
+
+#ifndef EGL_PLATFORM_GBM_KHR
+#define EGL_PLATFORM_GBM_KHR 0x31D7
+#endif
+
+struct gbm_frame {
+    struct gbm_bo *bo;
+};
+
+struct gbm {
+    struct gbm_surface *surface;
+    struct gbm_device *device;
+    struct gbm_frame **bo_queue;
+    unsigned int num_bos;
+};
+
+struct egl {
+    EGLDisplay display;
+    EGLContext context;
+    EGLSurface surface;
+};
+
+struct priv {
+    GL gl;
+
+    struct egl egl;
+    struct gbm gbm;
+
+    uint32_t gbm_format;
+    uint64_t *gbm_modifiers;
+    unsigned int num_gbm_modifiers;
+
+    struct mpv_opengl_drm_params_v2 drm_params;
+    struct mpv_opengl_drm_draw_surface_size draw_surface_size;
+};
+
+// Not general. Limited to only the formats being used in this module
+static const char *gbm_format_to_string(uint32_t format)
+{
+    switch (format) {
+    case GBM_FORMAT_XRGB8888:
+        return "GBM_FORMAT_XRGB8888";
+    case GBM_FORMAT_ARGB8888:
+        return "GBM_FORMAT_ARGB8888";
+    case GBM_FORMAT_XBGR8888:
+        return "GBM_FORMAT_XBGR8888";
+    case GBM_FORMAT_ABGR8888:
+        return "GBM_FORMAT_ABGR8888";
+    case GBM_FORMAT_XRGB2101010:
+        return "GBM_FORMAT_XRGB2101010";
+    case GBM_FORMAT_ARGB2101010:
+        return "GBM_FORMAT_ARGB2101010";
+    case GBM_FORMAT_XBGR2101010:
+        return "GBM_FORMAT_XBGR2101010";
+    case GBM_FORMAT_ABGR2101010:
+        return "GBM_FORMAT_ABGR2101010";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+// Allow falling back to an ARGB EGLConfig when we have an XRGB framebuffer.
+// Also allow falling back to an XRGB EGLConfig for ARGB framebuffers, since
+// this seems necessary to work with broken Mali drivers that don't report
+// their EGLConfigs as supporting alpha properly.
+static uint32_t fallback_format_for(uint32_t format)
+{
+    switch (format) {
+    case GBM_FORMAT_XRGB8888:
+        return GBM_FORMAT_ARGB8888;
+    case GBM_FORMAT_ARGB8888:
+        return GBM_FORMAT_XRGB8888;
+    case GBM_FORMAT_XBGR8888:
+        return GBM_FORMAT_ABGR8888;
+    case GBM_FORMAT_ABGR8888:
+        return GBM_FORMAT_XBGR8888;
+    case GBM_FORMAT_XRGB2101010:
+        return GBM_FORMAT_ARGB2101010;
+    case GBM_FORMAT_ARGB2101010:
+        return GBM_FORMAT_XRGB2101010;
+    case GBM_FORMAT_XBGR2101010:
+        return GBM_FORMAT_ABGR2101010;
+    case GBM_FORMAT_ABGR2101010:
+        return GBM_FORMAT_XBGR2101010;
+    default:
+        return 0;
+    }
+}
+
+static int match_config_to_visual(void *user_data, EGLConfig *configs, int num_configs)
+{
+    struct ra_ctx *ctx = (struct ra_ctx*)user_data;
+    struct priv *p = ctx->priv;
+    const EGLint visual_id[] = {
+        (EGLint)p->gbm_format,
+        (EGLint)fallback_format_for(p->gbm_format),
+        0
+    };
+
+    for (unsigned int i = 0; visual_id[i] != 0; ++i) {
+        MP_VERBOSE(ctx, "Attempting to find EGLConfig matching %s\n",
+                   gbm_format_to_string(visual_id[i]));
+        for (unsigned int j = 0; j < num_configs; ++j) {
+            EGLint id;
+
+            if (!eglGetConfigAttrib(p->egl.display, configs[j], EGL_NATIVE_VISUAL_ID, &id))
+                continue;
+
+            if (visual_id[i] == id) {
+                MP_VERBOSE(ctx, "Found matching EGLConfig for %s\n",
+                           gbm_format_to_string(visual_id[i]));
+                return j;
+            }
+        }
+        MP_VERBOSE(ctx, "No matching EGLConfig for %s\n", gbm_format_to_string(visual_id[i]));
+    }
+
+    MP_ERR(ctx, "Could not find EGLConfig matching the GBM visual (%s).\n",
+           gbm_format_to_string(p->gbm_format));
+    return -1;
+}
+
+static EGLDisplay egl_get_display(struct gbm_device *gbm_device)
+{
+    EGLDisplay ret;
+
+    ret = mpegl_get_display(EGL_PLATFORM_GBM_MESA, "EGL_MESA_platform_gbm", gbm_device);
+    if (ret != EGL_NO_DISPLAY)
+        return ret;
+
+    ret = mpegl_get_display(EGL_PLATFORM_GBM_KHR, "EGL_KHR_platform_gbm", gbm_device);
+    if (ret != EGL_NO_DISPLAY)
+        return ret;
+
+    return eglGetDisplay(gbm_device);
+}
+
+static bool init_egl(struct ra_ctx *ctx)
+{
+    struct priv *p = ctx->priv;
+    MP_VERBOSE(ctx, "Initializing EGL\n");
+    p->egl.display = egl_get_display(p->gbm.device);
+
+    if (p->egl.display == EGL_NO_DISPLAY) {
+        MP_ERR(ctx, "Failed to get EGL display.\n");
+        return false;
+    }
+    if (!eglInitialize(p->egl.display, NULL, NULL)) {
+        MP_ERR(ctx, "Failed to initialize EGL.\n");
+        return false;
+    }
+    EGLConfig config;
+    if (!mpegl_create_context_cb(ctx,
+                                 p->egl.display,
+                                 (struct mpegl_cb){match_config_to_visual, ctx},
+                                 &p->egl.context,
+                                 &config))
+        return false;
+
+    MP_VERBOSE(ctx, "Initializing EGL surface\n");
+    p->egl.surface = mpegl_create_window_surface(
+        p->egl.display
+## Source excerpt: osdep/dirent-win.h (line 1)
+/*
+ * Dirent interface for Microsoft Visual Studio
+ *
+ * Copyright (C) 1998-2019 Toni Ronkko
+ * This file is part of dirent.  Dirent may be freely distributed
+ * under the MIT license.  For all details and documentation, see
+ * https://github.com/tronkko/dirent
+ */
+
+#pragma once
+
+/* Hide warnings about unreferenced local functions */
+#if defined(__clang__)
+#	pragma clang diagnostic ignored "-Wunused-function"
+#elif defined(_MSC_VER)
+#	pragma warning(disable:4505)
+#elif defined(__GNUC__)
+#	pragma GCC diagnostic ignored "-Wunused-function"
+#endif
+
+/*
+ * Include windows.h without Windows Sockets 1.1 to prevent conflicts with
+ * Windows Sockets 2.0.
+ */
+#ifndef WIN32_LEAN_AND_MEAN
+#	define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <stdio.h>
+#include <stdarg.h>
+#include <wchar.h>
+#include <string.h>
+#include <stdlib.h>
+#include <malloc.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <errno.h>
+#include <ctype.h>
+
+/* Indicates that d_type field is available in dirent structure */
+#define _DIRENT_HAVE_D_TYPE
+
+/* Indicates that d_namlen field is available in dirent structure */
+#define _DIRENT_HAVE_D_NAMLEN
+
+/* Entries missing from MSVC 6.0 */
+#if !defined(FILE_ATTRIBUTE_DEVICE)
+#	define FILE_ATTRIBUTE_DEVICE 0x40
+#endif
+
+/* File type and permission flags for stat(), general mask */
+#if !defined(S_IFMT)
+#	define S_IFMT _S_IFMT
+#endif
+
+/* Directory bit */
+#if !defined(S_IFDIR)
+#	define S_IFDIR _S_IFDIR
+#endif
+
+/* Character device bit */
+#if !defined(S_IFCHR)
+#	define S_IFCHR _S_IFCHR
+#endif
+
+/* Pipe bit */
+#if !defined(S_IFFIFO)
+#	define S_IFFIFO _S_IFFIFO
+#endif
+
+/* Regular file bit */
+#if !defined(S_IFREG)
+#	define S_IFREG _S_IFREG
+#endif
+
+/* Read permission */
+#if !defined(S_IREAD)
+#	define S_IREAD _S_IREAD
+#endif
+
+/* Write permission */
+#if !defined(S_IWRITE)
+#	define S_IWRITE _S_IWRITE
+#endif
+
+/* Execute permission */
+#if !defined(S_IEXEC)
+#	define S_IEXEC _S_IEXEC
+#endif
+
+/* Pipe */
+#if !defined(S_IFIFO)
+#	define S_IFIFO _S_IFIFO
+#endif
+
+/* Block device */
+#if !defined(S_IFBLK)
+#	define S_IFBLK 0
+#endif
+
+/*
+ * Symbolic link.  Be ware that S_IFLNK value and S_ISLNK() macro are only
+ * usable with dirent - they do not work with stat() function call!
+ */
+#if !defined(S_IFLNK)
+#	define S_IFLNK (_S_IFDIR | _S_IFREG)
+#endif
+
+/* Socket */
+#if !defined(S_IFSOCK)
+#	define S_IFSOCK 0
+#endif
+
+/* Read user permission */
+#if !defined(S_IRUSR)
+#	define S_IRUSR S_IREAD
+#endif
+
+/* Write user permission */
+#if !defined(S_IWUSR)
+#	define S_IWUSR S_IWRITE
+#endif
+
+/* Execute user permission */
+#if !defined(S_IXUSR)
+#	define S_IXUSR 0
+#endif
+
+/* User full permissions */
+#if !defined(S_IRWXU)
+#	define S_IRWXU (S_IRUSR | S_IWUSR | S_IXUSR)
+#endif
+
+/* Read group permission */
+#if !defined(S_IRGRP)
+#	define S_IRGRP 0
+#endif
+
+/* Write group permission */
+#if !defined(S_IWGRP)
+#	define S_IWGRP 0
+#endif
+
+/* Execute group permission */
+#if !defined(S_IXGRP)
+#	define S_IXGRP 0
+#endif
+
+/* Group full permissions */
+#if !defined(S_IRWXG)
+#	define S_IRWXG (S_IRGRP | S_IWGRP | S_IXGRP)
+#endif
+
+/* Read others permission */
+#if !defined(S_IROTH)
+#	define S_IROTH 0
+#endif
+
+/* Write others permission */
+#if !defined(S_IWOTH)
+#	define S_IWOTH 0
+#endif
+
+/* Execute others permi
+## Source excerpt: video/out/opengl/angle_dynamic.h (line 1)
+// Based on Khronos headers, thus MIT licensed.
+
+#ifndef MP_ANGLE_DYNAMIC_H
+#define MP_ANGLE_DYNAMIC_H
+
+#include <stdbool.h>
+
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+
+#include "config.h"
+
+#define ANGLE_FNS(FN) \
+    FN(eglBindAPI, EGLBoolean (*EGLAPIENTRY PFN_eglBindAPI)(EGLenum)) \
+    FN(eglBindTexImage, EGLBoolean (*EGLAPIENTRY PFN_eglBindTexImage) \
+        (EGLDisplay, EGLSurface, EGLint)) \
+    FN(eglChooseConfig, EGLBoolean (*EGLAPIENTRY PFN_eglChooseConfig) \
+        (EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *)) \
+    FN(eglCreateContext, EGLContext (*EGLAPIENTRY PFN_eglCreateContext) \
+        (EGLDisplay, EGLConfig, EGLContext, const EGLint *)) \
+    FN(eglCreatePbufferFromClientBuffer, EGLSurface (*EGLAPIENTRY \
+        PFN_eglCreatePbufferFromClientBuffer)(EGLDisplay, EGLenum, \
+        EGLClientBuffer, EGLConfig, const EGLint *)) \
+    FN(eglCreateWindowSurface, EGLSurface (*EGLAPIENTRY \
+        PFN_eglCreateWindowSurface)(EGLDisplay, EGLConfig, \
+        EGLNativeWindowType, const EGLint *)) \
+    FN(eglDestroyContext, EGLBoolean (*EGLAPIENTRY PFN_eglDestroyContext) \
+        (EGLDisplay, EGLContext)) \
+    FN(eglDestroySurface, EGLBoolean (*EGLAPIENTRY PFN_eglDestroySurface) \
+        (EGLDisplay, EGLSurface)) \
+    FN(eglGetConfigAttrib, EGLBoolean (*EGLAPIENTRY PFN_eglGetConfigAttrib) \
+        (EGLDisplay, EGLConfig, EGLint, EGLint *)) \
+    FN(eglGetCurrentContext, EGLContext (*EGLAPIENTRY \
+        PFN_eglGetCurrentContext)(void)) \
+    FN(eglGetCurrentDisplay, EGLDisplay (*EGLAPIENTRY \
+        PFN_eglGetCurrentDisplay)(void)) \
+    FN(eglGetDisplay, EGLDisplay (*EGLAPIENTRY PFN_eglGetDisplay) \
+        (EGLNativeDisplayType)) \
+    FN(eglGetError, EGLint (*EGLAPIENTRY PFN_eglGetError)(void)) \
+    FN(eglGetProcAddress, void *(*EGLAPIENTRY \
+        PFN_eglGetProcAddress)(const char *)) \
+    FN(eglInitialize, EGLBoolean (*EGLAPIENTRY PFN_eglInitialize) \
+        (EGLDisplay, EGLint *, EGLint *)) \
+    FN(eglMakeCurrent, EGLBoolean (*EGLAPIENTRY PFN_eglMakeCurrent) \
+        (EGLDisp

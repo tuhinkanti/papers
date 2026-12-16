@@ -1,0 +1,353 @@
+# Pull Request Under Review
+- Repository: dbeaver/dbeaver
+- Language: Java
+- PR Number: #38239
+- Title: (unavailable)
+- Base Commit: 1df2fe97207fe1346ca92ea9c41dd3fd13303001
+- Review Commit: ed40132dcb3c6ab5502056b7de0e47c0858ec016
+
+## Unified Diff
+```diff
+diff --git a/plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/navigator/DBNDatabaseNode.java b/plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/navigator/DBNDatabaseNode.java
+index b9cd34c2..31e5741b 100644
+--- a/plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/navigator/DBNDatabaseNode.java
++++ b/plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/navigator/DBNDatabaseNode.java
+@@ -723,9 +723,20 @@ public abstract class DBNDatabaseNode extends DBNNode implements DBNLazyNode, DB
+                 // Skip schemas in merge entities mode
+                 continue;
+             }
+-            if (filter != null && !filter.matches(((DBSObject) childItem).getName())) {
+-                // Doesn't match filter
+-                continue;
++            if (filter != null) {
++                String objectName = ((DBSObject) childItem).getName();
++                boolean isMatchingFilter;
++                if (childItem instanceof DBPOverloadedObject overloadedObject) {
++                    isMatchingFilter = filter.matches(
++                        objectName,
++                        overloadedObject.getOverloadedName()
++                    );
++                } else {
++                    isMatchingFilter = filter.matches(objectName);
++                }
++                if (!isMatchingFilter) {
++                    continue;
++                }
+             }
+             DBSObject object = (DBSObject) childItem;
+             boolean added = false;
+diff --git a/plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/struct/DBSObjectFilter.java b/plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/struct/DBSObjectFilter.java
+index ae97f23e..39223e9a 100644
+--- a/plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/struct/DBSObjectFilter.java
++++ b/plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/struct/DBSObjectFilter.java
+@@ -22,6 +22,7 @@ import org.jkiss.dbeaver.model.sql.SQLUtils;
+ import org.jkiss.utils.CommonUtils;
+ 
+ import java.util.ArrayList;
++import java.util.Arrays;
+ import java.util.List;
+ import java.util.regex.Pattern;
+ 
+@@ -149,7 +150,7 @@ public class DBSObjectFilter {
+         return !CommonUtils.isEmpty(include) ? include.get(0) : null;
+     }
+ 
+-    public synchronized boolean matches(String name) {
++    public synchronized boolean matches(String... names) {
+         if (includePatterns == null && !CommonUtils.isEmpty(include)) {
+             includePatterns = new ArrayList<>(include.size());
+             for (String inc : include) {
+@@ -159,10 +160,9 @@ public class DBSObjectFilter {
+             }
+         }
+         if (includePatterns != null) {
+-            // Match includes (at least one should match)
+             boolean matched = false;
+             for (Object pattern : includePatterns) {
+-                if (matchesPattern(pattern, name)) {
++                if (atLeastOneNameMatchesPattern(pattern, names)) {
+                     matched = true;
+                     break;
+                 }
+@@ -181,9 +181,8 @@ public class DBSObjectFilter {
+             }
+         }
+         if (excludePatterns != null) {
+-            // Match excludes
+             for (Object pattern : excludePatterns) {
+-                if (matchesPattern(pattern, name)) {
++                if (atLeastOneNameMatchesPattern(pattern, names)) {
+                     return false;
+                 }
+             }
+@@ -192,6 +191,11 @@ public class DBSObjectFilter {
+         return true;
+     }
+ 
++    private static boolean atLeastOneNameMatchesPattern(Object pattern, String[] names) {
++        return Arrays.stream(names)
++            .anyMatch(name -> matchesPattern(pattern, name));
++    }
++
+     private static boolean matchesPattern(Object pattern, String name) {
+         if (pattern instanceof Pattern) {
+             return ((Pattern) pattern).matcher(name).matches();
+
+```
+
+## Source excerpt: plugins/org.jkiss.dbeaver.ext.altibase/src/org/jkiss/dbeaver/ext/altibase/model/AltibaseSchema.java (line 1)
+/*
+ * DBeaver - Universal Database Manager
+ * Copyright (C) 2010-2024 DBeaver Corp and others
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.jkiss.dbeaver.ext.altibase.model;
+
+import org.jkiss.code.NotNull;
+import org.jkiss.code.Nullable;
+import org.jkiss.dbeaver.DBException;
+import org.jkiss.dbeaver.ext.generic.model.*;
+import org.jkiss.dbeaver.model.DBPObjectStatisticsCollector;
+import org.jkiss.dbeaver.model.DBUtils;
+import org.jkiss.dbeaver.model.exec.DBCException;
+import org.jkiss.dbeaver.model.exec.jdbc.JDBCPreparedStatement;
+import org.jkiss.dbeaver.model.exec.jdbc.JDBCResultSet;
+import org.jkiss.dbeaver.model.exec.jdbc.JDBCSession;
+import org.jkiss.dbeaver.model.exec.jdbc.JDBCStatement;
+import org.jkiss.dbeaver.model.impl.jdbc.cache.JDBCObjectLookupCache;
+import org.jkiss.dbeaver.model.runtime.DBRProgressMonitor;
+import org.jkiss.dbeaver.model.struct.DBSObject;
+import org.jkiss.utils.CommonUtils;
+
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+
+public class AltibaseSchema extends GenericSchema implements DBPObjectStatisticsCollector {
+
+    private volatile boolean hasStatistics;
+    
+    private final DbLinkCache dbLinkCache = new DbLinkCache();
+    private final LibraryCache libraryCache = new LibraryCache();
+    private final DirectoryCache directoryCache = new DirectoryCache();
+    
+    /**
+     * Altibase Schema
+     */
+    public AltibaseSchema(GenericDataSource dataSource, GenericCatalog catalog, String schemaName) {
+        super(dataSource, catalog, schemaName);
+    }
+
+    @Override
+    public synchronized DBSObject refreshObject(@NotNull DBRProgressMonitor monitor) throws DBException {
+        super.refreshObject(monitor);
+        this.dbLinkCache.clearCache();
+        this.libraryCache.clearCache();
+        this.directoryCache.clearCache();
+        hasStatistics = false;
+        return this;
+    }
+    
+    public List<AltibaseDbLink> getDbLinks(DBRProgressMonitor monitor) throws DBException {
+        return dbLinkCache.getAllObjects(monitor, this);
+    }
+
+    public DbLinkCache getDbLinkCache() {
+        return dbLinkCache;
+    }
+    
+    public List<AltibaseLibrary> getLibraries(DBRProgressMonitor monitor) throws DBException {
+        return libraryCache.getAllObjects(monitor, this);
+    }
+    public LibraryCache getLibraryCache() {
+        return libraryCache;
+    }
+
+    public List<AltibaseDirectory> getDirectories(DBRProgressMonitor monitor) throws DBException {
+        return directoryCache.getAllObjects(monitor, this);
+    }
+    
+    public DirectoryCache getDirectoryCache() {
+        return directoryCache;
+    }
+
+    public DBSObject getChild(@NotNull DBRProgressMonitor monitor, @NotNull String childName) throws DBException {
+        
+        DBSObject object = null;
+        
+        object = getTable(monitor, childName);
+        if (object != null) {
+            return object;
+        }
+        
+        object = getProcedure(monitor, childName);
+        if (object != null) {
+            return object;
+        }
+        
+        object = getPackage(monitor, childName);
+        if (object != null) {
+            return object;
+        }
+        
+        object = getSynonym(monitor, childName);
+
+        return object;
+    }
+    
+    @Override
+    public List<AltibaseTable> getPhysicalTables(DBRProgressMonitor monitor) throws DBException {
+        List<? extends GenericTableBase> tables = getTables(monitor);
+        if (tables != null) {
+            List<AltibaseTable> filtered = new ArrayList<>();
+            for (GenericTableBase table : tables) {
+                if (table instanceof AltibaseTable) {
+                    filtered.add((AltibaseTable) table);
+                }
+            }
+            return filtered;
+        }
+        return null;
+    }
+
+    /**
+     * Return queue table objects only from table list.
+     */
+    public List<AltibaseQueue> getQueueTables(DBRProgressMonitor monitor) throws DBException {
+        List<? extends GenericTableBase> tables = getTables(monitor);
+        if (tables != null) {
+            List<AltibaseQueue> filtered = new ArrayList<>();
+            for (GenericTableBase table : tables) {
+                if (table instanceof AltibaseQueue) {
+                    filtered.add((AltibaseQueue) table);
+                }
+            }
+            return filtered;
+        }
+        return null;
+    }
+
+    @Override
+    public List<AltibaseView> getViews(DBRProgressMonitor monitor) throws DBException {
+        List<? extends GenericTableBase> tables = getTables(monitor);
+        if (tables != null) {
+            List<AltibaseView> filtered = new ArrayList<>();
+            for (GenericTableBase table : tables) {
+                if (table instanceof AltibaseView) {
+                    filtered.add((AltibaseView) table);
+                }
+            }
+            return filtered;
+        }
+        return null;
+    }
+
+    /**
+     * Return materialized view only from table list.
+     */
+    public List<AltibaseMaterializedView> getMaterializedViews(DBRProgressMonitor monitor) throws DBException {
+        List<? extends GenericTableBase> tables = getTables(monitor);
+        if (tables != null) {
+            List<AltibaseMaterializedView> filtered = new ArrayList<>();
+            for (GenericTableBase table : tables) {
+                if (table instanceof AltibaseMaterializedView) {
+                    filtered.add((AltibaseMaterializedView) table);
+                }
+            }
+ 
+## Source excerpt: plugins/org.jkiss.dbeaver.ext.postgresql/src/org/jkiss/dbeaver/ext/postgresql/model/PostgreRoleReference.java (line 1)
+/*
+ * DBeaver - Universal Database Manager
+ * Copyright (C) 2010-2024 DBeaver Corp and others
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.jkiss.dbeaver.ext.postgresql.model;
+
+import org.jkiss.code.NotNull;
+import org.jkiss.code.Nullable;
+import org.jkiss.dbeaver.model.DBUtils;
+import org.jkiss.utils.CommonUtils;
+
+import java.util.Objects;
+
+public class PostgreRoleReference implements Comparable<PostgreRoleReference> {
+
+    @NotNull
+    private final PostgreDatabase database;
+    @NotNull
+    private final String roleName;
+    @Nullable
+    private final String roleType;
+
+    public PostgreRoleReference(@NotNull PostgreDatabase database, @NotNull String roleName, @Nullable String roleType) {
+        this.database = database;
+        this.roleName = roleName;
+        this.roleType = roleType;
+    }
+
+    @NotNull
+    public PostgreDatabase getDatabase() {
+        return this.database;
+    }
+
+    @NotNull
+    public String getRoleName() {
+        return this.roleName;
+    }
+
+    @Nullable
+    public String getRoleType() {
+        return this.roleType;
+    }
+
+    @NotNull
+    public String getDisplayString() {
+        return (CommonUtils.isEmpty(this.roleType) ? "" : this.roleType) +  DBUtils.getQuotedIdentifier(this.database.getDataSource(), this.roleName);
+    }
+
+
+## Source excerpt: plugins/org.jkiss.dbeaver.ext.mysql.ui/src/org/jkiss/dbeaver/ext/mysql/ui/config/MySQLConstraintConfigurator.java (line 1)
+/*
+ * DBeaver - Universal Database Manager
+ * Copyright (C) 2010-2024 DBeaver Corp and others
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.jkiss.dbeaver.ext.mysql.ui.config;
+
+import org.jkiss.code.NotNull;
+import org.jkiss.code.Nullable;
+import org.jkiss.dbeaver.ext.mysq

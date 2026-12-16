@@ -1,0 +1,26 @@
+{
+  "effort": "low",
+  "elapsed_seconds": 19.371466875076294,
+  "http_status": 200,
+  "input_tokens": 64362,
+  "model": "gpt-6.2-sol",
+  "output_tokens": 740,
+  "reason": null,
+  "reasoning_text": "",
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-12-01T07:18:37.192975Z",
+  "reported_model": "gpt-6.2-sol",
+  "response_id": "resp_0a68054676ea2d80016b0e74bd0a8087d0b7c6e8e762f21911",
+  "status": "DELIVERED",
+  "text": "{\n  \"findings\": [\n    {\n      \"path\": \"vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py\",\n      \"start_line\": 90,\n      \"end_line\": 96,\n      \"side\": \"right\",\n      \"category\": \"Code Defect\",\n      \"severity\": \"high\",\n      \"comment\": \"Channel-wise W4A8 checkpoints now fail backend selection. The compressed-tensors method constructs a key with FP32 scales and GroupShape(-1, 1), but this list only accepts BF16 scale descriptors. QuantKey uses exact dataclass equality, so the supposedly generic GroupShape(1, -1) entry does not match either. Add the channel-wise key and test it through the oracle; the current channel-wise test calls the native operator directly and misses this regression.\"\n    },\n    {\n      \"path\": \"vllm/model_executor/layers/fused_moe/oracle/w4a8_int8.py\",\n      \"start_line\": 60,\n      \"end_line\": 69,\n      \"side\": \"right\",\n      \"category\": \"Code Defect\",\n      \"severity\": \"medium\",\n      \"comment\": \"The only explicit backend this oracle accepts is \\\"cpu\\\", but \\\"cpu\\\" is not in the MoEBackend literal used by KernelConfig. Users cannot select it through validated configuration, even though this error message tells them to. Register and document the option in KernelConfig, or remove the explicit mapping and make this path auto-only.\"\n    },\n    {\n      \"path\": \"vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py\",\n      \"start_line\": 51,\n      \"end_line\": 53,\n      \"side\": \"right\",\n      \"category\": \"Code Defect\",\n      \"severity\": \"medium\",\n      \"comment\": \"Being on a CPU does not guarantee that the required native operators are available. The oracle can select this backend on a CPU build without dynamic_4bit_int_moe, and the compressed-tensors constructor checks the ATen packing operator only on Arm. Such a build fails later during packing or the first forward pass. Check the required operators during backend selection so unsupported builds are rejected before weight loading.\"\n    },\n    {\n      \"path\": \"tests/kernels/moe/test_cpu_int4_moe.py\",\n      \"start_line\": 156,\n      \"end_line\": 179,\n      \"side\": \"right\",\n      \"category\": \"Performance\",\n      \"severity\": \"medium\",\n      \"comment\": \"The reference dequantizes each weight with Python-level scalar tensor indexing and arithmetic. The largest configuration processes about 75 million weights per case and repeats that work for eight token-count/seed combinations. Use broadcast multiplication for channel-wise scales and reshape-based broadcasting for grouped scales to keep these CPU tests practical.\"\n    },\n    {\n      \"path\": \"tests/kernels/moe/test_cpu_int4_moe.py\",\n      \"start_line\": 165,\n      \"end_line\": 179,\n      \"side\": \"right\",\n      \"category\": \"Code Defect\",\n      \"severity\": \"low\",\n      \"comment\": \"The bias-enabled reference adds each output bias to every weight in its row. This computes W x + b * sum(x), not W x + b. All current cases disable bias, so the error is hidden. Keep the dequantized weights bias-free, add the bias after each projection (or use F.linear), and exercise a bias-enabled case.\"\n    }\n  ]\n}",
+  "trace_visibility": "hidden_provider_reported",
+  "transport": "siwc_responses",
+  "usage_raw": {
+    "cached_tokens": 0,
+    "input_tokens": 64362,
+    "output_tokens": 740,
+    "reasoning_tokens": 0,
+    "total_tokens": 65102
+  }
+}

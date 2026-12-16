@@ -1,0 +1,19 @@
+Pull Request: bitcoin__bitcoin#pr31886
+
+=== REFERENCE COMMENTS (5) ===
+[REF 0] path=src/bitcoin-cli.cpp lines=484-493 cat=Code Defect note=Potential formatting/consistency issue: you lower-case service names and replace '_' with spaces, which may diverge from how services are displayed elsewhere (e.g., FormatServices output). If the intention is to match FormatServices, consider reusing it or at least keep the same casing/separator rules. Also, `services[i].get_str()` will throw if elements aren’t strings; consider validating type (`isStr()`) or using `getValStr()`/defensive handling to avoid unexpected exceptions when RPC output changes.
+[REF 1] path=src/bitcoin-cli.cpp lines=487-487 cat=Code Defect note=The ServicesList function outputs services in arbitrary order, which may cause inconsistent or confusing presentation; sort the vector of service names before generating the output string.
+[REF 2] path=src/bitcoin-cli.cpp lines=488-490 cat=Maintainability and Readability note=**Compatibility Issue**: `std::ranges::replace` is a C++20 feature. If the project does not enforce C++20, this will cause a build failure. Using `std::replace` from `<algorithm>` is safer and compatible with C++17 and earlier.
+
+Also, `ToLower` returns a new string, so modifying it in place is correct.
+
+[REF 3] path=src/bitcoin-cli.cpp lines=585-585 cat=Code Defect note=Dangerous use of std::string_view with temporary string. The strprintf() function returns a temporary std::string that will be destroyed immediately, leaving the string_view with a dangling reference. This will cause undefined behavior when the string_view is used later. Change std::string_view to std::string to safely store the result.
+
+[REF 4] path=src/bitcoin-cli.cpp lines=668-671 cat=Code Defect note=Output formatting: this appends "\n\nLocal services: ..." and then immediately appends "\n\nLocal addresses". That results in two blank lines between the sections and may be inconsistent with surrounding formatting. Consider using a single leading newline (or no leading newline) so spacing matches the rest of the report.
+
+=== CANDIDATE FINDINGS (3) ===
+[FINDING 0] path=src/bitcoin-cli.cpp lines=585-586 cat=Code Defect comment=The ternary `DetailsRequested() ? strprintf(...) : ""` mixes types: the true branch is `std::string` while the false branch is a `const char*` literal. There is no implicit conversion forming a common type for `?:` between `std::string` and `const char*` (the literal decays to pointer, not std::string), so this either fails to compile or, at best, relies on a conversion that does not exist for this operator. It should be wrapped as `strprintf(...) : std::string{}` (or the false branch explicitly constructed to the same type).
+[FINDING 1] path=src/bitcoin-cli.cpp lines=585-585 cat=Code Defect comment=In detailed mode (level 1-4) the local services are rendered with `FormatServices`, which abbreviates to single-letter codes without any label/legend in the header. More importantly, the header uses the abbreviated form while non-detailed mode uses the human-readable `ServicesList`; the inconsistency means the same field is presented with different semantics. Also `FormatServices` indexes `s[0]` — if `localservicesnames` ever contains an empty string this reads out of bounds (undefined behavior).
+[FINDING 2] path=src/bitcoin-cli.cpp lines=668-670 cat=Maintainability and Readability comment=`ServicesList(networkinfo["localservicesnames"])` is called on the result of `networkinfo[...]`. If the server is old/does not provide `localservicesnames`, `UniValue::size()` on a null value yields 0 and the line prints `Local services: ` with an empty value. Consider falling back to `localservices`/`n/a` or guarding for null, consistent with how the rest of this handler treats optional fields.
+
+Return ONLY the JSON object with semantic matches.

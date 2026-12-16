@@ -1,0 +1,51 @@
+Pull Request: juspay__hyperswitch#pr9130
+
+=== REFERENCE COMMENTS (17) ===
+[REF 0] path=config/config.example.toml lines=474-474 cat=Maintainability and Readability note=Missing whitespace after comma. For consistency with other lines in the configuration, there should be a space after the comma separating configuration fields.
+
+```suggestion
+checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization", google_pay_pre_decrypt_flow = "network_tokenization" }
+```
+[REF 1] path=config/development.toml lines=989-989 cat=Maintainability and Readability note=Trailing whitespace detected at the end of the line. Please remove the extra spaces after the closing brace for cleaner code formatting.
+
+```suggestion
+checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization", google_pay_pre_decrypt_flow = "network_tokenization" }
+```
+[REF 2] path=config/development.toml lines=989-989 cat=Maintainability and Readability note=The added `google_pay_pre_decrypt_flow` key looks fine functionally, but please fix the formatting: there are two spaces before the closing `}`. Also consider keeping key ordering consistent across environments (dev/example/production/etc.) and ensure the router settings schema supports this key; otherwise TOML may parse but be ignored at runtime.
+
+```suggestion
+checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization", google_pay_pre_decrypt_flow = "network_tokenization" }
+```
+[REF 3] path=crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs lines=219-223 cat=Code Defect note=Potential API contract issue: `GooglePayPredecrypt.token` is typed as `cards::CardNumber`, but it’s assigned from `application_primary_account_number.clone()`. If that field is a plain `String`/`Secret<String>` (common for decrypted PANs), this will either not compile or will serialize in an unexpected format. Consider converting/validating explicitly (e.g., `cards::CardNumber::from_str` / `CardNumber::try_from`) and mapping errors to `InvalidDataFormat` so failures are actionable.
+[REF 4] path=crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs lines=346-355 cat=Code Defect note=Consider validating `expiry_month`/`expiry_year` ranges (1-12, current/valid year) before sending to connector. Currently you only map parse failures; out-of-range values could pass through and cause downstream declines that are harder to diagnose.
+[REF 5] path=crates/router/src/core/payments.rs lines=6913-6916 cat=Code Defect note=The function uses a negative condition (`!matches!(NetworkTokenization)`) for Google Pay pre-decrypt flow, which will incorrectly treat future `GooglePayPreDecryptFlow` variants as connector tokenization; change to explicitly match the desired connector tokenization variant.
+[REF 6] path=config/deployments/sandbox.toml lines=860-860 cat=Maintainability and Readability note=There is a missing space after the comma before `google_pay_pre_decrypt_flow`. For consistency with other configuration files and TOML formatting standards, please add a space after the comma.
+[REF 7] path=crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs lines=221-221 cat=Maintainability and Readability note=The field '_type' uses a leading underscore which typically indicates it's intentionally unused. Consider renaming to avoid confusion or add a comment explaining why it's needed for serialization.
+
+[REF 8] path=crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs lines=227-227 cat=Code Defect note=The cryptogram field in GooglePayPredecrypt is mandatory but may be absent in decrypted tokens, requiring it to be optional.
+[REF 9] path=crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs lines=346-355 cat=Maintainability and Readability note=The error field names reference 'payment_method_data.card.card_exp_month' and 'payment_method_data.card.card_exp_year', which is misleading since this is Google Pay data, not direct card data. Consider using more accurate field names like 'google_pay.expiry_month' and 'google_pay.expiry_year' for better error clarity.
+
+[REF 10] path=crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs lines=356-361 cat=Maintainability and Readability note=The error handling for missing cryptogram could be improved by providing more context about why it's required.
+
+[REF 11] path=crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs lines=369-369 cat=Code Defect note=Hardcoded ECI value '06' used for Google Pay transactions. Please confirm this value complies with Checkout.com's network token transaction requirements.
+
+[REF 12] path=crates/router/src/configs/settings.rs lines=640-640 cat=Maintainability and Readability note=Config wiring seems consistent (new enum + optional field). One suggestion: add `#[serde(default)]` on the field to make defaulting explicit and consistent with other config structs. Also ensure config examples keep consistent formatting (e.g., spaces after commas) so users don’t copy confusing snippets.
+
+```suggestion
+    #[serde(default)]
+        pub google_pay_pre_decrypt_flow: Option<GooglePayPreDecryptFlow>,
+```
+[REF 13] path=crates/router/src/core/payments.rs lines=6859-6863 cat=Maintainability and Readability note=Naming/semantics: this predicate returns `true` for “allowed” and `false` only in a specific forbidden case. Consider renaming to something like `is_google_pay_pre_decrypt_tokenization_allowed` to reduce the chance of misusing it in future boolean compositions.
+[REF 14] path=crates/router/src/core/payments.rs lines=6904-6908 cat=Maintainability and Readability note=`PaymentMethodTokenFilter.google_pay_pre_decrypt_flow` is `Option<GooglePayPreDecryptFlow>`, while `GooglePayPreDecryptFlow` itself has a `Default` of `ConnectorTokenization`. Because the field is `Option`, absence in config will be `None` (not the enum default). If the intent is to have an explicit default behavior, consider either:
+- make the field non-optional with `#[serde(default)] pub google_pay_pre_decrypt_flow: GooglePayPreDecryptFlow`, or
+- add `#[serde(default)]` on the Option field and document that `None` means “allow” (current behavior).
+Otherwise readers may assume the enum default applies when config omits the field.
+Also, currently only `Some(NetworkTokenization)` disables connector tokenization; `None` and `Some(ConnectorTokenization)` both allow, which may be fine but is redundant—consider simplifying by making it non-optional.
+[REF 15] path=crates/router/src/core/payments.rs lines=6917-6917 cat=Maintainability and Readability note=The match expression uses a wildcard pattern (`_`) which obscures potential unhandled variants of `payment_method_type` and `payment_method_token`. Replace it with explicit case handling or an `if let` statement to ensure all payment method scenarios are intentionally addressed.
+[REF 16] path=loadtest/config/development.toml lines=683-683 cat=Maintainability and Readability note=Formatting inconsistency: In config/config.example.toml, there is no space after the comma separating `apple_pay_pre_decrypt_flow` and `google_pay_pre_decrypt_flow`, while all other config files have proper spacing with a space after the comma. Please add a space after the comma for consistency across all configuration files.
+
+=== CANDIDATE FINDINGS (2) ===
+[FINDING 0] path=crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs lines=356-361 cat=Code Defect comment=This branch rejects every decrypted Google Pay token without a cryptogram, but valid PAN_ONLY payloads do not include one. The new tokenization filter skips connector tokenization for all GooglePayDecrypt tokens, so a PAN_ONLY payload that reaches this branch fails before a request is sent to Checkout. Select the network-token path only for cryptogram-bearing payments and keep PAN_ONLY on a supported authorization path.
+[FINDING 1] path=crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs lines=369-369 cat=Code Defect comment=Hardcoding ECI to `06` misrepresents any Google Pay token that supplies a different ECI or none at all. This can cause authorization declines or incorrect authentication treatment. Forward the token's ECI unchanged when present instead of synthesizing a value.
+
+Return ONLY the JSON object with semantic matches.

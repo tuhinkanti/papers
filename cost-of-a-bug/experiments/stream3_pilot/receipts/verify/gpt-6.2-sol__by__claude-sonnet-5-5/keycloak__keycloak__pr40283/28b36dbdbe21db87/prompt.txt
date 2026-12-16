@@ -1,0 +1,153 @@
+=== CANDIDATE FINDING ===
+path: test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java
+lines: 56-63
+category: Code Defect
+severity: medium
+comment: Internal mode changes the public getJdbcUrl() rather than just the URL passed to Keycloak in serverConfig(). A host-side test calling getJdbcUrl() now receives a Docker-internal address, which is commonly unreachable from the host on Docker Desktop or with a remote daemon. Keep the host endpoint available and use the internal endpoint when configuring containerized Keycloak.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: keycloak/keycloak
+- Language: Java
+- PR Number: #40283
+- Title: Add clustering tests to new test framework
+- Base Commit: ad511cbc538f1d9727d17cc423420abc50367af4
+- Review Commit: 04ad5d530007517b60e2bf8706542556078d17f7
+
+
+=== TARGET FILE DIFF (test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java) ===
+diff --git a/test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java b/test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java
+index 09e1fa7f..e9df3af0 100644
+--- a/test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java
++++ b/test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java
+@@ -12,11 +12,13 @@ import java.util.Map;
+ public abstract class AbstractContainerTestDatabase implements TestDatabase {
+ 
+     protected boolean reuse;
++    protected boolean internal;
+ 
+     protected JdbcDatabaseContainer<?> container;
+ 
+     public AbstractContainerTestDatabase() {
+         reuse = Config.getValueTypeConfig(TestDatabase.class, "reuse", false, Boolean.class);
++        internal = Config.getValueTypeConfig(TestDatabase.class, "internal", false, Boolean.class);
+     }
+ 
+     public void start() {
+@@ -80,7 +82,12 @@ public abstract class AbstractContainerTestDatabase implements TestDatabase {
+     }
+ 
+     public String getJdbcUrl() {
+-        return container.getJdbcUrl();
++        var url = container.getJdbcUrl();
++        if (internal) {
++            var ip = container.getContainerInfo().getNetworkSettings().getNetworks().values().iterator().next().getIpAddress();
++            return url.replace(container.getHost() + ":" + container.getFirstMappedPort(), ip + ":" + container.getExposedPorts().get(0));
++        }
++        return url;
+     }
+ 
+     public abstract String getDatabaseVendor();
+
+=== SURROUNDING CODE WINDOW (test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java, lines 1-123) ===
+    1 |     1 | package org.keycloak.testframework.database;
+    2 |     2 | 
+    3 |     3 | import org.jboss.logging.Logger;
+    4 |     4 | import org.keycloak.testframework.config.Config;
+    5 |     5 | import org.testcontainers.containers.JdbcDatabaseContainer;
+    6 |     6 | 
+    7 |     7 | import java.io.IOException;
+    8 |     8 | import java.time.Duration;
+    9 |     9 | import java.util.List;
+   10 |    10 | import java.util.Map;
+   11 |    11 | 
+   12 |    12 | public abstract class AbstractContainerTestDatabase implements TestDatabase {
+   13 |    13 | 
+   14 |    14 |     protected boolean reuse;
+   15 |    15 |     protected boolean internal;
+   16 |    16 | 
+   17 |    17 |     protected JdbcDatabaseContainer<?> container;
+   18 |    18 | 
+   19 |    19 |     public AbstractContainerTestDatabase() {
+   20 |    20 |         reuse = Config.getValueTypeConfig(TestDatabase.class, "reuse", false, Boolean.class);
+   21 |    21 |         internal = Config.getValueTypeConfig(TestDatabase.class, "internal", false, Boolean.class);
+   22 |    22 |     }
+   23 |    23 | 
+   24 |    24 |     public void start() {
+   25 |    25 |         container = createContainer();
+   26 |    26 |         container = container.withStartupTimeout(Duration.ofMinutes(10))
+   27 |    27 |                 .withLogConsumer(new JBossLogConsumer(Logger.getLogger("managed.db." + getDatabaseVendor())))
+   28 |    28 |                 .withReuse(reuse);
+   29 |    29 |         withDatabaseAndUser(getDatabase(), getUsername(), getPassword());
+   30 |    30 |         container.start();
+   31 |    31 | 
+   32 |    32 |         try {
+   33 |    33 |             List<String> postStartCommand = getPostStartCommand();
+   34 |    34 |             if (postStartCommand != null) {
+   35 |    35 |                 getLogger().tracev("Running post start command: {0}", String.join(" ", postStartCommand));
+   36 |    36 |                 String result = container.execInContainer(postStartCommand.toArray(new String[0])).getStdout();
+   37 |    37 |                 getLogger().tracev(result);
+   38 |    38 |             }
+   39 |    39 |         } catch (IOException | InterruptedException e) {
+   40 |    40 |             throw new RuntimeException(e);
+   41 |    41 |         }
+   42 |    42 |     }
+   43 |    43 | 
+   44 |    44 |     public void withDatabaseAndUser(String database, String username, String password) {
+   45 |    45 |         container.withDatabaseName(database);
+   46 |    46 |         container.withUsername(username);
+   47 |    47 |         container.withPassword(password);
+   48 |    48 |     }
+   49 |    49 | 
+   50 |    50 |     public void stop() {
+   51 |    51 |         if (!reuse) {
+   52 |    52 |             container.stop();
+   53 |    53 |         }
+   54 |    54 |     }
+   55 |    55 | 
+   56 |    56 |     @Override
+   57 |    57 |     public Map<String, String> serverConfig() {
+   58 |    58 |         return Map.of(
+   59 |    59 |                 "db", getDatabaseVendor(),
+   60 |    60 |                 "db-url", getJdbcUrl(),
+   61 |    61 |                 "db-username", getUsername(),
+   62 |    62 |                 "db-password", getPassword()
+   63 |    63 |         );
+   64 |    64 |     }
+   65 |    65 | 
+   66 |    66 |     public abstract JdbcDatabaseContainer<?> createContainer();
+   67 |    67 | 
+   68 |    68 |     public List<String> getPostStartCommand() {
+   69 |    69 |         return null;
+   70 |    70 |     }
+   71 |    71 | 
+   72 |    72 |     public String getDatabase() {
+   73 |    73 |         return "keycloak";
+   74 |    74 |     }
+   75 |    75 | 
+   76 |    76 |     public String getUsername() {
+   77 |    77 |         return "keycloak";
+   78 |    78 |     }
+   79 |    79 | 
+   80 |    80 |     public String getPassword() {
+   81 |    81 |         return "keycloak";
+   82 |    82 |     }
+   83 |    83 | 
+   84 |    84 |     public String getJdbcUrl() {
+   85 |    85 |         var url = container.getJdbcUrl();
+   86 |    86 |         if (internal) {
+   87 |    87 |             var ip = container.getContainerInfo().getNetworkSettings().getNetworks().values().iterator().next().getIpAddress();
+   88 |    88 |             return url.replace(container.getHost() + ":" + container.getFirstMappedPort(), ip + ":" + container.getExposedPorts().get(0));
+   89 |    89 |         }
+   90 |    90 |         return url;
+   91 |    91 |     }
+   92 |    92 | 
+   93 |    93 |     public abstract String getDatabaseVendor();
+   94 |    94 | 
+   95 |    95 |     public abstract Logger getLogger();
+   96 |    96 | 
+   97 |    97 | }
+   98 | ```
+   99 | 
+
+Return ONLY the JSON verdict object (KEEP or DROP).

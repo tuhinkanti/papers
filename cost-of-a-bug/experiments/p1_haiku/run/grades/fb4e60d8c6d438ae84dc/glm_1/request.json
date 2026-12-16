@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: microsoft__typescript-go#pr1000\n\n=== REFERENCE COMMENTS (1) ===\n[REF 0] path=internal/ls/diagnostics.go lines=44-44 cat=Code Defect note=Passing `nil` for converters to `toLSPDiagnostic` in the new `toLSPDiagnostics` helper will cause a panic since the function requires non-nil converters; propagate `l.converters` from the receiver instead.\n\n=== CANDIDATE FINDINGS (2) ===\n[FINDING 0] path=internal/ls/diagnostics.go lines=44-44 cat=Code Defect comment=toLSPDiagnostics passes a nil *Converters to toLSPDiagnostic. That function calls converters.ToLSPRange(...) for the main range and for every related-information range. ToLSPRange calls c.PositionToLineAndCharacter, which calls c.getLineMap. Both dereference the nil receiver, so any diagnostic causes a nil pointer panic. The comment 'converters can be nil if not needed' is incorrect because the range conversion always needs them. The fix is to pass l.converters through toLSPDiagnostics, as the original code did.\n[FINDING 1] path=internal/ls/diagnostics.go lines=30-30 cat=Code Defect comment=The diff removes the explicit `Kind: lsproto.StringLiteralFull{}` from FullDocumentDiagnosticReport without a replacement. The report's kind field is now left at its zero value. Unless that zero value happens to serialize to 'full', LSP clients that check the report kind may treat the response as malformed or incomplete. The original field assignment should be kept or the zero-value behavior should be confirmed.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "38a379c61592a7e7e2cac2fc7f0f5a6373a6293511045cd4b4bcf75a993b99b4",
+  "transport": "opencode-go-http"
+}

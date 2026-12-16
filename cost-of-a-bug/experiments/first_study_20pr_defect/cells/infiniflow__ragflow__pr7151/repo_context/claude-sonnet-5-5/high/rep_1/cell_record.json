@@ -1,0 +1,68 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.045686500000000005,
+  "effort": "high",
+  "elapsed_seconds": 23.081,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "When `remove` is a string (e.g. `{\"remove\": PAGERANK_FLD}`), this branch sets `newValue[v]` but never deletes the `remove` key from `newValue`. The old code did `del newValue[k]` first. The literal `remove` key is now passed to `table_instance.update(filter, newValue)` on line 609. `remove` is not a table column, so the Infinity update fails and every caller that clears a field with a string `remove` breaks.",
+      "end_line": 580,
+      "path": "rag/utils/infinity_conn.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 574
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The default-value logic is copied from `exists()`. It uses `ty.lower().find(\"cha\")`, which is truthy for every type because `find` returns -1 when there is no match. So for numeric columns such as `pagerank_fea`, a falsy default (None or 0) is replaced with the empty string `\"\"`. The old code explicitly set `PAGERANK_FLD` to 0. Writing `\"\"` into a numeric column is a type mismatch, so removing pagerank will fail or store a wrong value.",
+      "end_line": 580,
+      "path": "rag/utils/infinity_conn.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 576
+    },
+    {
+      "category": "Code Defect",
+      "comment": "In the scalar branch for keyword fields, `v` goes into `filter_fulltext('{k}', '{v}')` without escaping single quotes. The list branch above does escape them. `set_graph` passes scalar `from_entity_kwd`/`to_entity_kwd` values that come from LLM-extracted entity names, and these often contain apostrophes (e.g. O'BRIEN). Such a name breaks the filter expression, so the delete fails, and crafted values could inject extra filter syntax.",
+      "end_line": 84,
+      "path": "rag/utils/infinity_conn.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 83
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Keyword-field equality conditions such as `entity_kwd`, `from_entity_kwd`, `source_id` and `doc` keywords are now translated to `filter_fulltext`. That is an analyzed, token-based full-text match, not an exact match. In `set_graph`, a delete like `{\"entity_kwd\": [\"APPLE\"]}` can also match and delete entities such as \"APPLE INC\". Entity names containing full-text query operators can also break the query. Multi-valued keyword fields need exact token matching, not analyzed full-text search.",
+      "end_line": 84,
+      "path": "rag/utils/infinity_conn.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 72
+    },
+    {
+      "category": "Code Defect",
+      "comment": "When `remove` is a dict and no other fields are being updated, `newValue` is empty after `del newValue[k]`. Line 609 still calls `table_instance.update(filter, newValue)` with an empty dict. Infinity can reject an update with no columns, which would raise after the per-row remove updates have already been applied. The final update should be skipped when `newValue` is empty.",
+      "end_line": 609,
+      "path": "rag/utils/infinity_conn.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 581
+    }
+  ],
+  "input_tokens": 64027,
+  "instance_id": "infiniflow__ragflow#pr7151",
+  "language": "Python",
+  "model": "claude-sonnet-5-5",
+  "n_findings": 5,
+  "output_tokens": 3187,
+  "pack_sha256": "5cd5cd7f9427dd712b71389dc3c4a2a0b04d517aefe3d2fa1540ad50c45558a0",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 2053,
+  "recorded_at": "2026-11-30T01:48:58.974773Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

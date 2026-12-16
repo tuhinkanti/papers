@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "src/Shared/HttpSys/NativeInterop/SocketAddress.cs",
+   "start_line": 37,
+   "end_line": 41,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "SocketAddressIPv4.GetPort casts the ushort sin_port to short before calling IPAddress.NetworkToHostOrder(short), which returns short. For ports 32768 to 65535 the cast produces a negative short, and that negative value is returned as a negative int. Ephemeral client ports (49152 to 65535) are common, so this affects normal traffic. The previous byte-based implementation returned a non-negative value in the range 0 to 65535, so this is a regression. Callers that build an IPEndPoint from this value will receive a negative port, and IPEndPoint throws ArgumentOutOfRangeException for negative ports. The callers are not shown in the packet, so the exact impact depends on them. The same defect exists in SocketAddressIPv6.GetPort (line 62). A fix is to perform the byte-order conversion on ushort and return an unsigned result, for example (int)(ushort)IPAddress.NetworkToHostOrder((short)_sockaddr.sin_port), or to read the raw bytes with BinaryPrimitives.ReadUInt16BigEndian."
+  },
+  {
+   "path": "src/Shared/HttpSys/NativeInterop/SocketAddress.cs",
+   "start_line": 15,
+   "end_line": 15,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "CopyOutAddress takes and dereferences the SOCKADDR type, and NativeRequestContext.cs casts to SOCKADDR*. SOCKADDR is not listed in either NativeMethods.txt, which were updated only with SOCKADDR_IN and SOCKADDR_IN6. CsWin32 generates only the listed names plus the types their signatures depend on. SOCKADDR_IN and SOCKADDR_IN6 do not reference SOCKADDR in the Win32 metadata, so this type may not be generated. If so, the HttpSys, IIS, and shared builds will fail to compile. Unless SOCKADDR is generated transitively, add SOCKADDR to the NativeMethods.txt files that compile this code."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 13463,
+ "output_tokens": 6463
+}

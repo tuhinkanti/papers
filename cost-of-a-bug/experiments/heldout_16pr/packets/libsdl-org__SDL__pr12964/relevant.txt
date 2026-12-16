@@ -1,0 +1,661 @@
+# Pull Request Under Review
+- Repository: libsdl-org/SDL
+- Language: C
+- PR Number: #12964
+- Title: (unavailable)
+- Base Commit: 71303b41bf89c4bb68dbe1bed12fd2ee1dc0dd41
+- Review Commit: 15267271865f73c996719238425f1604fc2fa205
+
+## Unified Diff
+```diff
+diff --git a/src/joystick/SDL_joystick.c b/src/joystick/SDL_joystick.c
+index df69889..ac21c9e 100644
+--- a/src/joystick/SDL_joystick.c
++++ b/src/joystick/SDL_joystick.c
+@@ -3177,7 +3177,9 @@ bool SDL_IsJoystickHoriSteamController(Uint16 vendor_id, Uint16 product_id)
+ 
+ bool SDL_IsJoystick8BitDoController(Uint16 vendor_id, Uint16 product_id)
+ {
+-    return vendor_id == USB_VENDOR_8BITDO && (product_id == USB_PRODUCT_8BITDO_ULTIMATE2_WIRELESS);
++    return vendor_id == USB_VENDOR_8BITDO &&
++           (product_id == USB_PRODUCT_8BITDO_ULTIMATE2_WIRELESS || product_id == USB_PRODUCT_8BITDO_SN30_Pro || product_id == USB_PRODUCT_8BITDO_SN30_Pro_BT ||
++            product_id == USB_PRODUCT_8BITDO_SF30_Pro ||product_id == USB_PRODUCT_8BITDO_Pro_2 || product_id == USB_PRODUCT_8BITDO_Pro_2_BT);
+ }
+ 
+ bool SDL_IsJoystickSteamDeck(Uint16 vendor_id, Uint16 product_id)
+diff --git a/src/joystick/hidapi/SDL_hidapi_8bitdo.c b/src/joystick/hidapi/SDL_hidapi_8bitdo.c
+index ca60118..9c9a782 100644
+--- a/src/joystick/hidapi/SDL_hidapi_8bitdo.c
++++ b/src/joystick/hidapi/SDL_hidapi_8bitdo.c
+@@ -112,6 +112,13 @@ static bool HIDAPI_Driver8BitDo_IsEnabled(void)
+     return SDL_GetHintBoolean(SDL_HINT_JOYSTICK_HIDAPI_8BITDO, SDL_GetHintBoolean(SDL_HINT_JOYSTICK_HIDAPI, SDL_HIDAPI_DEFAULT));
+ }
+ 
++static int ReadFeatureReport(SDL_hid_device *dev, Uint8 report_id, Uint8 *report, size_t length)
++{
++    SDL_memset(report, 0, length);
++    report[0] = report_id;
++    return SDL_hid_get_feature_report(dev, report, length);
++}
++
+ static bool HIDAPI_Driver8BitDo_IsSupportedDevice(SDL_HIDAPI_Device *device, const char *name, SDL_GamepadType type, Uint16 vendor_id, Uint16 product_id, Uint16 version, int interface_number, int interface_class, int interface_subclass, int interface_protocol)
+ {
+     return SDL_IsJoystick8BitDoController(vendor_id, product_id);
+@@ -135,6 +142,19 @@ static bool HIDAPI_Driver8BitDo_InitDevice(SDL_HIDAPI_Device *device)
+             ctx->rumble_supported = true;
+             ctx->powerstate_supported = true;
+         }
++    } else if (device->product_id == USB_PRODUCT_8BITDO_SN30_Pro || device->product_id == USB_PRODUCT_8BITDO_SN30_Pro_BT ||
++               device->product_id == USB_PRODUCT_8BITDO_SF30_Pro  || device->product_id == USB_PRODUCT_8BITDO_Pro_2 ||
++                device->product_id == USB_PRODUCT_8BITDO_Pro_2_BT) {
++        Uint8 data[USB_PACKET_LENGTH];
++        int size = ReadFeatureReport(device->dev, 0x06, data, sizeof(data));
++        if (size > 0) {
++            ctx->sensors_supported = true;
++            ctx->rumble_supported = true;
++            ctx->powerstate_supported = true;
++        } else {
++            SDL_LogDebug(SDL_LOG_CATEGORY_INPUT,
++                         "HIDAPI_Driver8BitDo_InitDevice(): Couldn't read feature report 0x06");
++        }
+     }
+ 
+     return HIDAPI_JoystickConnected(device, NULL);
+@@ -236,7 +256,7 @@ static void HIDAPI_Driver8BitDo_HandleStatePacket(SDL_Joystick *joystick, SDL_Dr
+ {
+     Sint16 axis;
+     Uint64 timestamp = SDL_GetTicksNS();
+-    if (data[0] != 0x03 && data[0] != 0x01) {
++    if (data[0] != 0x03 && data[0] != 0x01 && data[0] != 0x04) {
+         // We don't know how to handle this report
+         return;
+     }
+diff --git a/src/joystick/usb_ids.h b/src/joystick/usb_ids.h
+index 6692cd4..d80db08 100644
+--- a/src/joystick/usb_ids.h
++++ b/src/joystick/usb_ids.h
+@@ -60,6 +60,11 @@
+ #define USB_VENDOR_ZEROPLUS     0x0c12
+ 
+ #define USB_PRODUCT_8BITDO_ULTIMATE2_WIRELESS             0x6012
++#define USB_PRODUCT_8BITDO_SN30_Pro                       0x6001    //B + START
++#define USB_PRODUCT_8BITDO_SN30_Pro_BT                    0x6101    //B + START
++#define USB_PRODUCT_8BITDO_SF30_Pro                       0x6000    //B + START
++#define USB_PRODUCT_8BITDO_Pro_2                          0x6003    //mode switch to D 
++#define USB_PRODUCT_8BITDO_Pro_2_BT                       0x6006    //mode switch to D 
+ #define USB_PRODUCT_AMAZON_LUNA_CONTROLLER                0x0419
+ #define USB_PRODUCT_ASTRO_C40_XBOX360                     0x0024
+ #define USB_PRODUCT_BACKBONE_ONE_IOS                      0x0103
+
+```
+
+## Source excerpt: src/joystick/SDL_joystick.c (line 3147)
+{
+    return vendor_id == USB_VENDOR_GOOGLE && product_id == USB_PRODUCT_GOOGLE_STADIA_CONTROLLER;
+}
+
+bool SDL_IsJoystickNVIDIASHIELDController(Uint16 vendor_id, Uint16 product_id)
+{
+    return (vendor_id == USB_VENDOR_NVIDIA &&
+            (product_id == USB_PRODUCT_NVIDIA_SHIELD_CONTROLLER_V103 ||
+             product_id == USB_PRODUCT_NVIDIA_SHIELD_CONTROLLER_V104));
+}
+
+bool SDL_IsJoystickSteamVirtualGamepad(Uint16 vendor_id, Uint16 product_id, Uint16 version)
+{
+#ifdef SDL_PLATFORM_MACOS
+    return (vendor_id == USB_VENDOR_MICROSOFT && product_id == USB_PRODUCT_XBOX360_WIRED_CONTROLLER && version == 0);
+#else
+    return (vendor_id == USB_VENDOR_VALVE && product_id == USB_PRODUCT_STEAM_VIRTUAL_GAMEPAD);
+#endif
+}
+
+bool SDL_IsJoystickSteamController(Uint16 vendor_id, Uint16 product_id)
+{
+    EControllerType eType = GuessControllerType(vendor_id, product_id);
+    return eType == k_eControllerType_SteamController || eType == k_eControllerType_SteamControllerV2;
+}
+
+bool SDL_IsJoystickHoriSteamController(Uint16 vendor_id, Uint16 product_id)
+{
+    return vendor_id == USB_VENDOR_HORI && (product_id == USB_PRODUCT_HORI_STEAM_CONTROLLER || product_id == USB_PRODUCT_HORI_STEAM_CONTROLLER_BT);
+}
+
+bool SDL_IsJoystick8BitDoController(Uint16 vendor_id, Uint16 product_id)
+{
+    return vendor_id == USB_VENDOR_8BITDO &&
+           (product_id == USB_PRODUCT_8BITDO_ULTIMATE2_WIRELESS || product_id == USB_PRODUCT_8BITDO_SN30_Pro || product_id == USB_PRODUCT_8BITDO_SN30_Pro_BT ||
+            product_id == USB_PRODUCT_8BITDO_SF30_Pro ||product_id == USB_PRODUCT_8BITDO_Pro_2 || product_id == USB_PRODUCT_8BITDO_Pro_2_BT);
+}
+
+bool SDL_IsJoystickSteamDeck(Uint16 vendor_id, Uint16 product_id)
+{
+    EControllerType eType = GuessControllerType(vendor_id, product_id);
+    return eType == k_eControllerType_SteamControllerNeptune;
+}
+
+bool SDL_IsJoystickXInput(SDL_GUID guid)
+{
+    return (guid.data[14] == 'x') ? true : false;
+}
+
+bool SDL_IsJoystickWGI(SDL_GUID guid)
+{
+    return (guid.data[14] == 'w') ? true : false;
+}
+
+bool SDL_IsJoystickHIDAPI(SDL_GUID guid)
+{
+    return (guid.data[14] == 'h') ? true : false;
+}
+
+bool SDL_IsJoystickMFI(SDL_GUID guid)
+{
+    return (guid.data[14] == 'm') ? true : false;
+}
+
+bool SDL_IsJoystickRAWINPUT(SDL_GUID guid)
+{
+    return (guid.data[14] == 'r') ? true : false;
+}
+
+bool SDL_IsJoystickVIRTUAL(SDL_GUID guid)
+{
+    return (guid.data[14] == 'v') ? true : false;
+}
+
+bool SDL_IsJoystickWheel(Uint16 vendor_id, Uint16 product_id)
+{
+    return SDL_VIDPIDInList(vendor_id, product_id, &wheel_devices);
+}
+
+static bool SDL_IsJoystickArcadeStick(Uint16 vendor_id, Uint16 product_id)
+{
+    return SDL_VIDPIDInList(vendor_id, product_id, &arcadestick_devices);
+}
+
+static bool SDL_IsJoystickFlightStick(Uint16 vendor_id, Uint16 product_id)
+{
+    return SDL_VIDPIDInList(vendor_id, product_id, &flightstick_devices);
+}
+
+static bool SDL_IsJoystickThrottle(Uint16 vendor_id, Uint16 product_id)
+{
+    return SDL_VIDPIDInList(vendor_id, product_id, &throttle_devices);
+}
+
+static SDL_JoystickType SDL_GetJoystickGUIDType(SDL_GUID guid)
+{
+    Uint16 vendor;
+    Uint16 product;
+
+    SDL_GetJoystickGUIDInfo(guid, &vendor, &product, NULL, NULL);
+
+    if (SDL_IsJoystickWheel(vendor, product)) {
+        return SDL_JOYSTICK_TYPE_WHEEL;
+    }
+
+    if (SDL_IsJoystickArcadeStick(vendor, product)) {
+        return SDL_JOYSTICK_TYPE_ARCADE_STICK;
+    }
+
+    if (SDL_IsJoystickFlightStick(vendor, product)) {
+        return SDL_JOYSTICK_TYPE_FLIGHT_STICK;
+    }
+
+    if (SDL_IsJoystickThrottle(vendor, product)) {
+        return SDL_JOYSTICK_TYPE_THROTTLE;
+    }
+
+    if (SDL_IsJoystickXInput(guid)) {
+        // XInput GUID, get the type based on the XInput device subtype
+        switch (guid.data[15]) {
+        case 0x01: // XINPUT_DEVSUBTYPE_GAMEPAD
+            return SDL_JOYSTICK_TYPE_GAMEPAD;
+        case 0x02: // XINPUT_DEVSUBTYPE_WHEEL
+            return SDL_JOYSTICK_TYPE_WHEEL;
+        case 0x03: // XINPUT_DEVSUBTYPE_ARCADE_STICK
+            return SDL_JOYSTICK_TYPE_ARCADE_STICK;
+        case 0x04: // XINPUT_DEVSUBTYPE_FLIGHT_STICK
+            return SDL_JOYSTICK_TYPE_FLIGHT_STICK;
+        case 0x05: // XINPUT_DEVSUBTYPE_DANCE_PAD
+            return SDL_JOYSTICK_TYPE_DANCE_PAD;
+        case 0x06: // XINPUT_DEVSUBTYPE_GUITAR
+        case 0x07: // XINPUT_DEVSUBTYPE_GUITAR_ALTERNATE
+        case 0x0B: // XINPUT_DEVSUBTYPE_GUITAR_BASS
+            return SDL_JOYSTICK_TYPE_GUITAR;
+        case 0x08: // XINPUT_DEVSUBTYPE_DRUM_KIT
+            return SDL_JOYSTICK_TYPE_DRUM_KIT;
+        case 0x13: // XINPUT_DEVSUBTYPE_ARCADE_PAD
+            return SDL_JOYSTICK_TYPE_ARCADE_PAD;
+        default:
+            return SDL_JOYSTICK_TYPE_UNKNOWN;
+        }
+    }
+
+    if (SDL_IsJoystickWGI(guid)) {
+        return (SDL_JoystickType)guid.data[15];
+    }
+
+    if (SDL_IsJoystickVIRTUAL(guid)) {
+        return (SDL_JoystickType)guid.data[15];
+    }
+
+#ifdef SDL_JOYSTICK_HIDAPI
+    if (SDL_IsJoystickHIDAPI(guid)) {
+        return HIDAPI_GetJoystickTypeFromGUID(guid);
+    }
+#endif // SDL_JOYSTICK_HIDAPI
+
+    if (GuessControllerType(vendor, product) != k_eControllerType_UnknownNonSteamController) {
+        return SDL_JOYSTICK_TYPE_GAMEPAD;
+    }
+
+    return SDL_JOYSTICK_TYPE_UNKNOWN;
+}
+
+bool SDL_ShouldIgnoreJoystick(Uint16 vendor_id, Uint16 product_id, Uint16 version, const char *name)
+{
+    // Check the joystick blacklist
+    if (SDL_VIDPIDInList(vendor_id, product_id, &blacklist_devices)) {
+        return true;
+    }
+    if (!SDL_GetHintBoolean(SDL_HINT_JOYSTICK_ROG_CHAKRAM, false)) {
+        if (SDL_VIDPIDInList(vendor_id, product_id, &rog_gamepad_mice)) {
+            return true;
+        }
+    }
+
+    if (SDL_ShouldIgnoreGamepad(vendor_id, product_id, version, name)) {
+        return true;
+    }
+
+    return false;
+}
+
+// return the guid for this index
+SDL_GUID SDL_GetJoystickGUIDForID(SDL_JoystickID instance_id)
+{
+    SDL_JoystickDriver *driver;
+    int device_index;
+    SDL_GUID guid;
+
+    SDL_LockJoysticks();
+    if (SDL_GetDriverAndJoystickIndex(ins
+## Source excerpt: src/SDL_internal.h (line 1)
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+#ifndef SDL_internal_h_
+#define SDL_internal_h_
+
+// Many of SDL's features require _GNU_SOURCE on various platforms
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
+// Need this so Linux systems define fseek64o, ftell64o and off64_t
+#ifndef _LARGEFILE64_SOURCE
+#define _LARGEFILE64_SOURCE 1
+#endif
+
+/* This is for a variable-length array at the end of a struct:
+    struct x { int y; char z[SDL_VARIABLE_LENGTH_ARRAY]; };
+   Use this because GCC 2 needs different magic than other compilers. */
+#if (defined(__GNUC__) && (__GNUC__ <= 2)) || defined(__CC_ARM) || defined(__cplusplus)
+#define SDL_VARIABLE_LENGTH_ARRAY 1
+#else
+#define SDL_VARIABLE_LENGTH_ARRAY
+#endif
+
+#if (defined(__GNUC__) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 6))) || defined(__clang__)
+#define HAVE_GCC_DIAGNOSTIC_PRAGMA 1
+#endif
+
+#ifdef _MSC_VER // We use constant comparison for generated code
+#pragma warning(disable : 6326)
+#endif
+
+#ifdef _MSC_VER // SDL_MAX_SMALL_ALLOC_STACKSIZE is smaller than _ALLOCA_S_THRESHOLD and should be generally safe
+#pragma warning(disable : 6255)
+#endif
+#define SDL_MAX_SMALL_ALLOC_STACKSIZE          128
+#define SDL_small_alloc(type, count, pisstack) ((*(pisstack) = ((sizeof(type) * (count)) < SDL_MAX_SMALL_ALLOC_STACKSIZE)), (*(pisstack) ? SDL_stack_alloc(type, count) : (type *)SDL_malloc(sizeof(type) * (count))))
+#define SDL_small_free(ptr, isstack) \
+    if ((isstack)) {                 \
+        SDL_stack_free(ptr);         \
+    } else {                         \
+        SDL_free(ptr);               \
+    }
+
+#include "SDL_build_config.h"
+
+#include "dynapi/SDL_dynapi.h"
+
+#if SDL_DYNAMIC_API
+#include "dynapi/SDL_dynapi_overrides.h"
+/* force SDL_DECLSPEC off...it's all internal symbols now.
+   These will have actual #defines during SDL_dynapi.c only */
+#ifdef SDL_DECLSPEC
+#undef SDL_DECLSPEC
+#endif
+#define SDL_DECLSPEC
+#endif
+
+#ifdef SDL_PLATFORM_APPLE
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE 1 // for memset_pattern4()
+#endif
+#include <Availability.h>
+
+#ifndef __IPHONE_OS_VERSION_MAX_ALLOWED
+#define __IPHONE_OS_VERSION_MAX_ALLOWED 0
+#endif
+#ifndef __APPLETV_OS_VERSION_MAX_ALLOWED
+#define __APPLETV_OS_VERSION_MAX_ALLOWED 0
+#endif
+#ifndef __MAC_OS_X_VERSION_MAX_ALLOWED
+#define __MAC_OS_X_VERSION_MAX_ALLOWED 0
+#endif
+#endif // SDL_PLATFORM_APPLE
+
+#ifdef HAVE_SYS_TYPES_H
+#include <sys/types.h>
+#endif
+#ifdef HAVE_STDIO_H
+#include <stdio.h>
+#endif
+#ifdef HAVE_STDLIB_H
+#include <stdlib.h>
+#elif defined(HAVE_MALLOC_H)
+#include <malloc.h>
+#endif
+#ifdef HAVE_STDDEF_H
+#include <stddef.h>
+#endif
+#ifdef HAVE_STDARG_H
+#include <stdarg.h>
+#endif
+#ifdef HAVE_STRING_H
+#ifdef HAVE_MEMORY_H
+#include <memory.h>
+#endif
+#include <string.h>
+#endif
+#ifdef HAVE_STRINGS_H
+#include <strings.h>
+#endif
+#ifdef HAVE_WCHAR_H
+#include <wchar.h>
+#endif
+#ifdef HAVE_INTTYPES_H
+#include <inttypes.h>
+#elif defined(HAVE_STDINT_H)
+#include <stdint.h>
+#endif
+#ifdef HAVE_MATH_H
+#include <math.h>
+#endif
+#ifdef HAVE_FLOAT_H
+#include <float.h>
+#endif
+
+// If you run into a warning that O_CLOEXEC is redefined, update the SDL configuration header for your platform to add HAVE_O_CLOEXEC
+#ifndef HAVE_O_CLOEXEC
+#define O_CLOEXEC 0
+#endif
+
+/* A few #defines to reduce SDL footprint.
+   Only effective when library is statically linked. */
+
+/* Optimized functions from 'SDL_blit_0.c'
+   - blit with source bits_per_pixel < 8, palette */
+#if !defined(SDL_HAVE_BLIT_0) && !defined(SDL_LEAN_AND_MEAN)
+#define SDL_HAVE_BLIT_0 1
+#endif
+
+/* Optimized functions from 'SDL_blit_1.c'
+   - blit with source bytes_per_pixel == 1, palette */
+#if !defined(SDL_HAVE_BLIT_1) && !defined(SDL_LEAN_AND_MEAN)
+#define SDL_HAVE_BLIT_1 1
+#endif
+
+/* Optimized functions from 'SDL_blit_A.c'
+   - blit with 'SDL_BLENDMODE_BLEND' blending mode */
+#if !defined(SDL_HAVE_BLIT_A) && !defined(SDL_LEAN_AND_MEAN)
+#define SDL_HAVE_BLIT_A 1
+#endif
+
+/* Optimized functions from 'SDL_blit_N.c'
+   - blit with COLORKEY mode, or nothing */
+#if !defined(SDL_HAVE_BLIT_N) && !defined(SDL_LEAN_AND_MEAN)
+#define SDL_HAVE_BLIT_N 1
+#endif
+
+/* Optimized functions from 'SDL_blit_N.c'
+   - RGB565 conversion with Lookup tables */
+#if !defined(SDL_HAVE_BLIT_N_RGB565) && !defined(SDL_LEAN_AND_MEAN)
+#define SDL_HAVE_BLIT_N_RGB565 1
+#endif
+
+/* Optimized functions from 'SDL_blit_AUTO.c'
+   - blit with modulate color, modulate alpha, any blending mode
+   - scaling or not */
+#if !defined(SDL_HAVE_BLIT_AUTO) && !defined(SDL_LEAN_AND_MEAN)
+#define SDL_HAVE_BLIT_AUTO 1
+#endif
+
+/* Run-Length-Encoding
+   - SDL_SetSurfaceColorKey() called with SDL_RLEACCEL flag */
+#if !defined(SDL_HAVE_RLE) && !defined(SDL_LEAN_AND_MEAN)
+#define SDL_HAVE_RLE 1
+#endif
+
+/* Software SDL_Renderer
+   - creation of software renderer
+   - *not* general blitting functions
+   - {blend,draw}{fillrect,line,point} internal functions */
+#if !defined(SDL_VIDEO_RENDER_SW) && !defined(SDL_LEAN_AND_MEAN)
+#define SDL_VIDEO_RENDER_SW 1
+#endif
+
+/* STB image conversion */
+#if !defined(SDL_HAVE_STB) && !defined(SDL_LEAN_AND_MEAN)
+#define SDL_HAVE_STB 1
+#endif
+
+/* YUV formats
+   - handling of YUV surfaces
+   - blittin
+## Source excerpt: src/joystick/SDL_sysjoystick.h (line 1)
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2025 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+#include "SDL_internal.h"
+
+#ifndef SDL_sysjoystick_h_
+#define SDL_sysjoystick_h_
+
+// This is the system specific header for the SDL joystick API
+#include "SDL_joystick_c.h"
+
+// Set up for C function definitions, even when using C++
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// The SDL joystick structure
+
+typedef struct SDL_JoystickAxisInfo
+{
+    Sint16 initial_value;           // Initial axis state
+    Sint16 value;                   // Current axis state
+    Sint16 zero;                    // Zero point on the axis (-32768 for triggers)
+    bool has_initial_value;     // Whether we've seen a value on the axis yet
+    bool has_second_value;      // Whether we've seen a second value on the axis yet
+    bool sent_initial_value;    // Whether we've sent the initial axis value
+    bool sending_initial_value; // Whether we are sending the initial axis value
+} SDL_JoystickAxisInfo;
+
+typedef struct SDL_JoystickBallData
+{
+    int dx;
+    int dy;
+} SDL_JoystickBallData;
+
+typedef struct SDL_JoystickTouchpadFingerInfo
+{
+    bool down;
+    float x;
+    float y;
+    float pressure;
+} SDL_JoystickTouchpadFingerInfo;
+
+typedef struct SDL_JoystickTouchpadInfo
+{
+    int nfingers;
+    SDL_JoystickTouchpadFingerInfo *fingers;
+} SDL_JoystickTouchpadInfo;
+
+typedef struct SDL_JoystickSensorInfo
+{
+    SDL_SensorType type;
+    bool enabled;
+    float rate;
+    float data[3]; // If this needs to expand, update SDL_GamepadSensorEvent
+} SDL_JoystickSensorInfo;
+
+#define _guarded SDL_GUARDED_BY(SDL_joystick_lock)
+
+struct SDL_Joystick
+{
+    SDL_JoystickID instance_id _guarded; // Device instance, monotonically increasing from 0
+    char *name _guarded;                 // Joystick name - system dependent
+    char *path _guarded;                 // Joystick path - system dependent
+    char *serial _guarded;               // Joystick serial
+    SDL_GUID guid _guarded;      // Joystick guid
+    Uint16 firmware_version _guarded;    // Firmware version, if available
+    Uint64 steam_handle _guarded;        // Steam controller API handle
+    bool swap_face_buttons _guarded;     // Whether we should swap face buttons
+    bool is_virtual _guarded;            // Whether this is a virtual joystick
+
+    int naxes _guarded; // Number of axis controls on the joystick
+    SDL_JoystickAxisInfo *axes _guarded;
+
+    int nballs _guarded; // Number of trackballs on the joystick
+    SDL_JoystickBallData *balls _guarded; // Current ball motion deltas
+
+    int nhats _guarded;   // Number of hats on the joystick
+    Uint8 *hats _guarded; // Current hat states
+
+    int nbuttons _guarded;   // Number of buttons on the joystick
+    bool *buttons _guarded; // Current button states
+
+    int ntouchpads _guarded;                      // Number of touchpads on the joystick
+    SDL_JoystickTouchpadInfo *touchpads _guarded; // Current touchpad states
+
+    int nsensors _guarded; // Number of sensors on the joystick
+    int nsensors_enabled _guarded;
+    SDL_JoystickSensorInfo *sensors _guarded;
+
+    Uint16 low_frequency_rumble _guarded;
+    Uint16 high_frequency_rumble _guarded;
+    Uint64 rumble_expiration _guarded;
+    Uint64 rumble_resend _guarded;
+
+    Uint16 left_trigger_rumble _guarded;
+    Uint16 right_trigger_rumble _guarded;
+    Uint64 trigger_rumble_expiration _guarded;
+    Uint64 trigger_rumble_resend _guarded;
+
+    Uint8 led_red _guarded;
+    Uint8 led_green _guarded;
+    Uint8 led_blue _guarded;
+    Uint64 led_expiration _guarded;
+
+    bool attached _guarded;
+    SDL_JoystickConnectionState connection_state _guarded;
+    SDL_PowerState battery_state _guarded;
+    int battery_percent _guarded;
+
+    bool delayed_guide_button _guarded;      // true if this device has the guide button event delayed
+
+    SDL_SensorID accel_sensor _guarded;
+    SDL_Sensor *accel _guarded;
+    SDL_SensorID gyro_sensor _guarded;
+    SDL_Sensor *gyro _guarded;
+    float sensor_transform[3][3] _guarded;
+
+    Uint64 update_complete _guarded;
+
+    struct SDL_JoystickDriver *driver _guarded;
+
+    struct joystick_hwdata *hwdata _guarded; // Driver dependent information
+
+    SDL_PropertiesID props _guarded;
+
+    int ref_count _guarded; // Reference count for multiple opens
+
+    struct SDL_Joystick *next _guarded; // pointer to next joystick we have allocated
+};
+
+#undef _guarded
+
+// Device bus definitions
+#define SDL_HARDWARE_BUS_UNKNOWN   0x00
+#define SDL_HARDWARE_BUS_USB       0x03
+#define SDL_HARDWARE_BUS_BLUETOOTH 0x05
+#define SDL_HARDWARE_BUS_VIRTUAL   0xFF
+
+// Macro to combine a USB vendor ID and product ID into a single Uint32 value
+#define MAKE_VIDPID(VID, PID) (((Uint32)(VID)) << 16 | (PID))
+
+typedef struct SDL_JoystickDriver
+{
+    /* Function to scan the system for joysticks.
+     * Joystick 0 should be the system default joystick.
+     * This function should return 0, or -1 on an unrecoverable error.
+     */
+    bool (*Init)(void);
+
+    // Function to return the number of joystick devices plugged in right now
+    int (*GetCount)(void);
+
+    // Function to cause any queued joystick insertions to be processed
+    void (*Detect)(void);
+
+    // Fu

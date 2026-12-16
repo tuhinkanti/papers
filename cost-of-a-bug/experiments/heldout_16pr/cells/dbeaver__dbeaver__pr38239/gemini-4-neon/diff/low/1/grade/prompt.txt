@@ -1,0 +1,73 @@
+Pull Request: dbeaver__dbeaver#pr38239
+
+=== REFERENCE COMMENTS (7) ===
+[REF 0] path=plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/navigator/DBNDatabaseNode.java lines=729-736 cat=Code Defect note=`DBSObjectFilter.matches` was changed to `matches(String... names)` and internally streams `names` and calls `matchesPattern(pattern, name)`. If `objectName` or `overloadedObject.getOverloadedName()` can be null, this may cause NPE inside regex `matcher(name)` or other pattern checks. Suggest filtering out null/empty names before calling `matches`, e.g. build an array/list of non-null names or fallback to `filter.matches(objectName)` only when overloaded name is non-null.
+
+```suggestion
+                if (childItem instanceof DBPOverloadedObject overloadedObject) {
+                    String overloadedName = overloadedObject.getOverloadedName();
+                    if (overloadedName != null) {
+                        isMatchingFilter = filter.matches(objectName, overloadedName);
+                    } else {
+                        isMatchingFilter = filter.matches(objectName);
+                    }
+                } else {
+                    isMatchingFilter = filter.matches(objectName);
+                }
+```
+[REF 1] path=plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/navigator/DBNDatabaseNode.java lines=730-730 cat=Code Defect note=**Pattern Matching Enhancement**: Using pattern matching with `instanceof` (Java 16+) is great! However, verify that the DBeaver project's minimum Java version supports this syntax. If the project still supports Java 11-15, this will cause compilation errors.
+
+If Java 16+ is not available, use the traditional approach:
+```java
+if (childItem instanceof DBPOverloadedObject) {
+    DBPOverloadedObject overloadedObject = (DBPOverloadedObject) childItem;
+    isMatchingFilter = filter.matches(objectName, overloadedObject.getOverloadedName());
+}
+```
+[REF 2] path=plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/struct/DBSObjectFilter.java lines=153-153 cat=Maintainability and Readability note=The method `matches` was changed to accept multiple names via varargs but retains a name implying single-name matching; rename it to `matchesAny` to accurately reflect its behavior of matching any provided name.
+[REF 3] path=plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/struct/DBSObjectFilter.java lines=194-197 cat=Code Defect note=Potential NullPointerException when `matches` is called with a null name. When varargs receives a null element (e.g., `getName()` returns null), `Arrays.stream(names)` creates a stream containing null, and `matchesPattern` will throw NPE when `((Pattern) pattern).matcher(name).matches()` is called with a null name. Consider adding null check in `atLeastOneNameMatchesPattern` or handle null names gracefully.
+
+```suggestion
+    private static boolean atLeastOneNameMatchesPattern(Object pattern, String[] names) {
+        return Arrays.stream(names)
+            .filter(Objects::nonNull)
+            .anyMatch(name -> matchesPattern(pattern, name));
+    }
+```
+[REF 4] path=plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/navigator/DBNDatabaseNode.java lines=729-729 cat=Performance note=**Code Quality - Variable Extraction**: The `((DBSObject) childItem).getName()` is called before checking if `filter != null`. While this works, it's slightly inefficient. Consider moving the variable declaration inside the if block or keeping the original structure for better performance:
+
+```java
+if (filter != null) {
+    String objectName = ((DBSObject) childItem).getName();
+    // rest of the logic
+}
+```
+
+This is already done correctly in your code, so this is just a confirmation that the approach is good!
+[REF 5] path=plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/struct/DBSObjectFilter.java lines=153-153 cat=Maintainability and Readability note=**Breaking API Change**: Changing the method signature from `matches(String name)` to `matches(String... names)` is technically a breaking change. While varargs are backward compatible for single argument calls, this could affect:
+1. Code that uses method references (e.g., `filter::matches`)
+2. Reflection-based code
+3. Lambda expressions that capture this method
+
+Consider:
+- Keeping the old `matches(String name)` method and having it call `matches(name)` for backward compatibility
+- Or document this as a breaking change in the PR description
+
+Example:
+```java
+public synchronized boolean matches(String name) {
+    return matches(new String[]{name});
+}
+
+public synchronized boolean matches(String... names) {
+    // current implementation
+}
+```
+[REF 6] path=plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/struct/DBSObjectFilter.java lines=194-197 cat=Performance note=Performance concern: Using Arrays.stream() for each pattern check could be inefficient. Consider using a simple for-loop instead for better performance.
+
+
+=== CANDIDATE FINDINGS (2) ===
+[FINDING 0] path=plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/struct/DBSObjectFilter.java lines=153-153 cat=Code Defect comment=Changing `public synchronized boolean matches(String name)` to `public synchronized boolean matches(String... names)` is a binary-incompatible API change (`(Ljava/lang/String;)Z` -> `([Ljava/lang/String;)Z`) for external callers/plugins, and causes `filter.matches(null)` to pass a `null` array reference that throws a `NullPointerException` in `Arrays.stream(names)`. Retaining a `matches(String name)` overload alongside the varargs method (or guarding against `names == null`) preserves binary compatibility and avoids unnecessary varargs array allocation for the common single-name case.
+[FINDING 1] path=plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/struct/DBSObjectFilter.java lines=194-197 cat=Performance comment=`atLeastOneNameMatchesPattern` creates a `Stream` via `Arrays.stream(names).anyMatch(...)` on every pattern check for every filtered object. Replacing this with a plain `for (String name : names)` loop avoids per-pattern stream allocations in this hot path and makes it straightforward to skip `null` names (such as a `null` result from `getOverloadedName()`) before `((Pattern) pattern).matcher(name)` throws a `NullPointerException`.
+
+Return ONLY the JSON object with semantic matches.

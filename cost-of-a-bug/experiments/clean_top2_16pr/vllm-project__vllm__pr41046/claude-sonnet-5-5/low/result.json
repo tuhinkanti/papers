@@ -1,0 +1,53 @@
+{
+  "cost_usd_reported": 0.1391757,
+  "effort": "low",
+  "elapsed_seconds": 8.704,
+  "input_tokens": 48119,
+  "model": "claude-sonnet-5-5",
+  "num_turns": 1,
+  "output_tokens": 956,
+  "reason": null,
+  "reasoning_text": "",
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-12-11T03:52:28.244040Z",
+  "reported_model": "claude-sonnet-5-5",
+  "status": "DELIVERED",
+  "text": "{\"findings\":[{\"path\":\"vllm/model_executor/layers/fused_moe/layer.py\",\"start_line\":524,\"end_line\":533,\"side\":\"right\",\"category\":\"Code Defect\",\"severity\":\"high\",\"comment\":\"`update_expert_map_info` calls `register_buffer` for `_expert_map` and `expert_mask`, and for the routing tables. This breaks in two cases. First, `__init__` previously assigned these with `register_buffer` only inside the EP branch. Now it is always called, and `register_buffer` fails if an attribute of that name already exists as a plain attribute. Second, `update_expert_map` calls it again after the EP topology changes. If the manager returns `routing_tables=None` (for example after a switch away from round-robin), the stale `expert_global_to_physical` buffers stay on the layer. `_expert_routing_tables()` then returns the old cached tables because it checks `hasattr`. The old `_maybe_init_expert_routing_tables` also checked `expert_placement_strategy` and `needs_round_robin_routing_tables`. The new accessor has no such check, so the stale values pass through. Also, `ExpertMapManager.update` re-creates tensors under `with device:`, but `_calculate_expert_maps` and `_init_round_robin_expert_routing_tables` build tensors on CPU by default. This may leave the tables on the wrong device, because the old code passed `device=self._expert_map.device` explicitly. The device context may cover this, but it is not applied on the initial construction path.\"},{\"path\":\"vllm/model_executor/layers/fused_moe/expert_map_manager.py\",\"start_line\":190,\"end_line\":200,\"side\":\"right\",\"category\":\"Code Defect\",\"severity\":\"medium\",\"comment\":\"`_calculate_expert_maps` adds `num_fused_shared_experts` to `_local_num_experts` on every call. `update()` calls it again, and the old code added the shared experts only once per initialization or update, so the behavior is the same there. The new `__init__` has other problems. `_determine_placement_strategy` can return \\\"linear\\\" when `ep_size == 1`, and it duplicates the fallback logic in `determine_expert_placement_strategy`. `use_ep` is annotated as `int` but returns a bool. `_init_aiter_shared_experts_topK_buffer` now runs inside the manager's `__init__`, using `self.tp_rank` and `self.ep_rank`. These come from `moe_parallel_config`, so they must be correct at construction time. The `layer.py` path previously called `self._init_aiter_shared_experts_topK_buffer(dp_size=dp_size_)` with the layer's own `dp_size_`, but the manager now reads `moe_parallel_config.dp_size`. If these values differ, for example with a data-parallel setup where the parallel config is derived differently, the AITER buffer is sized wrongly.\"}]}",
+  "trace_visibility": "hidden_provider_reported",
+  "transport": "claude-isolated-cli-v1",
+  "usage_raw": {
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 32000,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "cache_creation_input_tokens": 32000,
+    "cache_read_input_tokens": 16117,
+    "fallback_credit": null,
+    "inference_geo": "global",
+    "input_tokens": 2,
+    "iterations": [
+      {
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 32000,
+          "ephemeral_5m_input_tokens": 0
+        },
+        "cache_creation_input_tokens": 32000,
+        "cache_read_input_tokens": 16117,
+        "input_tokens": 2,
+        "output_tokens": 956,
+        "type": "message"
+      }
+    ],
+    "output_tokens": 956,
+    "output_tokens_details": {
+      "thinking_tokens": 0
+    },
+    "server_tool_use": {
+      "web_fetch_requests": 0,
+      "web_search_requests": 0
+    },
+    "service_tier": "standard",
+    "speed": "standard"
+  }
+}

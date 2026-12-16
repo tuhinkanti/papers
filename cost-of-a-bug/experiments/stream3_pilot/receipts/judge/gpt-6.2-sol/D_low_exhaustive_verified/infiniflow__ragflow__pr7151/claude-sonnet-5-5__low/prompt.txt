@@ -1,0 +1,118 @@
+Pull Request: infiniflow__ragflow#pr7151
+
+=== REFERENCE COMMENTS (13) ===
+[REF 0] path=graphrag/utils.py lines=417-417 cat=Maintainability and Readability note=The condition 'if not res.total == 0:' is logically correct but could be misinterpreted. Consider using 'if res.total != 0:' for better clarity.
+
+[REF 1] path=graphrag/utils.py lines=417-417 cat=Code Defect note=**Critical Logic Error**: This condition is inverted and will cause incorrect behavior.
+
+The code changes from:
+```python
+if res.total == 0:
+    return None
+```
+
+to:
+```python
+if not res.total == 0:
+```
+
+This means "if total is NOT zero, then iterate through results", but the for loop that follows is NOT inside an else block. This will cause the code to:
+1. When `res.total == 0`: Skip the condition and execute the for loop on empty results
+2. When `res.total != 0`: Enter the condition block (which has no body now) and still execute the for loop
+
+**Suggested fix:**
+```python
+if res.total == 0:
+    return None
+# Keep the for loop here (unindented)
+```
+
+Or if you want to keep the inverted logic:
+```python
+if res.total > 0:
+    for id in res.ids:
+        # ... rest of the code indented inside this block
+```
+[REF 2] path=graphrag/utils.py lines=568-572 cat=Code Defect note=Switching from getTotal() to len(es_res) might introduce logical issues if these don't return the same value. The getTotal() method might return the total number of matching documents across all pages, while len(es_res) only counts the documents in the current page. This could cause premature termination of the loop.
+
+[REF 3] path=rag/utils/infinity_conn.py lines=45-49 cat=Code Defect note=Inconsistent indentation - this function uses 8 spaces instead of 4 spaces like the rest of the code
+
+[REF 4] path=rag/utils/infinity_conn.py lines=83-84 cat=Security Vulnerability note=SQL injection vulnerability: Single quotes in `v` are not escaped here, unlike list items on line 73. If `v` contains a single quote, it will break the SQL syntax. Add the same escaping: `v.replace("'", "''")`
+
+```suggestion
+            else:
+                v = v.replace("'", "''") if isinstance(v, str) else v
+                cond.append(f"filter_fulltext('{k}', '{v}')")
+```
+[REF 5] path=rag/utils/infinity_conn.py lines=577-577 cat=Code Defect note=The code accesses `clmns[v]` without verifying `v` exists as a key, risking KeyError during 'remove' handling when `v` is a string.
+[REF 6] path=rag/utils/infinity_conn.py lines=581-584 cat=Code Defect note=Logic error: `del newValue[k]` is only executed in the `else` block. If `v` is a string (the `if` block), the "remove" key remains in `newValue`, causing the subsequent `update` call to try updating a non-existent column named "remove".
+
+[REF 7] path=rag/utils/infinity_conn.py lines=588-602 cat=Code Defect note=Severe: likely runtime exception when `table_instance` is None. `remove_opt` computation unconditionally uses `table_instance.output(...)` if `removeValue` is set, but `table_instance` can be None (you only guard it when building `clmns`). Add a guard or fail fast before using `table_instance`.
+
+Additionally, `old_v[k]` is assumed to be a list with `.copy()` and `.remove()`. If stored as string/None, this will fail; consider normalizing/validating type first.
+
+```suggestion
+        remove_opt = {}     # "[k,new_value]": [id_to_update, ...]
+        if removeValue:
+            if table_instance is None:
+                raise RuntimeError("table_instance is None; cannot apply removeValue updates")
+            col_to_remove = list(removeValue.keys())
+            row_to_opt = table_instance.output(col_to_remove + ['id']).filter(filter).to_df()
+            row_to_opt = self.getFields(row_to_opt, col_to_remove)
+            for id, old_v in row_to_opt.items():
+                for k, remove_v in removeValue.items():
+                    cur = old_v.get(k)
+                    if not isinstance(cur, list):
+                        continue
+                    if remove_v in cur:
+                        new_v = cur.copy()
+                        new_v.remove(remove_v)
+                        kv_key = json.dumps([k, new_v])
+                        remove_opt.setdefault(kv_key, []).append(id)
+```
+[REF 8] path=rag/utils/infinity_conn.py lines=605-607 cat=Code Defect note=Potential syntax error: If `filter` is an empty string (which happens if `condition` is empty), the resulting string will start with `" AND ..."`, which is likely invalid syntax.
+
+Suggestion: Handle the empty filter case.
+
+[REF 9] path=rag/utils/infinity_conn.py lines=607-607 cat=Security Vulnerability note=SQL injection vulnerability - concatenating user input directly into SQL query. This is extremely dangerous and should use parameterized queries.
+
+[REF 10] path=graphrag/utils.py lines=575-575 cat=Code Defect note=The assertion changed from 'relation' to 'entity' but the field being checked is still 'knowledge_graph_kwd'. This might be incorrect if the field should contain 'relation' for this part of the code.
+
+[REF 11] path=graphrag/utils.py lines=577-577 cat=Code Defect note=**Typo**: `json.load` should be `json.loads`
+
+Changed from:
+```python
+attrs = json.load(d["content_with_weight"])
+```
+
+to:
+```python
+attrs = json.loads(d["content_with_weight"])
+```
+
+Good fix! `json.load()` is for file objects, while `json.loads()` is for strings.
+[REF 12] path=rag/utils/infinity_conn.py lines=550-550 cat=Maintainability and Readability note=Variable name 'clmns' appears to be a typo for 'columns'
+
+
+=== CANDIDATE FINDINGS (19) ===
+[FINDING 0] path=rag/utils/infinity_conn.py lines=574-584 cat=Code Defect comment=The string form of `remove` leaves the `remove` directive in `newValue`. The final Infinity update therefore receives both the reset column and a nonexistent `remove` column. Delete the directive in both branches so existing field-reset calls can succeed.
+[FINDING 1] path=rag/utils/infinity_conn.py lines=576-580 cat=Code Defect comment=`find("cha")` is not a boolean type check: it returns truthy `-1` for numeric types, so a numeric zero default can be replaced with an empty string. This regresses the previous explicit numeric reset for `pagerank_fea`. Check the type explicitly and preserve the typed default.
+[FINDING 2] path=rag/utils/infinity_conn.py lines=605-609 cat=Code Defect comment=A removal-only update deletes the `remove` directive, leaving `newValue` empty, but still invokes `table_instance.update(filter, {})`. That call has no assignments and can fail even after the grouped removals have already been written. Skip the final update when there are no remaining assignments.
+[FINDING 3] path=rag/utils/infinity_conn.py lines=605-609 cat=Code Defect comment=The removal writes can invalidate the original filter before the rest of the update runs. For example, when the filter matches a `source_id` that is being removed, the final update no longer matches those rows, so an accompanying `removed_kwd` assignment is skipped. Later removal groups can miss the same rows for the same reason. Apply all assignments to each originally matched row together.
+[FINDING 4] path=rag/utils/infinity_conn.py lines=589-607 cat=Code Defect comment=List removal reads a snapshot and later overwrites the entire field without checking that it is unchanged. Concurrent removals of different sources from a shared row can each pass their respective filters and then restore the source removed by the other operation. Use an atomic list update, compare-and-swap, or serialization.
+[FINDING 5] path=rag/utils/infinity_conn.py lines=595-598 cat=Code Defect comment=`list.remove` deletes only the first occurrence of the source. Graph merging concatenates node, edge, and graph source lists without deduplication, so a repeated source can remain attached after deletion. Remove every occurrence of the requested value.
+[FINDING 6] path=rag/utils/infinity_conn.py lines=594-597 cat=Code Defect comment=The mapping form of `remove` assumes every target decodes to a list. A string field can pass the membership test and then fail at `.copy()`, while a missing field can decode to `None` and fail at the membership test. Validate that each target is a supported list field before attempting removal.
+[FINDING 7] path=rag/utils/infinity_conn.py lines=83-84 cat=Security Vulnerability comment=The new scalar keyword branch interpolates values directly into an Infinity expression without escaping single quotes. Extracted entity names can contain apostrophes, and graph edge deletion passes those names as scalar filters. This can break the filter or alter how it is parsed. Use safe literal construction consistently for scalar and list values.
+[FINDING 8] path=rag/utils/infinity_conn.py lines=72-84 cat=Code Defect comment=Replacing equality with `filter_fulltext` changes the semantics of the conjunctive exact filters expected by `DocStoreConnection`. If an analyzer splits an entity name or the full-text parser interprets its punctuation, a predicate can match a different entity sharing a term. `set_graph` uses these predicates for destructive node and edge deletes, so preserve exact keyword membership rather than relying on text-query semantics.
+[FINDING 9] path=rag/utils/infinity_conn.py lines=72-84 cat=Code Defect comment=`field_keyword` classifies columns by naming convention, while Infinity creates full-text indexes only for varchar columns with an analyzer. The new branch does not check that an index exists, and startup migration skips columns that already exist. If a classified column lacks an index, a filter that previously used equality can now fail instead of matching rows.
+[FINDING 10] path=rag/utils/infinity_conn.py lines=550-554 cat=Performance comment=Every update now fetches `show_columns()` twice: once here and again in `equivalent_condition_to_str`. The new lookup is only needed for string-form resets. Reuse the metadata or fetch it lazily to avoid an extra Infinity round trip on ordinary updates.
+[FINDING 11] path=rag/utils/infinity_conn.py lines=574-610 cat=Code Defect comment=The new reset and read-modify-write paths add failure points, including missing-column lookups and additional Infinity calls, before the connection is returned to the pool. Any exception on those paths skips `release_conn`; repeated failures can exhaust the pool. Release the acquired connection in a `finally` block.
+[FINDING 12] path=graphrag/utils.py lines=576-579 cat=Code Defect comment=Rebuild decodes node attributes from `content_with_weight` without reconciling the embedded `source_id` with the row's current `source_id`. The writer stores provenance in both places, while the new Infinity removal path rewrites only the selected column. Rebuilding a surviving shared node can therefore retain deleted provenance and write it back on the next graph update. The relation rebuild has the same issue.
+[FINDING 13] path=graphrag/utils.py lines=603-606 cat=Code Defect comment=The rebuilt graph's top-level `source_id` contains entity and relation source IDs, which the graph code identifies as chunk IDs. Graph-level `source_id` is documented and consumed as document IDs. If this rebuilt graph is saved with `set_graph`, document membership checks can miss surviving documents and future document removal may not find the graph by its source ID. Reconstruct document provenance separately.
+[FINDING 14] path=graphrag/utils.py lines=577-579 cat=Code Defect comment=The new fallback can reconstruct a node from multiple rows for the same entity: `set_graph` writes updated entities under fresh UUIDs and does not delete the prior row unless the node was removed. With no ordering or version selection, `add_node` can overwrite current attributes with an older row's attributes. The relation path has the same last-row-wins behavior.
+[FINDING 15] path=graphrag/utils.py lines=577-579 cat=Code Defect comment=A malformed JSON payload, a decoded value that is not an attribute mapping, or an empty `entity_kwd` list aborts the entire fallback instead of recovering the remaining valid rows. The relation loop has the same failure mode. Since missing snapshots now trigger this path during normal reads, validate and log invalid rows individually.
+[FINDING 16] path=graphrag/utils.py lines=569-572 cat=Code Defect comment=Rebuild assumes offset pagination with an empty `OrderByExpr` yields stable, non-overlapping pages. Independent searches can return a different order between pages, particularly across Elasticsearch replicas or during writes, silently skipping entities and relations. Use a stable unique sort and a pagination method that preserves a consistent view.
+[FINDING 17] path=graphrag/utils.py lines=589-592 cat=Code Defect comment=The rebuilt graph now depends on scanning all pages using increasing offsets, with no handling for backend result-window limits. If the Elasticsearch connector uses ordinary `from`/`size` with the default 10,000-hit window, rebuilding a larger graph fails before reaching an empty page. Use a deep-pagination mechanism or explicitly handle the backend limit.
+[FINDING 18] path=graphrag/utils.py lines=426-427 cat=Performance comment=A missing active snapshot now triggers both rebuild scans, but the rebuilt graph is only returned, not cached or persisted here. As long as the snapshot remains absent, repeated reads of the same knowledge base can repeatedly scan and deserialize all surviving graph rows. Cache or regenerate the snapshot with appropriate invalidation.
+
+Return ONLY the JSON object with semantic matches.

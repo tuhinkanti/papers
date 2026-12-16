@@ -1,0 +1,62 @@
+{
+ "one_low": [
+  {
+   "path": "src/Processors/Executors/ExecutorTasks.cpp",
+   "start_line": 43,
+   "end_line": 43,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "`idle_threads--` runs unconditionally in `tryWakeUpAnyOtherThreadWithTasks`, which is also called from `pushTasks` and `tryGetTask` for non-idle threads. The call only pops a thread when `threads_queue` is non-empty, so the decrement matches a real pop. But `idle_threads` is incremented only in `tryGetTask` and decremented in several other places (wake-up, async wake-up). Any path that pops a waiting thread without a matching decrement, or the reverse, makes the unsigned counter drift or underflow. An underflow wraps to a huge value, so `shouldSpawn()` returns false permanently and no more threads are spawned. The counter should be derived from `threads_queue.size()` under the same mutex, or updated inside the `ThreadsQueue` push and pop operations, so it cannot diverge."
+  },
+  {
+   "path": "src/Processors/Executors/PipelineExecutor.cpp",
+   "start_line": 371,
+   "end_line": 371,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "`tasks.init` now passes `use_threads = 1` instead of the granted slot count. The completion check in `tryGetTask` is `threads_queue.size() + 1 == use_threads`. `fill()` also uses `use_threads` to spread initial tasks. If `use_threads` is not raised in step with the real number of spawned threads, the 'last active thread' check can fire while other threads are still running. That would finish the query early. It can also fail to fire, so the query hangs. Wake-up selection, `thread_to_wake >= use_threads`, depends on the same value. Every thread spawn must call `upscale`, and the spawn path now runs under a try-lock that can skip spawning. A skipped spawn can leave tasks with no thread to run them."
+  }
+ ],
+ "one_high": [
+  {
+   "path": "src/Processors/Executors/PipelineExecutor.cpp",
+   "start_line": 381,
+   "end_line": 389,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`spawnThreads()` now takes `spawn_lock` with `try_to_lock` and returns at once if another thread holds it. The thread that skips has already decided that more workers are needed, so its request is lost. The thread holding the lock may have already evaluated `shouldSpawn()` or `cpu_slots->tryAcquire()`. It may also have exited the loop because `idle_threads` was above the threshold. Nothing visible retries the skipped request. Slots released or tasks produced in that window can leave the query running with fewer threads than it could use, and a query that could fan out may stay near one thread. The `shouldSpawn()` throttle has a similar problem. `idle_threads` is read without the executor mutex, so it can be stale, and once the loop stops there is no visible trigger to resume spawning. A blocking lock, or a re-check after unlock, would avoid dropping requests."
+  },
+  {
+   "path": "tests/queries/0_stateless/02845_threads_count_in_distributed_queries.sql.j2",
+   "start_line": 105,
+   "end_line": 105,
+   "side": "right",
+   "category": "Maintainability and Readability",
+   "severity": "low",
+   "comment": "The thread-count assertions were weakened from the expected counts (77, 95, 32, 16) to `>= 1`. This also happens in `02015_global_in_threads.sh` and `01415_overlimiting_threads_for_repica_bug.sql`. Any query that ran at all passes, so these tests can no longer catch regressions in thread spawning or concurrency control. For example, they would not notice if the new `shouldSpawn`/try-lock logic stopped the executor from scaling up. Use a meaningful lower bound, or assert on a deterministic property such as the thread count staying within the granted slots."
+  }
+ ],
+ "two_low": [
+  {
+   "path": "src/Processors/Executors/PipelineExecutor.cpp",
+   "start_line": 371,
+   "end_line": 371,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "`tasks.init` now passes `use_threads = 1` instead of the granted slot count. The completion check in `tryGetTask` is `threads_queue.size() + 1 == use_threads`. `fill()` also uses `use_threads` to spread initial tasks. If `use_threads` is not raised in step with the real number of spawned threads, the 'last active thread' check can fire while other threads are still running. That would finish the query early. It can also fail to fire, so the query hangs. Wake-up selection, `thread_to_wake >= use_threads`, depends on the same value. Every thread spawn must call `upscale`, and the spawn path now runs under a try-lock that can skip spawning. A skipped spawn can leave tasks with no thread to run them."
+  },
+  {
+   "path": "src/Processors/Executors/ExecutorTasks.cpp",
+   "start_line": 43,
+   "end_line": 43,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "`idle_threads--` runs unconditionally in `tryWakeUpAnyOtherThreadWithTasks`, which is also called from `pushTasks` and `tryGetTask` for non-idle threads. The call only pops a thread when `threads_queue` is non-empty, so the decrement matches a real pop. But `idle_threads` is incremented only in `tryGetTask` and decremented in several other places (wake-up, async wake-up). Any path that pops a waiting thread without a matching decrement, or the reverse, makes the unsigned counter drift or underflow. An underflow wraps to a huge value, so `shouldSpawn()` returns false permanently and no more threads are spawned. The counter should be derived from `threads_queue.size()` under the same mutex, or updated inside the `ThreadsQueue` push and pop operations, so it cannot diverge."
+  }
+ ]
+}

@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: microsoft__PowerToys#pr40814\n\n=== REFERENCE COMMENTS (3) ===\n[REF 0] path=src/modules/cmdpal/Microsoft.CmdPal.UI.ViewModels/TopLevelViewModel.cs lines=71-71 cat=Maintainability and Readability note=MoreCommands returns null for unsupported item types without logging, risking downstream null reference exceptions; add debug logging to record unexpected item types.\n[REF 1] path=src/modules/cmdpal/Microsoft.CmdPal.UI/Converters/ContextItemTemplateSelector.cs lines=15-15 cat=Code Defect note=`Default`, `Critical`, and `Separator` are nullable. If `Default` isn't set in XAML, this selector can return null templates (both on entry and in the fallback). Consider making `Default` non-null (required), or provide a safe non-null fallback (e.g., base.SelectTemplateCore / throw with a clear message) to avoid silent UI failures.\n[REF 2] path=src/modules/cmdpal/Microsoft.CmdPal.UI/Converters/ContextItemTemplateSelector.cs lines=42-42 cat=Maintainability and Readability note=Missing debug logging for unknown item types in ContextItemTemplateSelector fallback. Add a Debug.WriteLine statement when falling back to Default template to monitor unexpected types.\n\n=== CANDIDATE FINDINGS (2) ===\n[FINDING 0] path=src/modules/cmdpal/Microsoft.CmdPal.UI.ViewModels/TopLevelViewModel.cs lines=59-74 cat=Code Defect comment=The new fallback branch returns null for unknown context item types, so the MoreCommands array can contain null entries. The property type IContextItem?[] allows this, but consumers of ICommandItem.MoreCommands (extension hosts or other callers) may not expect nulls and could throw a NullReferenceException when iterating. The unknown items are silently dropped instead of being filtered out (for example with a Where clause before ToArray) or logged, which hides the underlying problem.\n[FINDING 1] path=src/modules/cmdpal/Microsoft.CmdPal.UI/rd.xml lines=11-16 cat=Maintainability and Readability comment=The new rd.xml directives use 'Dynamic=\"Required All\"' on several broad types (DataTemplate, DataTemplateSelector, ListViewItem, and the view-model types). This keeps all members of those types and increases binary size and trimming surface. The assembly name 'Microsoft.CmdPal.Core.ViewModels' and the type names are not verified in the packet. If they are wrong, the directives silently do nothing. The directives also do not clearly address the root cause of the cast failure that the code changes work around.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "cb64798ba2cc8558f88820ea98da14d64a4057873d210a8d2bd3b6a3fbd7fc05",
+  "transport": "opencode-go-http"
+}

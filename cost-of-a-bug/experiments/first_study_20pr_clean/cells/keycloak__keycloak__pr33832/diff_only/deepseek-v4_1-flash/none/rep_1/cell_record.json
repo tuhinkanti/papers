@@ -1,0 +1,194 @@
+{
+  "context": "diff_only",
+  "cost_usd_reported": 0.00301095,
+  "effort": "none",
+  "elapsed_seconds": 25.567,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "Changing multiple providers from an error into silently picking the highest-ordered one weakens fail-fast behavior. DefaultCryptoProvider, WildFlyElytronProvider and FIPS1402Provider all return order() == 200, so on a classpath containing multiple such providers (e.g. FIPS + default) selection is ambiguous and depends on ServiceLoader iteration order. A FIPS-configured deployment could silently pick the non-FIPS default provider, which is a security-relevant misconfiguration. Previously this case threw IllegalStateException. Consider keeping the error for equal-order conflicts, or documenting/enforcing deterministic tie-breaking.",
+      "end_line": 78,
+      "path": "common/src/main/java/org/keycloak/common/crypto/CryptoIntegration.java",
+      "severity": "high",
+      "side": "right",
+      "start_line": 57
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "The debug message is built by manual StringBuilder concatenation inside a debugf call. Use logger.debugf with parameters/stream joining so the argument is only formatted when debug logging is enabled, and so the message doesn't rely on string concatenation of potentially null values.",
+      "end_line": 76,
+      "path": "common/src/main/java/org/keycloak/common/crypto/CryptoIntegration.java",
+      "severity": "low",
+      "side": "right",
+      "start_line": 70
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "Adding the abstract method order() to the public CryptoProvider interface is a breaking API change: any external implementation of CryptoProvider will fail to compile until it implements order(). Since this is a public SPI, consider providing a default implementation returning a sensible default value to preserve source compatibility.",
+      "end_line": 45,
+      "path": "common/src/main/java/org/keycloak/common/crypto/CryptoProvider.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 39
+    },
+    {
+      "category": "Code Defect",
+      "comment": "CryptoIntegration.init is only called from the static create(Configuration) factory. AuthzClient has a public constructor (used by other factory paths and potentially by callers directly), so constructing via new AuthzClient(configuration) bypasses provider initialization. Either call init in the constructor or ensure all public creation paths go through the factory.",
+      "end_line": 95,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/AuthzClient.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 95
+    },
+    {
+      "category": "Performance",
+      "comment": "CryptoIntegration.init performs ServiceLoader discovery and provider setup. Calling it on every AuthzClient.create invocation may re-run detection repeatedly, depending on CryptoIntegration's internal idempotency (not visible in this packet). Verify that init is idempotent or guard it.",
+      "end_line": 95,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/AuthzClient.java",
+      "severity": "low",
+      "side": "right",
+      "start_line": 95
+    },
+    {
+      "category": "Code Defect",
+      "comment": "readSequence treats the sequence length as a remaining byte count and subtracts bytes.length. readNext() returns tag+length+content, so this is usually okay, but readLength can return -1 for indefinite-length encoding (0x80). In that case the while loop would never terminate correctly and the decoder would consume until EOF. Since DER should not use indefinite length, readSequence/readInteger/readNext should reject negative lengths.",
+      "end_line": 83,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Decoder.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 72
+    },
+    {
+      "category": "Code Defect",
+      "comment": "If readNext returns bytes with a length greater than the remaining length (e.g. malformed end-of-sequence data), length becomes negative and the while loop exits silently rather than signaling a parse error. Validate that bytes.length <= remaining length and throw on malformed input.",
+      "end_line": 79,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Decoder.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 72
+    },
+    {
+      "category": "Code Defect",
+      "comment": "readNext() calls mark(), then reads tag and length, then calls reset() and adds the count. reset() resets the stream to the mark and returns the number of bytes consumed, but it does not reset count consistently; after reset the returned count is used as an offset. If read() counted negative reads differently or mark was called with available() at that moment, the offset could mismatch. Also, is.mark(is.available()) is fragile since ByteArrayInputStream always supports mark, but this pattern should simply record the initial position rather than using mark/reset.",
+      "end_line": 100,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Decoder.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 92
+    },
+    {
+      "category": "Code Defect",
+      "comment": "readLength checks `if (length >= limit)` instead of comparing against remaining bytes. limit is the total byte array length, not the remaining length, so valid encodings near the end may be incorrectly rejected or invalid lengths accepted. Use the number of remaining bytes (limit - count) or the stream position.",
+      "end_line": 155,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Decoder.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 137
+    },
+    {
+      "category": "Code Defect",
+      "comment": "In readLength, `length = (length << 8) + next;` can overflow into negative values; after the loop it checks `if (length < 0)`, but for size 4 with high bit set the overflow produces a negative and is caught only by that check. Also `int size = length & 0x7f` allows sizes up to 4, but lengths > Integer.MAX_VALUE cannot be represented. Validate size and reject values exceeding available data before allocating.",
+      "end_line": 135,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Decoder.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 121
+    },
+    {
+      "category": "Code Defect",
+      "comment": "mark() sets count = 0, but count is also used by read()/read(int) to track total consumption. Resetting count to 0 inside mark and then using reset()'s returned count as a local offset works for readNext but is confusing and error-prone. If readSequence calls readNext repeatedly, each mark resets count, so count does not reflect total bytes consumed from the stream\u2014relying on it elsewhere would be incorrect.",
+      "end_line": 176,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Decoder.java",
+      "severity": "low",
+      "side": "right",
+      "start_line": 171
+    },
+    {
+      "category": "Code Defect",
+      "comment": "concatenatedRSToASN1DER does not validate that signature.length == signLength, and uses signLength/2 for each component. If the input buffer is shorter than signLength, System.arraycopy throws IndexOutOfBoundsException; if longer, extra bytes are ignored. Validate input length and use an explicit error message. Also the two standalone `ASN1Encoder.create().write(...)` calls before building the sequence are dead code.",
+      "end_line": 145,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 102
+    },
+    {
+      "category": "Code Defect",
+      "comment": "BigInteger rBigInteger = new BigInteger(r) retains the leading sign byte (arraySize = len+1 with leading 0). This is intentional to force a positive value, but if the top bit of the first real byte is set, the leading zero is needed; if not, the encoding has an extra leading zero which is non-minimal DER. While commonly tolerated, strict DER parsers may reject this. Use BigInteger(1, r) or strip leading zeros for minimal DER encoding.",
+      "end_line": 121,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 113
+    },
+    {
+      "category": "Code Defect",
+      "comment": "asn1derToConcatenatedRS parses r and s and then truncates/pads them to signLength/2 bytes. If the BIGINTEGER decoded from ASN1 is negative (malformed signature with high bit set) integerToBytes will behave unexpectedly or produce a value that doesn't fit. It also fails to validate that the decoded r/s values are non-negative and that the resulting component lengths match len. Validate and throw on malformed signatures.",
+      "end_line": 174,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 150
+    },
+    {
+      "category": "Code Defect",
+      "comment": "getBouncyCastleProvider returns the default KeyStore's provider rather than an actual BouncyCastle provider. Any caller relying on this for BouncyCastle-specific algorithm lookups will silently get the JVM default provider, leading to NoSuchAlgorithmException or algorithm behavior differences. Given the class explicitly does not bundle BouncyCastle, this method should either return null or throw UnsupportedOperationException rather than return a misleading provider.",
+      "end_line": 100,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 96
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "Most CryptoProvider methods throw UnsupportedOperationException. Once CryptoIntegration.init selects this provider (order 100) in a client classpath that lacks other providers, any code path calling getPemUtils, getX509CertFactory, getSignature, etc., will hard-fail rather than falling back to the default provider. This partial implementation should document exactly which operations the authz-client requires, or delegate to the default provider for the rest.",
+      "end_line": 226,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 54
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "AuthzClientCryptoProvider is public and provides order() == 100, lower than the default's 200; however, the new CryptoIntegration sorts by order descending, so this provider is only selected if it is the sole provider on the classpath. This dependency on numeric ordering should be documented on the class.",
+      "end_line": 52,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java",
+      "severity": "low",
+      "side": "right",
+      "start_line": 52
+    },
+    {
+      "category": "Code Defect",
+      "comment": "write(int b) calls os.write(b), which writes the low 8 bits. writeLength passes byte-sized values which is fine, but the method signature write(int) is overloaded with write(byte[]) and writeEncoded calls write(tag) with the constant SEQUENCE = 0x10 rather than including the CONSTRUCTED bit consistently. Ensure tag values passed here are the raw first identifier octet (e.g., 0x30 for SEQUENCE) \u2014 currently writeDerSeq uses CONSTRUCTED|SEQUENCE = 0x30 which is correct, but readSequence in ASN1Decoder compares readTagNumber() (0x10) with ASN1Encoder.SEQUENCE, consistent.",
+      "end_line": 100,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Encoder.java",
+      "severity": "low",
+      "side": "right",
+      "start_line": 90
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "The test generates an EC key pair with the default EC curve and then uses it for ES256/ES384/ES512 algorithms. The key/curve is not necessarily appropriate for the chosen signature algorithm, and ES512 with a P-256 default key would likely fail. Generate a per-algorithm key with the matching curve, or the tests may be flaky/fail depending on the provider's default curve.",
+      "end_line": 40,
+      "path": "authz/client/src/test/java/org/keycloak/authorization/client/test/ECDSAAlgorithmTest.java",
+      "severity": "low",
+      "side": "right",
+      "start_line": 34
+    }
+  ],
+  "input_tokens": 8317,
+  "instance_id": "keycloak__keycloak#pr33832",
+  "language": "Java",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 19,
+  "output_tokens": 2939,
+  "pack_sha256": "cb3dced55ff5c31156de5081b2115e3cbb7338edf0c6dbd64f96bea256aecc70",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-12-01T12:02:02.973331Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

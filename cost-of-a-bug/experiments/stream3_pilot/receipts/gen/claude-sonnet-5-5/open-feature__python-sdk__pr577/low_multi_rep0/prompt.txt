@@ -1,0 +1,2284 @@
+Review the following Pull Request packet and return ONLY the JSON findings object.
+
+# Pull Request Under Review
+- Repository: open-feature/python-sdk
+- Language: Python
+- PR Number: #577
+- Title: feat: add logging hook
+- Base Commit: ade3870dcd734722df357a11771bfc584f128093
+- Review Commit: c39bf7a60ce9214d4d47ce055e77f311b49825ee
+
+## Unified Diff
+```diff
+diff --git a/README.md b/README.md
+index ccec068..09e8dee 100644
+--- a/README.md
++++ b/README.md
+@@ -190,6 +190,17 @@ client.get_boolean_flag("my-flag", False, flag_evaluation_options=options)
+ 
+ The OpenFeature SDK logs to the `openfeature` logger using the `logging` package from the Python Standard Library.
+ 
++#### Logging Hook
++
++The Python SDK includes a `LoggingHook`, which logs detailed information at key points during flag evaluation, using the `logging` package. This hook can be particularly helpful for troubleshooting and debugging; simply attach it at the global, client or invocation level and ensure your log level is set to "debug".
++
++```python
++from openfeature import api
++from openfeature.hook.logging_hook import LoggingHook
++
++api.add_hooks([LoggingHook()])
++```
++
+ ### Domains
+ 
+ Clients can be assigned to a domain.
+diff --git a/openfeature/hook/logging_hook.py b/openfeature/hook/logging_hook.py
+new file mode 100644
+index 0000000..00294b7
+--- /dev/null
++++ b/openfeature/hook/logging_hook.py
+@@ -0,0 +1,68 @@
++import json
++import logging
++from dataclasses import asdict
++
++from openfeature.evaluation_context import EvaluationContext
++from openfeature.exception import ErrorCode, OpenFeatureError
++from openfeature.flag_evaluation import FlagEvaluationDetails, FlagValueType
++from openfeature.hook import Hook, HookContext, HookHints
++
++
++class LoggingHook(Hook):
++    def __init__(
++        self,
++        include_evaluation_context: bool = False,
++        logger: logging.Logger | None = None,
++    ):
++        self.logger = logger or logging.getLogger("openfeature")
++        self.include_evaluation_context = include_evaluation_context
++
++    def _build_args(self, hook_context: HookContext, stage: str) -> dict:
++        args = {
++            "domain": hook_context.client_metadata.domain
++            if hook_context.client_metadata
++            else None,
++            "provider_name": hook_context.provider_metadata.name
++            if hook_context.provider_metadata
++            else None,
++            "flag_key": hook_context.flag_key,
++            "default_value": hook_context.default_value,
++            "stage": stage,
++        }
++        if self.include_evaluation_context:
++            args["evaluation_context"] = json.dumps(
++                asdict(hook_context.evaluation_context),
++                default=str,
++            )
++        return args
++
++    def before(
++        self, hook_context: HookContext, hints: HookHints
++    ) -> EvaluationContext | None:
++        args = self._build_args(hook_context, "before")
++        self.logger.debug("Flag evaluation %s", args)
++        return None
++
++    def after(
++        self,
++        hook_context: HookContext,
++        details: FlagEvaluationDetails[FlagValueType],
++        hints: HookHints,
++    ) -> None:
++        args = self._build_args(hook_context, "after")
++        args["reason"] = details.reason
++        args["variant"] = details.variant
++        args["value"] = details.value
++        self.logger.debug("Flag evaluation %s", args)
++
++    def error(
++        self, hook_context: HookContext, exception: Exception, hints: HookHints
++    ) -> None:
++        args = self._build_args(hook_context, "error")
++        if isinstance(exception, OpenFeatureError):
++            args["error_code"] = exception.error_code
++            args["error_message"] = exception.error_message
++        else:
++            args["error_code"] = ErrorCode.GENERAL
++            args["error_message"] = str(exception)
++        self.logger.error("Flag evaluation %s", args)
+diff --git a/tests/hook/test_logging_hook.py b/tests/hook/test_logging_hook.py
+new file mode 100644
+index 0000000..c3cd09a
+--- /dev/null
++++ b/tests/hook/test_logging_hook.py
+@@ -0,0 +1,197 @@
++from unittest.mock import MagicMock
++
++import pytest
++
++from openfeature.client import ClientMetadata
++from openfeature.evaluation_context import EvaluationContext
++from openfeature.exception import ErrorCode, FlagNotFoundError
++from openfeature.flag_evaluation import FlagEvaluationDetails, FlagType
++from openfeature.hook.logging_hook import HookContext, LoggingHook
++from openfeature.provider.metadata import Metadata
++
++
++@pytest.fixture()
++def hook_context():
++    return HookContext(
++        flag_key="my-flag",
++        flag_type=FlagType.BOOLEAN,
++        default_value=False,
++        evaluation_context=EvaluationContext("user-1", {"env": "prod"}),
++        client_metadata=ClientMetadata(domain="my-domain"),
++        provider_metadata=Metadata(name="my-provider"),
++    )
++
++
++def test_before_calls_debug_with_stage(hook_context):
++    mock_logger = MagicMock()
++    hook = LoggingHook(logger=mock_logger)
++    hook.before(hook_context, hints={})
++    mock_logger.debug.assert_called_with(
++        "Flag evaluation %s",
++        {
++            "stage": "before",
++            "flag_key": "my-flag",
++            "default_value": False,
++            "domain": "my-domain",
++            "provider_name": "my-provider",
++        },
++    )
++
++
++def test_after_calls_debug_with_stage(hook_context):
++    mock_logger = MagicMock()
++    hook = LoggingHook(logger=mock_logger)
++    details = FlagEvaluationDetails(
++        flag_key="my-flag",
++        value=True,
++        variant="on",
++        reason="STATIC",
++    )
++    hook.after(hook_context, details, hints={})
++
++    mock_logger.debug.assert_called_with(
++        "Flag evaluation %s",
++        {
++            "stage": "after",
++            "flag_key": "my-flag",
++            "default_value": False,
++            "domain": "my-domain",
++            "provider_name": "my-provider",
++            "reason": "STATIC",
++            "variant": "on",
++            "value": True,
++        },
++    )
++
++
++def test_after_calls_debug_with_evaluation_context(hook_context):
++    mock_logger = MagicMock()
++    hook = LoggingHook(logger=mock_logger, include_evaluation_context=True)
++    details = FlagEvaluationDetails(
++        flag_key="my-flag",
++        value=True,
++        variant="on",
++        reason="STATIC",
++    )
++    hook.after(hook_context, details, hints={})
++
++    mock_logger.debug.assert_called_with(
++        "Flag evaluation %s",
++        {
++            "stage": "after",
++            "flag_key": "my-flag",
++            "default_value": False,
++            "domain": "my-domain",
++            "provider_name": "my-provider",
++            "reason": "STATIC",
++            "variant": "on",
++            "value": True,
++            "evaluation_context": '{"targeting_key": "user-1", "attributes": {"env": "prod"}}',
++        },
++    )
++
++
++def test_error_calls_error_log(hook_context):
++    mock_logger = MagicMock()
++    hook = LoggingHook(logger=mock_logger)
++    exception = Exception("something went wrong")
++    hook.error(hook_context, exception, hints={})
++
++    mock_logger.error.assert_called_with(
++        "Flag evaluation %s",
++        {
++            "stage": "error",
++            "flag_key": "my-flag",
++            "default_value": False,
++            "domain": "my-domain",
++            "provider_name": "my-provider",
++            "error_code": ErrorCode.GENERAL,
++            "error_message": "something went wrong",
++        },
++    )
++
++
++def test_error_extracts_error_code_from_open_feature_error(hook_context):
++    mock_logger = MagicMock()
++    hook = LoggingHook(logger=mock_logger)
++    exception = FlagNotFoundError("flag not found")
++    hook.error(hook_context, exception, hints={})
++
++    mock_logger.error.assert_called_with(
++        "Flag evaluation %s",
++        {
++            "stage": "error",
++            "flag_key": "my-flag",
++            "default_value": False,
++            "domain": "my-domain",
++            "provider_name": "my-provider",
++            "error_code": ErrorCode.FLAG_NOT_FOUND,
++            "error_message": "flag not found",
++        },
++    )
++
++
++def test_build_args_without_metadata():
++    hook = LoggingHook()
++    ctx = HookContext(
++        flag_key="flag",
++        flag_type=FlagType.STRING,
++        default_value="default",
++        evaluation_context=EvaluationContext(None, {}),
++        client_metadata=None,
++        provider_metadata=None,
++    )
++    result = hook._build_args(ctx, "before")
++    assert result == {
++        "flag_key": "flag",
++        "default_value": "default",
++        "domain": None,
++        "provider_name": None,
++        "stage": "before",
++    }
++
++
++def test_build_args_excludes_evaluation_context_by_default(hook_context):
++    hook = LoggingHook()
++    result = hook._build_args(hook_context, "before")
++    assert result == {
++        "flag_key": "my-flag",
++        "default_value": False,
++        "domain": "my-domain",
++        "provider_name": "my-provider",
++        "stage": "before",
++    }
++
++
++def test_build_args_includes_evaluation_context_when_enabled(hook_context):
++    hook = LoggingHook(include_evaluation_context=True)
++    result = hook._build_args(hook_context, "after")
++    assert result == {
++        "flag_key": "my-flag",
++        "default_value": False,
++        "domain": "my-domain",
++        "provider_name": "my-provider",
++        "evaluation_context": '{"targeting_key": "user-1", "attributes": {"env": "prod"}}',
++        "stage": "after",
++    }
++
++
++def test_error_calls_error_log_with_evaluation_context(hook_context):
++    mock_logger = MagicMock()
++    hook = LoggingHook(logger=mock_logger, include_evaluation_context=True)
++    exception = Exception("something went wrong")
++    hook.error(hook_context, exception, hints={})
++
++    mock_logger.error.assert_called_with(
++        "Flag evaluation %s",
++        {
++            "stage": "error",
++            "flag_key": "my-flag",
++            "default_value": False,
++            "domain": "my-domain",
++            "provider_name": "my-provider",
++            "evaluation_context": '{"targeting_key": "user-1", "attributes": {"env": "prod"}}',
++            "error_code": ErrorCode.GENERAL,
++            "error_message": "something went wrong",
++        },
++    )
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `README.md` (at c39bf7a60ce9)
+```
+    1 | <!-- markdownlint-disable MD033 -->
+    2 | <!-- x-hide-in-docs-start -->
+    3 | <p align="center">
+    4 |   <picture>
+    5 |     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/open-feature/community/0e23508c163a6a1ac8c0ced3e4bd78faafe627c7/assets/logo/horizontal/white/openfeature-horizontal-white.svg" />
+    6 |     <img align="center" alt="OpenFeature Logo" src="https://raw.githubusercontent.com/open-feature/community/0e23508c163a6a1ac8c0ced3e4bd78faafe627c7/assets/logo/horizontal/black/openfeature-horizontal-black.svg" />
+    7 |   </picture>
+    8 | </p>
+    9 | 
+   10 | <h2 align="center">OpenFeature Python SDK</h2>
+   11 | 
+   12 | <!-- x-hide-in-docs-end -->
+   13 | <!-- The 'github-badges' class is used in the docs -->
+   14 | <p align="center" class="github-badges">
+   15 | 
+   16 |   <a href="https://github.com/open-feature/spec/releases/tag/v0.8.0">
+   17 |     <img alt="Specification" src="https://img.shields.io/static/v1?label=Specification&message=v0.8.0&color=red&style=for-the-badge" />
+   18 |   </a>
+   19 | 
+   20 |   <!-- x-release-please-start-version -->
+   21 | 
+   22 |   <a href="https://github.com/open-feature/python-sdk/releases/tag/v0.8.4">
+   23 |     <img alt="Latest version" src="https://img.shields.io/static/v1?label=release&message=v0.8.4&color=blue&style=for-the-badge" />
+   24 |   </a>
+   25 | 
+   26 |   <!-- x-release-please-end -->
+   27 |   <br/>
+   28 |   <a href="https://github.com/open-feature/python-sdk/actions/workflows/merge.yml">
+   29 |     <img alt="Build status" src="https://github.com/open-feature/python-sdk/actions/workflows/build.yml/badge.svg" />
+   30 |   </a>
+   31 | 
+   32 |   <a href="https://codecov.io/gh/open-feature/python-sdk">
+   33 |     <img alt="Codecov" src="https://codecov.io/gh/open-feature/python-sdk/branch/main/graph/badge.svg?token=FQ1I444HB3" />
+   34 |   </a>
+   35 | 
+   36 |   <a href="https://www.python.org/downloads/">
+   37 |     <img alt="Min python version" src="https://img.shields.io/badge/python->=3.10-blue.svg" />
+   38 |   </a>
+   39 | 
+   40 |   <a href="https://www.repostatus.org/#wip">
+   41 |     <img alt="Repo status" src="https://www.repostatus.org/badges/latest/wip.svg" />
+   42 |   </a>
+   43 | </p>
+   44 | <!-- x-hide-in-docs-start -->
+   45 | 
+   46 | [OpenFeature](https://openfeature.dev) is an open specification that provides a vendor-agnostic, community-driven API for feature flagging that works with your favorite feature flag management tool.
+   47 | 
+   48 | <!-- x-hide-in-docs-end -->
+   49 | 
+   50 | ## 🚀 Quick start
+   51 | 
+   52 | ### Requirements
+   53 | 
+   54 | - Python 3.10+
+   55 | 
+   56 | ### Install
+   57 | 
+   58 | <!---x-release-please-start-version-->
+   59 | 
+   60 | #### Pip install
+   61 | 
+   62 | ```bash
+   63 | pip install openfeature-sdk==0.8.4
+   64 | ```
+   65 | 
+   66 | #### requirements.txt
+   67 | 
+   68 | ```bash
+   69 | openfeature-sdk==0.8.4
+   70 | ```
+   71 | 
+   72 | ```python
+   73 | pip install -r requirements.txt
+   74 | ```
+   75 | 
+   76 | <!---x-release-please-end-->
+   77 | 
+   78 | ### Usage
+   79 | 
+   80 | ```python
+   81 | from openfeature import api
+   82 | from openfeature.provider.in_memory_provider import InMemoryFlag, InMemoryProvider
+   83 | 
+   84 | # flags defined in memory
+   85 | my_flags = {
+   86 |   "v2_enabled": InMemoryFlag("on", {"on": True, "off": False})
+   87 | }
+   88 | 
+   89 | # configure a provider
+   90 | api.set_provider(InMemoryProvider(my_flags))
+   91 | 
+   92 | # create a client
+   93 | client = api.get_client()
+   94 | 
+   95 | # get a bool flag value
+   96 | flag_value = client.get_boolean_value("v2_enabled", False)
+   97 | print("Value: " + str(flag_value))
+   98 | ```
+   99 | 
+  100 | ## 🌟 Features
+  101 | 
+  102 | | Status | Features                                                            | Description                                                                                                                           |
+  103 | |--------|---------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------|
+  104 | | ✅      | [Providers](#providers)                                             | Integrate with a commercial, open source, or in-house feature management tool.                                                        |
+  105 | | ✅      | [Targeting](#targeting)                                             | Contextually-aware flag evaluation using [evaluation context](https://openfeature.dev/docs/reference/concepts/evaluation-context).    |
+  106 | | ✅      | [Hooks](#hooks)                                                     | Add functionality to various stages of the flag evaluation life-cycle.                                                                |
+  107 | | ✅      | [Logging](#logging)                                                 | Integrate with popular logging packages.                                                                                              |
+  108 | | ✅      | [Domains](#domains)                                                 | Logically bind clients with providers.                                                                                                |
+  109 | | ✅      | [Eventing](#eventing)                                               | React to state changes in the provider or flag management system.                                                                     |
+  110 | | ✅      | [Shutdown](#shutdown)                                               | Gracefully clean up a provider during application shutdown.                                                                           |
+  111 | | ✅      | [Transaction Context Propagation](#transaction-context-propagation) | Set a specific [evaluation context](https://openfeature.dev/docs/reference/concepts/evaluation-context) for a transaction (e.g. an HTTP request or a thread) |
+  112 | | ✅      | [Extending](#extending)                                             | Extend OpenFeature with custom providers and hooks.                                                                                   |
+  113 | 
+  114 | <sub>Implemented: ✅ | In-progress: ⚠️ | Not implemented yet: ❌</sub>
+  115 | 
+  116 | ### Providers
+  117 | 
+  118 | [Providers](https://openfeature.dev/docs/reference/concepts/provider) are an abstraction between a flag management system and the OpenFeature SDK.
+  119 | Look [here](https://openfeature.dev/ecosystem/?instant_search%5BrefinementList%5D%5Btype%5D%5B0%5D=Provider&instant_search%5BrefinementList%5D%5Btechnology%5D%5B0%5D=Python) for a complete list of available providers.
+  120 | If the provider you're looking for hasn't been created yet, see the [develop a provider](#develop-a-provider) section to learn how to build it yourself.
+  121 | 
+  122 | Once you've added a provider as a dependency, it can be registered with OpenFeature like this:
+  123 | 
+  124 | ```python
+  125 | from openfeature import api
+  126 | from openfeature.provider.no_op_provider import NoOpProvider
+  127 | 
+  128 | api.set_provider(NoOpProvider())
+  129 | open_feature_client = api.get_client()
+  130 | ```
+  131 | 
+  132 | In some situations, it may be beneficial to register multiple providers in the same application.
+  133 | This is possible using [domains](#domains), which is covered in more detail below.
+  134 | 
+  135 | ### Targeting
+  136 | 
+  137 | Sometimes, the value of a flag must consider some dynamic criteria about the application or user, such as the user's location, IP, email address, or the server's location.
+  138 | In OpenFeature, we refer to this as [targeting](https://openfeature.dev/specification/glossary#targeting).
+  139 | If the flag management system you're using supports targeting, you can provide the input data using the [evaluation context](https://openfeature.dev/docs/reference/concepts/evaluation-context).
+  140 | 
+  141 | ```python
+  142 | from openfeature.api import (
+  143 |     get_client,
+  144 |     get_provider,
+  145 |     set_provider,
+  146 |     get_evaluation_context,
+  147 |     set_evaluation_context,
+  148 | )
+  149 | 
+  150 | global_context = EvaluationContext(
+  151 |     targeting_key="targeting_key1", attributes={"application": "value1"}
+  152 | )
+  153 | request_context = EvaluationContext(
+  154 |     targeting_key="targeting_key2", attributes={"email": request.form['email']}
+  155 | )
+  156 | 
+  157 | ## set global context
+  158 | set_evaluation_context(global_context)
+  159 | 
+  160 | # merge second context
+  161 | client = get_client(name="No-op Provider")
+  162 | client.get_string_value("email", "fallback", request_context)
+  163 | ```
+  164 | 
+  165 | ### Hooks
+  166 | 
+  167 | [Hooks](https://openfeature.dev/docs/reference/concepts/hooks) allow for custom logic to be added at well-defined points of the flag evaluation life-cycle.
+  168 | Look [here](https://openfeature.dev/ecosystem/?instant_search%5BrefinementList%5D%5Btype%5D%5B0%5D=Hook&instant_search%5BrefinementList%5D%5Btechnology%5D%5B0%5D=Python) for a complete list of available hooks.
+  169 | If the hook you're looking for hasn't been created yet, see the [develop a hook](#develop-a-hook) section to learn how to build it yourself.
+  170 | 
+  171 | Once you've added a hook as a dependency, it can be registered at the global, client, or flag invocation level.
+  172 | 
+  173 | ```python
+  174 | from openfeature.api import add_hooks
+  175 | from openfeature.flag_evaluation import FlagEvaluationOptions
+  176 | 
+  177 | # set global hooks at the API-level
+  178 | add_hooks([MyHook()])
+  179 | 
+  180 | # or configure them in the client
+  181 | client = OpenFeatureClient()
+  182 | client.add_hooks([MyHook()])
+  183 | 
+  184 | # or at the invocation-level
+  185 | options = FlagEvaluationOptions(hooks=[MyHook()])
+  186 | client.get_boolean_flag("my-flag", False, flag_evaluation_options=options)
+  187 | ```
+  188 | 
+  189 | ### Logging
+  190 | 
+  191 | The OpenFeature SDK logs to the `openfeature` logger using the `logging` package from the Python Standard Library.
+  192 | 
+  193 | #### Logging Hook
+  194 | 
+  195 | The Python SDK includes a `LoggingHook`, which logs detailed information at key points during flag evaluation, using the `logging` package. This hook can be particularly helpful for troubleshooting and debugging; simply attach it at the global, client or invocation level and ensure your log level is set to "debug".
+  196 | 
+  197 | ```python
+  198 | from openfeature import api
+  199 | from openfeature.hook.logging_hook import LoggingHook
+  200 | 
+  201 | api.add_hooks([LoggingHook()])
+  202 | ```
+  203 | 
+  204 | ### Domains
+  205 | 
+  206 | Clients can be assigned to a domain.
+  207 | A domain is a logical identifier which can be used to associate clients with a particular provider.
+  208 | If a domain has no associated provider, the global provider is used.
+  209 | 
+  210 | ```python
+  211 | from openfeature import api
+  212 | 
+  213 | # Registering the default provider
+  214 | api.set_provider(MyProvider());
+  215 | # Registering a provider to a domain
+  216 | api.set_provider(MyProvider(), "my-domain");
+  217 | 
+  218 | # A client bound to the default provider
+  219 | default_client = api.get_client();
+  220 | # A client bound to the MyProvider provider
+  221 | domain_scoped_client = api.get_client("my-domain");
+  222 | ```
+  223 | 
+  224 | Domains can be defined on a provider during registration.
+  225 | For more details, please refer to the [providers](#providers) section.
+  226 | 
+  227 | ### Eventing
+  228 | 
+  229 | Events allow you to react to state changes in the provider or underlying flag management system, such as flag definition changes, provider readiness, or error conditions. Initialization events (PROVIDER_READY on success, PROVIDER_ERROR on failure) are dispatched for every provider. Some providers support additional events, such as PROVIDER_CONFIGURATION_CHANGED.
+  230 | 
+  231 | Please refer to the documentation of the provider you're using to see what events are supported.
+  232 | 
+  233 | ```python
+  234 | from openfeature import api
+  235 | from openfeature.provider import ProviderEvent
+  236 | 
+  237 | def on_provider_ready(event_details: EventDetails):
+  238 |     print(f"Provider {event_details.provider_name} is ready")
+  239 | 
+  240 | api.add_handler(ProviderEvent.PROVIDER_READY, on_provider_ready)
+  241 | 
+  242 | client = api.get_client()
+  243 | 
+  244 | def on_provider_ready(event_details: EventDetails):
+  245 |     print(f"Provider {event_details.provider_name} is ready")
+  246 | 
+  247 | client.add_handler(ProviderEvent.PROVIDER_READY, on_provider_ready)
+  248 | ```
+  249 | 
+  250 | ### Transaction Context Propagation
+  251 | 
+  252 | Transaction context is a container for transaction-specific evaluation context (e.g. user id, user agent, IP).
+  253 | Transaction context can be set where specific data is available (e.g. an auth service or request handler) and by using the transaction context propagator it will automatically be applied to all flag evaluations within a transaction (e.g. a request or thread).
+  254 | 
+  255 | You can implement a different transaction context propagator by implementing the `TransactionContextPropagator` class exported by the OpenFeature SDK.
+  256 | In most cases you can use `ContextVarsTransactionContextPropagator` as it works for `threads` and `asyncio` using [Context Variables](https://peps.python.org/pep-0567/).
+  257 | 
+  258 | The following example shows a **multithreaded** Flask application using transaction context propagation to propagate the request ip and user id into request scoped transaction context.
+  259 | 
+  260 | ```python
+  261 | from flask import Flask, request
+  262 | from openfeature import api
+  263 | from openfeature.evaluation_context import EvaluationContext
+  264 | from openfeature.transaction_context import ContextVarsTransactionContextPropagator
+  265 | 
+  266 | # Initialize the Flask app
+  267 | app = Flask(__name__)
+  268 | 
+  269 | # Set the transaction context propagator
+  270 | api.set_transaction_context_propagator(ContextVarsTransactionContextPropagator())
+  271 | 
+  272 | # Middleware to set the transaction context
+  273 | # You can call api.set_transaction_context anywhere you have information,
+  274 | # you want to have available in the code-paths below the current one.
+  275 | @app.before_request
+  276 | def set_request_transaction_context():
+  277 |   ip = request.headers.get("X-Forwarded-For", request.remote_addr)
+  278 |   user_id = request.headers.get("User-Id")  # Assuming we're getting the user ID from a header
+  279 |   evaluation_context = EvaluationContext(targeting_key=user_id, attributes={"ipAddress": ip})
+  280 |   api.set_transaction_context(evaluation_context)
+  281 | 
+  282 | def create_response() -> str:
+  283 |   # This method can be anywhere in our code.
+  284 |   # The feature flag evaluation will automatically contain the transaction context merged with other context
+  285 |   new_response = api.get_client().get_string_value("response-message", "Hello User!")
+  286 |   return f"Message from server: {new_response}"
+  287 | 
+  288 | # Example route where we use the transaction context
+  289 | @app.route('/greeting')
+  290 | def some_endpoint():
+  291 |   return create_response()
+  292 | ```
+  293 | 
+  294 | This also works for asyncio based implementations e.g. FastApi as seen in the following example:
+  295 | 
+  296 | ```python
+  297 | from fastapi import FastAPI, Request
+  298 | from openfeature import api
+  299 | from openfeature.evaluation_context import EvaluationContext
+  300 | from openfeature.transaction_context import ContextVarsTransactionContextPropagator
+  301 | 
+  302 | # Initialize the FastAPI app
+  303 | app = FastAPI()
+  304 | 
+  305 | # Set the transaction context propagator
+  306 | api.set_transaction_context_propagator(ContextVarsTransactionContextPropagator())
+  307 | 
+  308 | # Middleware to set the transaction context
+  309 | @app.middleware("http")
+  310 | async def set_request_transaction_context(request: Request, call_next):
+  311 |     ip = request.headers.get("X-Forwarded-For", request.client.host)
+  312 |     user_id = request.headers.get("User-Id")  # Assuming we're getting the user ID from a header
+  313 |     evaluation_context = EvaluationContext(targeting_key=user_id, attributes={"ipAddress": ip})
+  314 |     api.set_transaction_context(evaluation_context)
+  315 |     response = await call_next(request)
+  316 |     return response
+  317 | 
+  318 | def create_response() -> str:
+  319 |     # This method can be located anywhere in our code.
+  320 |     # The feature flag evaluation will automatically include the transaction context merged with other context.
+  321 |     new_response = api.get_client().get_string_value("response-message", "Hello User!")
+  322 |     return f"Message from server: {new_response}"
+  323 | 
+  324 | # Example route where we use the transaction context
+  325 | @app.get('/greeting')
+  326 | async def some_endpoint():
+  327 |     return create_response()
+  328 | ```
+  329 | 
+  330 | ### Asynchronous Feature Retrieval
+  331 | 
+  332 | The OpenFeature API supports asynchronous calls, enabling non-blocking feature evaluations for improved performance, especially useful in concurrent or latency-sensitive scenarios. If a provider *hasn't* implemented asynchronous calls, the client can still be used asynchronously, but calls will be blocking (synchronous).
+  333 | 
+  334 | ```python
+  335 | import asyncio
+  336 | from openfeature import api
+  337 | from openfeature.provider.in_memory_provider import InMemoryFlag, InMemoryProvider
+  338 | 
+  339 | my_flags = { "v2_enabled": InMemoryFlag("on", {"on": True, "off": False}) }
+  340 | api.set_provider(InMemoryProvider(my_flags))
+  341 | client = api.get_client()
+  342 | flag_value = await client.get_boolean_value_async("v2_enabled", False) # API calls are suffixed by _async
+  343 | 
+  344 | print("Value: " + str(flag_value))
+  345 | ```
+  346 | 
+  347 | See the [develop a provider](#develop-a-provider) for how to support asynchronous functionality in providers.
+  348 | 
+  349 | ### Shutdown
+  350 | 
+  351 | The OpenFeature API provides a shutdown function to perform a cleanup of all registered providers. This should only be called when your application is in the process of shutting down.
+  352 | 
+  353 | ```python
+  354 | from openfeature import api
+  355 | 
+  356 | api.shutdown()
+  357 | ```
+  358 | 
+  359 | ## Extending
+  360 | 
+  361 | ### Develop a provider
+  362 | 
+  363 | To develop a provider, you need to create a new project and include the OpenFeature SDK as a dependency.
+  364 | This can be a new repository or included in [the existing contrib repository](https://github.com/open-feature/python-sdk-contrib) available under the OpenFeature organization.
+  365 | You’ll then need to write the provider by implementing the `AbstractProvider` class exported by the OpenFeature SDK.
+  366 | 
+  367 | ```python
+  368 | from typing import List, Optional, Union
+  369 | 
+  370 | from openfeature.evaluation_context import EvaluationContext
+  371 | from openfeature.flag_evaluation import FlagResolutionDetails
+  372 | from openfeature.hook import Hook
+  373 | from openfeature.provider import AbstractProvider, Metadata
+  374 | 
+  375 | class MyProvider(AbstractProvider):
+  376 |     def get_metadata(self) -> Metadata:
+  377 |         ...
+  378 | 
+  379 |     def get_provider_hooks(self) -> List[Hook]:
+  380 |         return []
+  381 | 
+  382 |     def resolve_boolean_details(
+  383 |         self,
+  384 |         flag_key: str,
+  385 |         default_value: bool,
+  386 |         evaluation_context: Optional[EvaluationContext] = None,
+  387 |     ) -> FlagResolutionDetails[bool]:
+  388 |         ...
+  389 | 
+  390 |     def resolve_string_details(
+  391 |         self,
+  392 |         flag_key: str,
+  393 |         default_value: str,
+  394 |         evaluation_context: Optional[EvaluationContext] = None,
+  395 |     ) -> FlagResolutionDetails[str]:
+  396 |         ...
+  397 | 
+  398 |     def resolve_integer_details(
+  399 |         self,
+  400 |         flag_key: str,
+  401 |         default_value: int,
+  402 |         evaluation_context: Optional[EvaluationContext] = None,
+  403 |     ) -> FlagResolutionDetails[int]:
+  404 |         ...
+  405 | 
+  406 |     def resolve_float_details(
+  407 |         self,
+  408 |         flag_key: str,
+  409 |         default_value: float,
+  410 |         evaluation_context: Optional[EvaluationContext] = None,
+  411 |     ) -> FlagResolutionDetails[float]:
+  412 |         ...
+  413 | 
+  414 |     def resolve_object_details(
+  415 |         self,
+  416 |         flag_key: str,
+  417 |         default_value: Union[dict, list],
+  418 |         evaluation_context: Optional[EvaluationContext] = None,
+  419 |     ) -> FlagResolutionDetails[Union[dict, list]]:
+  420 |         ...
+  421 | ```
+  422 | 
+  423 | Providers can also be extended to support async functionality.
+  424 | To support add asynchronous calls to a provider:
+  425 | 
+  426 | - Implement the `AbstractProvider` as shown above.
+  427 | - Define asynchronous calls for each data type.
+  428 | 
+  429 | ```python
+  430 | class MyProvider(AbstractProvider):
+  431 |     ...
+  432 |     async def resolve_boolean_details_async(
+  433 |         self,
+  434 |         flag_key: str,
+  435 |         default_value: bool,
+  436 |         evaluation_context: Optional[EvaluationContext] = None,
+  437 |     ) -> FlagResolutionDetails[bool]:
+  438 |         ...
+  439 | 
+  440 |     async def resolve_string_details_async(
+  441 |         self,
+  442 |         flag_key: str,
+  443 |         default_value: str,
+  444 |         evaluation_context: Optional[EvaluationContext] = None,
+  445 |     ) -> FlagResolutionDetails[str]:
+  446 |         ...
+  447 | 
+  448 |     async def resolve_integer_details_async(
+  449 |         self,
+  450 |         flag_key: str,
+  451 |         default_value: int,
+  452 |         evaluation_context: Optional[EvaluationContext] = None,
+  453 |     ) -> FlagResolutionDetails[int]:
+  454 |         ...
+  455 | 
+  456 |     async def resolve_float_details_async(
+  457 |         self,
+  458 |         flag_key: str,
+  459 |         default_value: float,
+  460 |         evaluation_context: Optional[EvaluationContext] = None,
+  461 |     ) -> FlagResolutionDetails[float]:
+  462 |         ...
+  463 | 
+  464 |     async def resolve_object_details_async(
+  465 |         self,
+  466 |         flag_key: str,
+  467 |         default_value: Union[dict, list],
+  468 |         evaluation_context: Optional[EvaluationContext] = None,
+  469 |     ) -> FlagResolutionDetails[Union[dict, list]]:
+  470 |         ...
+  471 | 
+  472 | ```
+  473 | 
+  474 | > Built a new provider? [Let us know](https://github.com/open-feature/openfeature.dev/issues/new?assignees=&labels=provider&projects=&template=document-provider.yaml&title=%5BProvider%5D%3A+) so we can add it to the docs!
+  475 | 
+  476 | ### Develop a hook
+  477 | 
+  478 | To develop a hook, you need to create a new project and include the OpenFeature SDK as a dependency.
+  479 | This can be a new repository or included in [the existing contrib repository](https://github.com/open-feature/python-sdk-contrib) available under the OpenFeature organization.
+  480 | Implement your own hook by creating a hook that inherits from the `Hook` class.
+  481 | Any of the evaluation life-cycle stages (`before`/`after`/`error`/`finally_after`) can be override to add the desired business logic.
+  482 | 
+  483 | ```python
+  484 | from openfeature.hook import Hook
+  485 | 
+  486 | class MyHook(Hook):
+  487 |     def after(self, hook_context: HookContext, details: FlagEvaluationDetails, hints: dict):
+  488 |         print("This runs after the flag has been evaluated")
+  489 | 
+  490 | ```
+  491 | 
+  492 | > Built a new hook? [Let us know](https://github.com/open-feature/openfeature.dev/issues/new?assignees=&labels=hook&projects=&template=document-hook.yaml&title=%5BHook%5D%3A+) so we can add it to the docs!
+  493 | 
+  494 | <!-- x-hide-in-docs-start -->
+  495 | 
+  496 | ## ⭐️ Support the project
+  497 | 
+  498 | - Give this repo a ⭐️!
+  499 | - Follow us on social media:
+  500 |   - Twitter: [@openfeature](https://twitter.com/openfeature)
+  501 |   - LinkedIn: [OpenFeature](https://www.linkedin.com/company/openfeature/)
+  502 | - Join us on [Slack](https://cloud-native.slack.com/archives/C0344AANLA1)
+  503 | - For more, check out our [community page](https://openfeature.dev/community/)
+  504 | 
+  505 | ## 🤝 Contributing
+  506 | 
+  507 | Interested in contributing? Great, we'd love your help! To get started, take a look at the [CONTRIBUTING](CONTRIBUTING.md) guide.
+  508 | 
+  509 | ### Thanks to everyone who has already contributed
+  510 | 
+  511 | <a href="https://github.com/open-feature/python-sdk/graphs/contributors">
+  512 |   <img src="https://contrib.rocks/image?repo=open-feature/python-sdk" alt="Pictures of the folks who have contributed to the project" />
+  513 | </a>
+  514 | 
+  515 | Made with [contrib.rocks](https://contrib.rocks).
+  516 | 
+  517 | <!-- x-hide-in-docs-end -->
+```
+
+### File: `openfeature/hook/logging_hook.py` (at c39bf7a60ce9)
+```
+    1 | import json
+    2 | import logging
+    3 | from dataclasses import asdict
+    4 | 
+    5 | from openfeature.evaluation_context import EvaluationContext
+    6 | from openfeature.exception import ErrorCode, OpenFeatureError
+    7 | from openfeature.flag_evaluation import FlagEvaluationDetails, FlagValueType
+    8 | from openfeature.hook import Hook, HookContext, HookHints
+    9 | 
+   10 | 
+   11 | class LoggingHook(Hook):
+   12 |     def __init__(
+   13 |         self,
+   14 |         include_evaluation_context: bool = False,
+   15 |         logger: logging.Logger | None = None,
+   16 |     ):
+   17 |         self.logger = logger or logging.getLogger("openfeature")
+   18 |         self.include_evaluation_context = include_evaluation_context
+   19 | 
+   20 |     def _build_args(self, hook_context: HookContext, stage: str) -> dict:
+   21 |         args = {
+   22 |             "domain": hook_context.client_metadata.domain
+   23 |             if hook_context.client_metadata
+   24 |             else None,
+   25 |             "provider_name": hook_context.provider_metadata.name
+   26 |             if hook_context.provider_metadata
+   27 |             else None,
+   28 |             "flag_key": hook_context.flag_key,
+   29 |             "default_value": hook_context.default_value,
+   30 |             "stage": stage,
+   31 |         }
+   32 |         if self.include_evaluation_context:
+   33 |             args["evaluation_context"] = json.dumps(
+   34 |                 asdict(hook_context.evaluation_context),
+   35 |                 default=str,
+   36 |             )
+   37 |         return args
+   38 | 
+   39 |     def before(
+   40 |         self, hook_context: HookContext, hints: HookHints
+   41 |     ) -> EvaluationContext | None:
+   42 |         args = self._build_args(hook_context, "before")
+   43 |         self.logger.debug("Flag evaluation %s", args)
+   44 |         return None
+   45 | 
+   46 |     def after(
+   47 |         self,
+   48 |         hook_context: HookContext,
+   49 |         details: FlagEvaluationDetails[FlagValueType],
+   50 |         hints: HookHints,
+   51 |     ) -> None:
+   52 |         args = self._build_args(hook_context, "after")
+   53 |         args["reason"] = details.reason
+   54 |         args["variant"] = details.variant
+   55 |         args["value"] = details.value
+   56 |         self.logger.debug("Flag evaluation %s", args)
+   57 | 
+   58 |     def error(
+   59 |         self, hook_context: HookContext, exception: Exception, hints: HookHints
+   60 |     ) -> None:
+   61 |         args = self._build_args(hook_context, "error")
+   62 |         if isinstance(exception, OpenFeatureError):
+   63 |             args["error_code"] = exception.error_code
+   64 |             args["error_message"] = exception.error_message
+   65 |         else:
+   66 |             args["error_code"] = ErrorCode.GENERAL
+   67 |             args["error_message"] = str(exception)
+   68 |         self.logger.error("Flag evaluation %s", args)
+```
+
+### File: `tests/hook/test_logging_hook.py` (at c39bf7a60ce9)
+```
+    1 | from unittest.mock import MagicMock
+    2 | 
+    3 | import pytest
+    4 | 
+    5 | from openfeature.client import ClientMetadata
+    6 | from openfeature.evaluation_context import EvaluationContext
+    7 | from openfeature.exception import ErrorCode, FlagNotFoundError
+    8 | from openfeature.flag_evaluation import FlagEvaluationDetails, FlagType
+    9 | from openfeature.hook.logging_hook import HookContext, LoggingHook
+   10 | from openfeature.provider.metadata import Metadata
+   11 | 
+   12 | 
+   13 | @pytest.fixture()
+   14 | def hook_context():
+   15 |     return HookContext(
+   16 |         flag_key="my-flag",
+   17 |         flag_type=FlagType.BOOLEAN,
+   18 |         default_value=False,
+   19 |         evaluation_context=EvaluationContext("user-1", {"env": "prod"}),
+   20 |         client_metadata=ClientMetadata(domain="my-domain"),
+   21 |         provider_metadata=Metadata(name="my-provider"),
+   22 |     )
+   23 | 
+   24 | 
+   25 | def test_before_calls_debug_with_stage(hook_context):
+   26 |     mock_logger = MagicMock()
+   27 |     hook = LoggingHook(logger=mock_logger)
+   28 |     hook.before(hook_context, hints={})
+   29 |     mock_logger.debug.assert_called_with(
+   30 |         "Flag evaluation %s",
+   31 |         {
+   32 |             "stage": "before",
+   33 |             "flag_key": "my-flag",
+   34 |             "default_value": False,
+   35 |             "domain": "my-domain",
+   36 |             "provider_name": "my-provider",
+   37 |         },
+   38 |     )
+   39 | 
+   40 | 
+   41 | def test_after_calls_debug_with_stage(hook_context):
+   42 |     mock_logger = MagicMock()
+   43 |     hook = LoggingHook(logger=mock_logger)
+   44 |     details = FlagEvaluationDetails(
+   45 |         flag_key="my-flag",
+   46 |         value=True,
+   47 |         variant="on",
+   48 |         reason="STATIC",
+   49 |     )
+   50 |     hook.after(hook_context, details, hints={})
+   51 | 
+   52 |     mock_logger.debug.assert_called_with(
+   53 |         "Flag evaluation %s",
+   54 |         {
+   55 |             "stage": "after",
+   56 |             "flag_key": "my-flag",
+   57 |             "default_value": False,
+   58 |             "domain": "my-domain",
+   59 |             "provider_name": "my-provider",
+   60 |             "reason": "STATIC",
+   61 |             "variant": "on",
+   62 |             "value": True,
+   63 |         },
+   64 |     )
+   65 | 
+   66 | 
+   67 | def test_after_calls_debug_with_evaluation_context(hook_context):
+   68 |     mock_logger = MagicMock()
+   69 |     hook = LoggingHook(logger=mock_logger, include_evaluation_context=True)
+   70 |     details = FlagEvaluationDetails(
+   71 |         flag_key="my-flag",
+   72 |         value=True,
+   73 |         variant="on",
+   74 |         reason="STATIC",
+   75 |     )
+   76 |     hook.after(hook_context, details, hints={})
+   77 | 
+   78 |     mock_logger.debug.assert_called_with(
+   79 |         "Flag evaluation %s",
+   80 |         {
+   81 |             "stage": "after",
+   82 |             "flag_key": "my-flag",
+   83 |             "default_value": False,
+   84 |             "domain": "my-domain",
+   85 |             "provider_name": "my-provider",
+   86 |             "reason": "STATIC",
+   87 |             "variant": "on",
+   88 |             "value": True,
+   89 |             "evaluation_context": '{"targeting_key": "user-1", "attributes": {"env": "prod"}}',
+   90 |         },
+   91 |     )
+   92 | 
+   93 | 
+   94 | def test_error_calls_error_log(hook_context):
+   95 |     mock_logger = MagicMock()
+   96 |     hook = LoggingHook(logger=mock_logger)
+   97 |     exception = Exception("something went wrong")
+   98 |     hook.error(hook_context, exception, hints={})
+   99 | 
+  100 |     mock_logger.error.assert_called_with(
+  101 |         "Flag evaluation %s",
+  102 |         {
+  103 |             "stage": "error",
+  104 |             "flag_key": "my-flag",
+  105 |             "default_value": False,
+  106 |             "domain": "my-domain",
+  107 |             "provider_name": "my-provider",
+  108 |             "error_code": ErrorCode.GENERAL,
+  109 |             "error_message": "something went wrong",
+  110 |         },
+  111 |     )
+  112 | 
+  113 | 
+  114 | def test_error_extracts_error_code_from_open_feature_error(hook_context):
+  115 |     mock_logger = MagicMock()
+  116 |     hook = LoggingHook(logger=mock_logger)
+  117 |     exception = FlagNotFoundError("flag not found")
+  118 |     hook.error(hook_context, exception, hints={})
+  119 | 
+  120 |     mock_logger.error.assert_called_with(
+  121 |         "Flag evaluation %s",
+  122 |         {
+  123 |             "stage": "error",
+  124 |             "flag_key": "my-flag",
+  125 |             "default_value": False,
+  126 |             "domain": "my-domain",
+  127 |             "provider_name": "my-provider",
+  128 |             "error_code": ErrorCode.FLAG_NOT_FOUND,
+  129 |             "error_message": "flag not found",
+  130 |         },
+  131 |     )
+  132 | 
+  133 | 
+  134 | def test_build_args_without_metadata():
+  135 |     hook = LoggingHook()
+  136 |     ctx = HookContext(
+  137 |         flag_key="flag",
+  138 |         flag_type=FlagType.STRING,
+  139 |         default_value="default",
+  140 |         evaluation_context=EvaluationContext(None, {}),
+  141 |         client_metadata=None,
+  142 |         provider_metadata=None,
+  143 |     )
+  144 |     result = hook._build_args(ctx, "before")
+  145 |     assert result == {
+  146 |         "flag_key": "flag",
+  147 |         "default_value": "default",
+  148 |         "domain": None,
+  149 |         "provider_name": None,
+  150 |         "stage": "before",
+  151 |     }
+  152 | 
+  153 | 
+  154 | def test_build_args_excludes_evaluation_context_by_default(hook_context):
+  155 |     hook = LoggingHook()
+  156 |     result = hook._build_args(hook_context, "before")
+  157 |     assert result == {
+  158 |         "flag_key": "my-flag",
+  159 |         "default_value": False,
+  160 |         "domain": "my-domain",
+  161 |         "provider_name": "my-provider",
+  162 |         "stage": "before",
+  163 |     }
+  164 | 
+  165 | 
+  166 | def test_build_args_includes_evaluation_context_when_enabled(hook_context):
+  167 |     hook = LoggingHook(include_evaluation_context=True)
+  168 |     result = hook._build_args(hook_context, "after")
+  169 |     assert result == {
+  170 |         "flag_key": "my-flag",
+  171 |         "default_value": False,
+  172 |         "domain": "my-domain",
+  173 |         "provider_name": "my-provider",
+  174 |         "evaluation_context": '{"targeting_key": "user-1", "attributes": {"env": "prod"}}',
+  175 |         "stage": "after",
+  176 |     }
+  177 | 
+  178 | 
+  179 | def test_error_calls_error_log_with_evaluation_context(hook_context):
+  180 |     mock_logger = MagicMock()
+  181 |     hook = LoggingHook(logger=mock_logger, include_evaluation_context=True)
+  182 |     exception = Exception("something went wrong")
+  183 |     hook.error(hook_context, exception, hints={})
+  184 | 
+  185 |     mock_logger.error.assert_called_with(
+  186 |         "Flag evaluation %s",
+  187 |         {
+  188 |             "stage": "error",
+  189 |             "flag_key": "my-flag",
+  190 |             "default_value": False,
+  191 |             "domain": "my-domain",
+  192 |             "provider_name": "my-provider",
+  193 |             "evaluation_context": '{"targeting_key": "user-1", "attributes": {"env": "prod"}}',
+  194 |             "error_code": ErrorCode.GENERAL,
+  195 |             "error_message": "something went wrong",
+  196 |         },
+  197 |     )
+```
+
+## 1-Hop Related Repository Files (at Review Commit)
+### Related File: `openfeature/provider/in_memory_provider.py` (at c39bf7a60ce9)
+```
+    1 | from __future__ import annotations
+    2 | 
+    3 | import typing
+    4 | from collections.abc import Callable, Mapping, Sequence
+    5 | from dataclasses import dataclass, field
+    6 | 
+    7 | from openfeature._backports.strenum import StrEnum
+    8 | from openfeature.evaluation_context import EvaluationContext
+    9 | from openfeature.exception import ErrorCode
+   10 | from openfeature.flag_evaluation import FlagResolutionDetails, Reason
+   11 | from openfeature.provider import AbstractProvider, Metadata
+   12 | 
+   13 | if typing.TYPE_CHECKING:
+   14 |     from openfeature.flag_evaluation import FlagMetadata, FlagValueType
+   15 |     from openfeature.hook import Hook
+   16 | 
+   17 | PASSED_IN_DEFAULT = "Passed in default"
+   18 | 
+   19 | 
+   20 | @dataclass
+   21 | class InMemoryMetadata(Metadata):
+   22 |     name: str = "In-Memory Provider"
+   23 | 
+   24 | 
+   25 | T_co = typing.TypeVar("T_co", covariant=True)
+   26 | 
+   27 | 
+   28 | @dataclass(frozen=True)
+   29 | class InMemoryFlag(typing.Generic[T_co]):
+   30 |     class State(StrEnum):
+   31 |         ENABLED = "ENABLED"
+   32 |         DISABLED = "DISABLED"
+   33 | 
+   34 |     default_variant: str
+   35 |     variants: dict[str, T_co]
+   36 |     flag_metadata: FlagMetadata = field(default_factory=dict)
+   37 |     state: State = State.ENABLED
+   38 |     context_evaluator: (
+   39 |         Callable[[InMemoryFlag[T_co], EvaluationContext], FlagResolutionDetails[T_co]]
+   40 |         | None
+   41 |     ) = None
+   42 | 
+   43 |     def resolve(
+   44 |         self, evaluation_context: EvaluationContext | None
+   45 |     ) -> FlagResolutionDetails[T_co]:
+   46 |         if self.context_evaluator:
+   47 |             return self.context_evaluator(
+   48 |                 self, evaluation_context or EvaluationContext()
+   49 |             )
+   50 | 
+   51 |         return FlagResolutionDetails(
+   52 |             value=self.variants[self.default_variant],
+   53 |             reason=Reason.STATIC,
+   54 |             variant=self.default_variant,
+   55 |             flag_metadata=self.flag_metadata,
+   56 |         )
+   57 | 
+   58 | 
+   59 | FlagStorage = dict[str, InMemoryFlag[typing.Any]]
+   60 | 
+   61 | V = typing.TypeVar("V")
+   62 | 
+   63 | 
+   64 | class InMemoryProvider(AbstractProvider):
+   65 |     _flags: FlagStorage
+   66 | 
+   67 |     def __init__(self, flags: FlagStorage) -> None:
+   68 |         self._flags = flags.copy()
+   69 | 
+   70 |     def get_metadata(self) -> Metadata:
+   71 |         return InMemoryMetadata()
+   72 | 
+   73 |     def get_provider_hooks(self) -> list[Hook]:
+   74 |         return []
+   75 | 
+   76 |     def resolve_boolean_details(
+   77 |         self,
+   78 |         flag_key: str,
+   79 |         default_value: bool,
+   80 |         evaluation_context: EvaluationContext | None = None,
+   81 |     ) -> FlagResolutionDetails[bool]:
+   82 |         return self._resolve(flag_key, default_value, evaluation_context)
+   83 | 
+   84 |     async def resolve_boolean_details_async(
+   85 |         self,
+   86 |         flag_key: str,
+   87 |         default_value: bool,
+   88 |         evaluation_context: EvaluationContext | None = None,
+   89 |     ) -> FlagResolutionDetails[bool]:
+   90 |         return await self._resolve_async(flag_key, default_value, evaluation_context)
+   91 | 
+   92 |     def resolve_string_details(
+   93 |         self,
+   94 |         flag_key: str,
+   95 |         default_value: str,
+   96 |         evaluation_context: EvaluationContext | None = None,
+   97 |     ) -> FlagResolutionDetails[str]:
+   98 |         return self._resolve(flag_key, default_value, evaluation_context)
+   99 | 
+  100 |     async def resolve_string_details_async(
+  101 |         self,
+  102 |         flag_key: str,
+  103 |         default_value: str,
+  104 |         evaluation_context: EvaluationContext | None = None,
+  105 |     ) -> FlagResolutionDetails[str]:
+  106 |         return await self._resolve_async(flag_key, default_value, evaluation_context)
+  107 | 
+  108 |     def resolve_integer_details(
+  109 |         self,
+  110 |         flag_key: str,
+  111 |         default_value: int,
+  112 |         evaluation_context: EvaluationContext | None = None,
+  113 |     ) -> FlagResolutionDetails[int]:
+  114 |         return self._resolve(flag_key, default_value, evaluation_context)
+  115 | 
+  116 |     async def resolve_integer_details_async(
+  117 |         self,
+  118 |         flag_key: str,
+  119 |         default_value: int,
+  120 |         evaluation_context: EvaluationContext | None = None,
+  121 |     ) -> FlagResolutionDetails[int]:
+  122 |         return await self._resolve_async(flag_key, default_value, evaluation_context)
+  123 | 
+  124 |     def resolve_float_details(
+  125 |         self,
+  126 |         flag_key: str,
+  127 |         default_value: float,
+  128 |         evaluation_context: EvaluationContext | None = None,
+  129 |     ) -> FlagResolutionDetails[float]:
+  130 |         return self._resolve(flag_key, default_value, evaluation_context)
+  131 | 
+  132 |     async def resolve_float_details_async(
+  133 |         self,
+  134 |         flag_key: str,
+  135 |         default_value: float,
+  136 |         evaluation_context: EvaluationContext | None = None,
+  137 |     ) -> FlagResolutionDetails[float]:
+  138 |         return await self._resolve_async(flag_key, default_value, evaluation_context)
+  139 | 
+  140 |     def resolve_object_details(
+  141 |         self,
+  142 |         flag_key: str,
+  143 |         default_value: Sequence[FlagValueType] | Mapping[str, FlagValueType],
+  144 |         evaluation_context: EvaluationContext | None = None,
+  145 |     ) -> FlagResolutionDetails[Sequence[FlagValueType] | Mapping[str, FlagValueType]]:
+  146 |         return self._resolve(flag_key, default_value, evaluation_context)
+  147 | 
+  148 |     async def resolve_object_details_async(
+  149 |         self,
+  150 |         flag_key: str,
+  151 |         default_value: Sequence[FlagValueType] | Mapping[str, FlagValueType],
+  152 |         evaluation_context: EvaluationContext | None = None,
+  153 |     ) -> FlagResolutionDetails[Sequence[FlagValueType] | Mapping[str, FlagValueType]]:
+  154 |         return await self._resolve_async(flag_key, default_value, evaluation_context)
+  155 | 
+  156 |     def _resolve(
+  157 |         self,
+  158 |         flag_key: str,
+  159 |         default_value: V,
+  160 |         evaluation_context: EvaluationContext | None,
+  161 |     ) -> FlagResolutionDetails[V]:
+  162 |         flag = self._flags.get(flag_key)
+  163 |         if flag is None:
+  164 |             return FlagResolutionDetails(
+  165 |                 value=default_value,
+  166 |                 reason=Reason.ERROR,
+  167 |                 error_code=ErrorCode.FLAG_NOT_FOUND,
+  168 |                 error_message=f"Flag '{flag_key}' not found",
+  169 |             )
+  170 |         return flag.resolve(evaluation_context)
+  171 | 
+  172 |     async def _resolve_async(
+  173 |         self,
+  174 |         flag_key: str,
+  175 |         default_value: V,
+  176 |         evaluation_context: EvaluationContext | None,
+  177 |     ) -> FlagResolutionDetails[V]:
+  178 |         return self._resolve(flag_key, default_value, evaluation_context)
+```
+
+### Related File: `openfeature/provider/no_op_provider.py` (at c39bf7a60ce9)
+```
+    1 | from __future__ import annotations
+    2 | 
+    3 | import typing
+    4 | from collections.abc import Mapping, Sequence
+    5 | 
+    6 | from openfeature.flag_evaluation import FlagResolutionDetails, Reason
+    7 | from openfeature.provider import AbstractProvider
+    8 | from openfeature.provider.no_op_metadata import NoOpMetadata
+    9 | 
+   10 | if typing.TYPE_CHECKING:
+   11 |     from openfeature.evaluation_context import EvaluationContext
+   12 |     from openfeature.flag_evaluation import FlagValueType
+   13 |     from openfeature.hook import Hook
+   14 |     from openfeature.provider import Metadata
+   15 | 
+   16 | PASSED_IN_DEFAULT = "Passed in default"
+   17 | 
+   18 | 
+   19 | class NoOpProvider(AbstractProvider):
+   20 |     def get_metadata(self) -> Metadata:
+   21 |         return NoOpMetadata()
+   22 | 
+   23 |     def get_provider_hooks(self) -> list[Hook]:
+   24 |         return []
+   25 | 
+   26 |     def resolve_boolean_details(
+   27 |         self,
+   28 |         flag_key: str,
+   29 |         default_value: bool,
+   30 |         evaluation_context: EvaluationContext | None = None,
+   31 |     ) -> FlagResolutionDetails[bool]:
+   32 |         return FlagResolutionDetails(
+   33 |             value=default_value,
+   34 |             reason=Reason.DEFAULT,
+   35 |             variant=PASSED_IN_DEFAULT,
+   36 |         )
+   37 | 
+   38 |     def resolve_string_details(
+   39 |         self,
+   40 |         flag_key: str,
+   41 |         default_value: str,
+   42 |         evaluation_context: EvaluationContext | None = None,
+   43 |     ) -> FlagResolutionDetails[str]:
+   44 |         return FlagResolutionDetails(
+   45 |             value=default_value,
+   46 |             reason=Reason.DEFAULT,
+   47 |             variant=PASSED_IN_DEFAULT,
+   48 |         )
+   49 | 
+   50 |     def resolve_integer_details(
+   51 |         self,
+   52 |         flag_key: str,
+   53 |         default_value: int,
+   54 |         evaluation_context: EvaluationContext | None = None,
+   55 |     ) -> FlagResolutionDetails[int]:
+   56 |         return FlagResolutionDetails(
+   57 |             value=default_value,
+   58 |             reason=Reason.DEFAULT,
+   59 |             variant=PASSED_IN_DEFAULT,
+   60 |         )
+   61 | 
+   62 |     def resolve_float_details(
+   63 |         self,
+   64 |         flag_key: str,
+   65 |         default_value: float,
+   66 |         evaluation_context: EvaluationContext | None = None,
+   67 |     ) -> FlagResolutionDetails[float]:
+   68 |         return FlagResolutionDetails(
+   69 |             value=default_value,
+   70 |             reason=Reason.DEFAULT,
+   71 |             variant=PASSED_IN_DEFAULT,
+   72 |         )
+   73 | 
+   74 |     def resolve_object_details(
+   75 |         self,
+   76 |         flag_key: str,
+   77 |         default_value: Sequence[FlagValueType] | Mapping[str, FlagValueType],
+   78 |         evaluation_context: EvaluationContext | None = None,
+   79 |     ) -> FlagResolutionDetails[Sequence[FlagValueType] | Mapping[str, FlagValueType]]:
+   80 |         return FlagResolutionDetails(
+   81 |             value=default_value,
+   82 |             reason=Reason.DEFAULT,
+   83 |             variant=PASSED_IN_DEFAULT,
+   84 |         )
+```
+
+### Related File: `openfeature/api.py` (at c39bf7a60ce9)
+```
+    1 | from openfeature import _event_support
+    2 | from openfeature.client import OpenFeatureClient
+    3 | from openfeature.evaluation_context import (
+    4 |     get_evaluation_context,
+    5 |     set_evaluation_context,
+    6 | )
+    7 | from openfeature.event import (
+    8 |     EventHandler,
+    9 |     ProviderEvent,
+   10 | )
+   11 | from openfeature.hook import add_hooks, clear_hooks, get_hooks
+   12 | from openfeature.provider import FeatureProvider
+   13 | from openfeature.provider._registry import provider_registry
+   14 | from openfeature.provider.metadata import Metadata
+   15 | from openfeature.transaction_context import (
+   16 |     get_transaction_context,
+   17 |     set_transaction_context,
+   18 |     set_transaction_context_propagator,
+   19 | )
+   20 | 
+   21 | __all__ = [
+   22 |     "add_handler",
+   23 |     "add_hooks",
+   24 |     "clear_hooks",
+   25 |     "clear_providers",
+   26 |     "get_client",
+   27 |     "get_evaluation_context",
+   28 |     "get_hooks",
+   29 |     "get_provider_metadata",
+   30 |     "get_transaction_context",
+   31 |     "remove_handler",
+   32 |     "set_evaluation_context",
+   33 |     "set_provider",
+   34 |     "set_transaction_context",
+   35 |     "set_transaction_context_propagator",
+   36 |     "shutdown",
+   37 | ]
+   38 | 
+   39 | 
+   40 | def get_client(
+   41 |     domain: str | None = None, version: str | None = None
+   42 | ) -> OpenFeatureClient:
+   43 |     return OpenFeatureClient(domain=domain, version=version)
+   44 | 
+   45 | 
+   46 | def set_provider(provider: FeatureProvider, domain: str | None = None) -> None:
+   47 |     if domain is None:
+   48 |         provider_registry.set_default_provider(provider)
+   49 |     else:
+   50 |         provider_registry.set_provider(domain, provider)
+   51 | 
+   52 | 
+   53 | def clear_providers() -> None:
+   54 |     provider_registry.clear_providers()
+   55 |     _event_support.clear()
+   56 | 
+   57 | 
+   58 | def get_provider_metadata(domain: str | None = None) -> Metadata:
+   59 |     return provider_registry.get_provider(domain).get_metadata()
+   60 | 
+   61 | 
+   62 | def shutdown() -> None:
+   63 |     provider_registry.shutdown()
+   64 | 
+   65 | 
+   66 | def add_handler(event: ProviderEvent, handler: EventHandler) -> None:
+   67 |     _event_support.add_global_handler(event, handler)
+   68 | 
+   69 | 
+   70 | def remove_handler(event: ProviderEvent, handler: EventHandler) -> None:
+   71 |     _event_support.remove_global_handler(event, handler)
+```
+
+### Related File: `openfeature/flag_evaluation.py` (at c39bf7a60ce9)
+```
+    1 | from __future__ import annotations
+    2 | 
+    3 | import typing
+    4 | from collections.abc import Mapping, Sequence
+    5 | from dataclasses import dataclass, field
+    6 | 
+    7 | from openfeature._backports.strenum import StrEnum
+    8 | from openfeature.exception import ErrorCode, OpenFeatureError
+    9 | 
+   10 | if typing.TYPE_CHECKING:  # pragma: no cover
+   11 |     # resolves a circular dependency in type annotations
+   12 |     from openfeature.hook import Hook, HookHints
+   13 | 
+   14 | 
+   15 | __all__ = [
+   16 |     "FlagEvaluationDetails",
+   17 |     "FlagEvaluationOptions",
+   18 |     "FlagMetadata",
+   19 |     "FlagResolutionDetails",
+   20 |     "FlagType",
+   21 |     "Reason",
+   22 | ]
+   23 | 
+   24 | 
+   25 | class FlagType(StrEnum):
+   26 |     BOOLEAN = "BOOLEAN"
+   27 |     STRING = "STRING"
+   28 |     OBJECT = "OBJECT"
+   29 |     FLOAT = "FLOAT"
+   30 |     INTEGER = "INTEGER"
+   31 | 
+   32 | 
+   33 | class Reason(StrEnum):
+   34 |     CACHED = "CACHED"
+   35 |     DEFAULT = "DEFAULT"
+   36 |     DISABLED = "DISABLED"
+   37 |     ERROR = "ERROR"
+   38 |     SPLIT = "SPLIT"
+   39 |     STATIC = "STATIC"
+   40 |     STALE = "STALE"
+   41 |     TARGETING_MATCH = "TARGETING_MATCH"
+   42 |     UNKNOWN = "UNKNOWN"
+   43 | 
+   44 | 
+   45 | FlagMetadata = Mapping[str, bool | int | float | str]
+   46 | FlagValueType: typing.TypeAlias = (
+   47 |     bool | int | float | str | Sequence["FlagValueType"] | Mapping[str, "FlagValueType"]
+   48 | )
+   49 | 
+   50 | T_co = typing.TypeVar("T_co", covariant=True)
+   51 | 
+   52 | 
+   53 | @dataclass
+   54 | class FlagEvaluationDetails(typing.Generic[T_co]):
+   55 |     flag_key: str
+   56 |     value: T_co
+   57 |     variant: str | None = None
+   58 |     flag_metadata: FlagMetadata = field(default_factory=dict)
+   59 |     reason: str | Reason | None = None
+   60 |     error_code: ErrorCode | None = None
+   61 |     error_message: str | None = None
+   62 | 
+   63 |     def get_exception(self) -> OpenFeatureError | None:
+   64 |         if self.error_code:
+   65 |             return ErrorCode.to_exception(self.error_code, self.error_message or "")
+   66 |         return None
+   67 | 
+   68 | 
+   69 | @dataclass
+   70 | class FlagEvaluationOptions:
+   71 |     hooks: list[Hook] = field(default_factory=list)
+   72 |     hook_hints: HookHints = field(default_factory=dict)
+   73 | 
+   74 | 
+   75 | U_co = typing.TypeVar("U_co", covariant=True)
+   76 | 
+   77 | 
+   78 | @dataclass
+   79 | class FlagResolutionDetails(typing.Generic[U_co]):
+   80 |     value: U_co
+   81 |     error_code: ErrorCode | None = None
+   82 |     error_message: str | None = None
+   83 |     reason: str | Reason | None = None
+   84 |     variant: str | None = None
+   85 |     flag_metadata: FlagMetadata = field(default_factory=dict)
+   86 | 
+   87 |     def raise_for_error(self) -> None:
+   88 |         if self.error_code:
+   89 |             raise ErrorCode.to_exception(self.error_code, self.error_message or "")
+   90 |         return None
+   91 | 
+   92 |     def to_flag_evaluation_details(self, flag_key: str) -> FlagEvaluationDetails[U_co]:
+   93 |         return FlagEvaluationDetails(
+   94 |             flag_key=flag_key,
+   95 |             value=self.value,
+   96 |             variant=self.variant,
+   97 |             flag_metadata=self.flag_metadata,
+   98 |             reason=self.reason,
+   99 |             error_code=self.error_code,
+  100 |             error_message=self.error_message,
+  101 |         )
+```
+
+### Related File: `openfeature/provider/__init__.py` (at c39bf7a60ce9)
+```
+    1 | from __future__ import annotations
+    2 | 
+    3 | import typing
+    4 | from abc import abstractmethod
+    5 | from collections.abc import Callable, Mapping, Sequence
+    6 | from enum import Enum
+    7 | 
+    8 | from openfeature.evaluation_context import EvaluationContext
+    9 | from openfeature.event import ProviderEvent, ProviderEventDetails
+   10 | from openfeature.flag_evaluation import FlagResolutionDetails
+   11 | from openfeature.hook import Hook
+   12 | 
+   13 | from .metadata import Metadata
+   14 | 
+   15 | if typing.TYPE_CHECKING:
+   16 |     from openfeature.flag_evaluation import FlagValueType
+   17 | 
+   18 | __all__ = ["AbstractProvider", "FeatureProvider", "Metadata", "ProviderStatus"]
+   19 | 
+   20 | 
+   21 | class ProviderStatus(Enum):
+   22 |     NOT_READY = "NOT_READY"
+   23 |     READY = "READY"
+   24 |     ERROR = "ERROR"
+   25 |     STALE = "STALE"
+   26 |     FATAL = "FATAL"
+   27 | 
+   28 | 
+   29 | class FeatureProvider(typing.Protocol):  # pragma: no cover
+   30 |     def attach(
+   31 |         self,
+   32 |         on_emit: Callable[[FeatureProvider, ProviderEvent, ProviderEventDetails], None],
+   33 |     ) -> None: ...
+   34 | 
+   35 |     def detach(self) -> None: ...
+   36 | 
+   37 |     def initialize(self, evaluation_context: EvaluationContext) -> None: ...
+   38 | 
+   39 |     def shutdown(self) -> None: ...
+   40 | 
+   41 |     def get_metadata(self) -> Metadata: ...
+   42 | 
+   43 |     def get_provider_hooks(self) -> list[Hook]: ...
+   44 | 
+   45 |     def resolve_boolean_details(
+   46 |         self,
+   47 |         flag_key: str,
+   48 |         default_value: bool,
+   49 |         evaluation_context: EvaluationContext | None = None,
+   50 |     ) -> FlagResolutionDetails[bool]: ...
+   51 | 
+   52 |     async def resolve_boolean_details_async(
+   53 |         self,
+   54 |         flag_key: str,
+   55 |         default_value: bool,
+   56 |         evaluation_context: EvaluationContext | None = None,
+   57 |     ) -> FlagResolutionDetails[bool]: ...
+   58 | 
+   59 |     def resolve_string_details(
+   60 |         self,
+   61 |         flag_key: str,
+   62 |         default_value: str,
+   63 |         evaluation_context: EvaluationContext | None = None,
+   64 |     ) -> FlagResolutionDetails[str]: ...
+   65 | 
+   66 |     async def resolve_string_details_async(
+   67 |         self,
+   68 |         flag_key: str,
+   69 |         default_value: str,
+   70 |         evaluation_context: EvaluationContext | None = None,
+   71 |     ) -> FlagResolutionDetails[str]: ...
+   72 | 
+   73 |     def resolve_integer_details(
+   74 |         self,
+   75 |         flag_key: str,
+   76 |         default_value: int,
+   77 |         evaluation_context: EvaluationContext | None = None,
+   78 |     ) -> FlagResolutionDetails[int]: ...
+   79 | 
+   80 |     async def resolve_integer_details_async(
+   81 |         self,
+   82 |         flag_key: str,
+   83 |         default_value: int,
+   84 |         evaluation_context: EvaluationContext | None = None,
+   85 |     ) -> FlagResolutionDetails[int]: ...
+   86 | 
+   87 |     def resolve_float_details(
+   88 |         self,
+   89 |         flag_key: str,
+   90 |         default_value: float,
+   91 |         evaluation_context: EvaluationContext | None = None,
+   92 |     ) -> FlagResolutionDetails[float]: ...
+   93 | 
+   94 |     async def resolve_float_details_async(
+   95 |         self,
+   96 |         flag_key: str,
+   97 |         default_value: float,
+   98 |         evaluation_context: EvaluationContext | None = None,
+   99 |     ) -> FlagResolutionDetails[float]: ...
+  100 | 
+  101 |     def resolve_object_details(
+  102 |         self,
+  103 |         flag_key: str,
+  104 |         default_value: Sequence[FlagValueType] | Mapping[str, FlagValueType],
+  105 |         evaluation_context: EvaluationContext | None = None,
+  106 |     ) -> FlagResolutionDetails[
+  107 |         Sequence[FlagValueType] | Mapping[str, FlagValueType]
+  108 |     ]: ...
+  109 | 
+  110 |     async def resolve_object_details_async(
+  111 |         self,
+  112 |         flag_key: str,
+  113 |         default_value: Sequence[FlagValueType] | Mapping[str, FlagValueType],
+  114 |         evaluation_context: EvaluationContext | None = None,
+  115 |     ) -> FlagResolutionDetails[
+  116 |         Sequence[FlagValueType] | Mapping[str, FlagValueType]
+  117 |     ]: ...
+  118 | 
+  119 | 
+  120 | class AbstractProvider(FeatureProvider):
+  121 |     def __init__(self, *args: typing.Any, **kwargs: typing.Any) -> None:
+  122 |         # this makes sure to invoke the parent of `FeatureProvider` -> `object`
+  123 |         super(FeatureProvider, self).__init__(*args, **kwargs)
+  124 | 
+  125 |     def attach(
+  126 |         self,
+  127 |         on_emit: Callable[[FeatureProvider, ProviderEvent, ProviderEventDetails], None],
+  128 |     ) -> None:
+  129 |         self._on_emit = on_emit
+  130 | 
+  131 |     def detach(self) -> None:
+  132 |         if hasattr(self, "_on_emit"):
+  133 |             del self._on_emit
+  134 | 
+  135 |     def initialize(self, evaluation_context: EvaluationContext) -> None:
+  136 |         pass
+  137 | 
+  138 |     def shutdown(self) -> None:
+  139 |         pass
+  140 | 
+  141 |     @abstractmethod
+  142 |     def get_metadata(self) -> Metadata:
+  143 |         pass
+  144 | 
+  145 |     def get_provider_hooks(self) -> list[Hook]:
+  146 |         return []
+  147 | 
+  148 |     @abstractmethod
+  149 |     def resolve_boolean_details(
+  150 |         self,
+  151 |         flag_key: str,
+  152 |         default_value: bool,
+  153 |         evaluation_context: EvaluationContext | None = None,
+  154 |     ) -> FlagResolutionDetails[bool]:
+  155 |         pass
+  156 | 
+  157 |     async def resolve_boolean_details_async(
+  158 |         self,
+  159 |         flag_key: str,
+  160 |         default_value: bool,
+  161 |         evaluation_context: EvaluationContext | None = None,
+  162 |     ) -> FlagResolutionDetails[bool]:
+  163 |         return self.resolve_boolean_details(flag_key, default_value, evaluation_context)
+  164 | 
+  165 |     @abstractmethod
+  166 |     def resolve_string_details(
+  167 |         self,
+  168 |         flag_key: str,
+  169 |         default_value: str,
+  170 |         evaluation_context: EvaluationContext | None = None,
+  171 |     ) -> FlagResolutionDetails[str]:
+  172 |         pass
+  173 | 
+  174 |     async def resolve_string_details_async(
+  175 |         self,
+  176 |         flag_key: str,
+  177 |         default_value: str,
+  178 |         evaluation_context: EvaluationContext | None = None,
+  179 |     ) -> FlagResolutionDetails[str]:
+  180 |         return self.resolve_string_details(flag_key, default_value, evaluation_context)
+  181 | 
+  182 |     @abstractmethod
+  183 |     def resolve_integer_details(
+  184 |         self,
+  185 |         flag_key: str,
+  186 |         default_value: int,
+  187 |         evaluation_context: EvaluationContext | None = None,
+  188 |     ) -> FlagResolutionDetails[int]:
+  189 |         pass
+  190 | 
+  191 |     async def resolve_integer_details_async(
+  192 |         self,
+  193 |         flag_key: str,
+  194 |         default_value: int,
+  195 |         evaluation_context: EvaluationContext | None = None,
+  196 |     ) -> FlagResolutionDetails[int]:
+  197 |         return self.resolve_integer_details(flag_key, default_value, evaluation_context)
+  198 | 
+  199 |     @abstractmethod
+  200 |     def resolve_float_details(
+  201 |         self,
+  202 |         flag_key: str,
+  203 |         default_value: float,
+  204 |         evaluation_context: EvaluationContext | None = None,
+  205 |     ) -> FlagResolutionDetails[float]:
+  206 |         pass
+  207 | 
+  208 |     async def resolve_float_details_async(
+  209 |         self,
+  210 |         flag_key: str,
+  211 |         default_value: float,
+  212 |         evaluation_context: EvaluationContext | None = None,
+  213 |     ) -> FlagResolutionDetails[float]:
+  214 |         return self.resolve_float_details(flag_key, default_value, evaluation_context)
+  215 | 
+  216 |     @abstractmethod
+  217 |     def resolve_object_details(
+  218 |         self,
+  219 |         flag_key: str,
+  220 |         default_value: Sequence[FlagValueType] | Mapping[str, FlagValueType],
+  221 |         evaluation_context: EvaluationContext | None = None,
+  222 |     ) -> FlagResolutionDetails[Sequence[FlagValueType] | Mapping[str, FlagValueType]]:
+  223 |         pass
+  224 | 
+  225 |     async def resolve_object_details_async(
+  226 |         self,
+  227 |         flag_key: str,
+  228 |         default_value: Sequence[FlagValueType] | Mapping[str, FlagValueType],
+  229 |         evaluation_context: EvaluationContext | None = None,
+  230 |     ) -> FlagResolutionDetails[Sequence[FlagValueType] | Mapping[str, FlagValueType]]:
+  231 |         return self.resolve_object_details(flag_key, default_value, evaluation_context)
+  232 | 
+  233 |     def emit_provider_ready(self, details: ProviderEventDetails) -> None:
+  234 |         self.emit(ProviderEvent.PROVIDER_READY, details)
+  235 | 
+  236 |     def emit_provider_configuration_changed(
+  237 |         self, details: ProviderEventDetails
+  238 |     ) -> None:
+  239 |         self.emit(ProviderEvent.PROVIDER_CONFIGURATION_CHANGED, details)
+  240 | 
+  241 |     def emit_provider_error(self, details: ProviderEventDetails) -> None:
+  242 |         self.emit(ProviderEvent.PROVIDER_ERROR, details)
+  243 | 
+  244 |     def emit_provider_stale(self, details: ProviderEventDetails) -> None:
+  245 |         self.emit(ProviderEvent.PROVIDER_STALE, details)
+  246 | 
+  247 |     def emit(self, event: ProviderEvent, details: ProviderEventDetails) -> None:
+  248 |         if hasattr(self, "_on_emit"):
+  249 |             self._on_emit(self, event, details)
+```
+
+### Related File: `openfeature/evaluation_context/__init__.py` (at c39bf7a60ce9)
+```
+    1 | from __future__ import annotations
+    2 | 
+    3 | import typing
+    4 | from collections.abc import Mapping, Sequence
+    5 | from dataclasses import dataclass, field
+    6 | from datetime import datetime
+    7 | 
+    8 | from openfeature.exception import GeneralError
+    9 | 
+   10 | __all__ = ["EvaluationContext", "get_evaluation_context", "set_evaluation_context"]
+   11 | 
+   12 | # https://openfeature.dev/specification/sections/evaluation-context#requirement-312
+   13 | EvaluationContextAttribute: typing.TypeAlias = (
+   14 |     bool
+   15 |     | int
+   16 |     | float
+   17 |     | str
+   18 |     | datetime
+   19 |     | Sequence["EvaluationContextAttribute"]
+   20 |     | Mapping[str, "EvaluationContextAttribute"]
+   21 | )
+   22 | 
+   23 | 
+   24 | @dataclass
+   25 | class EvaluationContext:
+   26 |     targeting_key: str | None = None
+   27 |     attributes: Mapping[str, EvaluationContextAttribute] = field(default_factory=dict)
+   28 | 
+   29 |     def merge(self, ctx2: EvaluationContext) -> EvaluationContext:
+   30 |         if not (self and ctx2):
+   31 |             return self or ctx2
+   32 | 
+   33 |         attributes = {**self.attributes, **ctx2.attributes}
+   34 |         targeting_key = ctx2.targeting_key or self.targeting_key
+   35 | 
+   36 |         return EvaluationContext(targeting_key=targeting_key, attributes=attributes)
+   37 | 
+   38 | 
+   39 | def get_evaluation_context() -> EvaluationContext:
+   40 |     return _evaluation_context
+   41 | 
+   42 | 
+   43 | def set_evaluation_context(evaluation_context: EvaluationContext) -> None:
+   44 |     global _evaluation_context
+   45 |     if evaluation_context is None:
+   46 |         raise GeneralError(error_message="No api level evaluation context")
+   47 |     _evaluation_context = evaluation_context
+   48 | 
+   49 | 
+   50 | # need to be at the bottom, because of the definition order
+   51 | _evaluation_context = EvaluationContext()
+```
+
+### Related File: `openfeature/transaction_context/__init__.py` (at c39bf7a60ce9)
+```
+    1 | from openfeature.evaluation_context import EvaluationContext
+    2 | from openfeature.transaction_context.context_var_transaction_context_propagator import (
+    3 |     ContextVarsTransactionContextPropagator,
+    4 | )
+    5 | from openfeature.transaction_context.no_op_transaction_context_propagator import (
+    6 |     NoOpTransactionContextPropagator,
+    7 | )
+    8 | from openfeature.transaction_context.transaction_context_propagator import (
+    9 |     TransactionContextPropagator,
+   10 | )
+   11 | 
+   12 | __all__ = [
+   13 |     "ContextVarsTransactionContextPropagator",
+   14 |     "TransactionContextPropagator",
+   15 |     "get_transaction_context",
+   16 |     "set_transaction_context",
+   17 |     "set_transaction_context_propagator",
+   18 | ]
+   19 | 
+   20 | _evaluation_transaction_context_propagator: TransactionContextPropagator = (
+   21 |     NoOpTransactionContextPropagator()
+   22 | )
+   23 | 
+   24 | 
+   25 | def set_transaction_context_propagator(
+   26 |     transaction_context_propagator: TransactionContextPropagator,
+   27 | ) -> None:
+   28 |     global _evaluation_transaction_context_propagator
+   29 |     _evaluation_transaction_context_propagator = transaction_context_propagator
+   30 | 
+   31 | 
+   32 | def get_transaction_context() -> EvaluationContext:
+   33 |     return _evaluation_transaction_context_propagator.get_transaction_context()
+   34 | 
+   35 | 
+   36 | def set_transaction_context(evaluation_context: EvaluationContext) -> None:
+   37 |     global _evaluation_transaction_context_propagator
+   38 |     _evaluation_transaction_context_propagator.set_transaction_context(
+   39 |         evaluation_context
+   40 |     )
+```
+
+### Related File: `openfeature/hook/__init__.py` (at c39bf7a60ce9)
+```
+    1 | from __future__ import annotations
+    2 | 
+    3 | import typing
+    4 | from collections.abc import Mapping, MutableMapping, Sequence
+    5 | from datetime import datetime
+    6 | from enum import Enum
+    7 | 
+    8 | from openfeature.evaluation_context import EvaluationContext
+    9 | from openfeature.flag_evaluation import FlagEvaluationDetails, FlagType, FlagValueType
+   10 | 
+   11 | if typing.TYPE_CHECKING:
+   12 |     from openfeature.client import ClientMetadata
+   13 |     from openfeature.provider.metadata import Metadata
+   14 | 
+   15 | __all__ = [
+   16 |     "Hook",
+   17 |     "HookContext",
+   18 |     "HookData",
+   19 |     "HookHints",
+   20 |     "HookType",
+   21 |     "add_hooks",
+   22 |     "clear_hooks",
+   23 |     "get_hooks",
+   24 | ]
+   25 | 
+   26 | _hooks: list[Hook] = []
+   27 | 
+   28 | 
+   29 | # https://openfeature.dev/specification/sections/hooks/#requirement-461
+   30 | HookData = MutableMapping[str, typing.Any]
+   31 | 
+   32 | 
+   33 | class HookType(Enum):
+   34 |     BEFORE = "before"
+   35 |     AFTER = "after"
+   36 |     FINALLY_AFTER = "finally_after"
+   37 |     ERROR = "error"
+   38 | 
+   39 | 
+   40 | class HookContext:
+   41 |     def __init__(  # noqa: PLR0913
+   42 |         self,
+   43 |         flag_key: str,
+   44 |         flag_type: FlagType,
+   45 |         default_value: FlagValueType,
+   46 |         evaluation_context: EvaluationContext,
+   47 |         client_metadata: ClientMetadata | None = None,
+   48 |         provider_metadata: Metadata | None = None,
+   49 |         hook_data: HookData | None = None,
+   50 |     ):
+   51 |         self.flag_key = flag_key
+   52 |         self.flag_type = flag_type
+   53 |         self.default_value = default_value
+   54 |         self.evaluation_context = evaluation_context
+   55 |         self.client_metadata = client_metadata
+   56 |         self.provider_metadata = provider_metadata
+   57 |         self.hook_data = hook_data or {}
+   58 | 
+   59 |     def __setattr__(self, key: str, value: typing.Any) -> None:
+   60 |         if hasattr(self, key) and key in (
+   61 |             "flag_key",
+   62 |             "flag_type",
+   63 |             "default_value",
+   64 |             "client_metadata",
+   65 |             "provider_metadata",
+   66 |         ):
+   67 |             raise AttributeError(f"Attribute {key!r} is immutable")
+   68 |         super().__setattr__(key, value)
+   69 | 
+   70 | 
+   71 | # https://openfeature.dev/specification/sections/hooks/#requirement-421
+   72 | HookHintValue: typing.TypeAlias = (
+   73 |     bool
+   74 |     | int
+   75 |     | float
+   76 |     | str
+   77 |     | datetime
+   78 |     | Sequence["HookHintValue"]
+   79 |     | Mapping[str, "HookHintValue"]
+   80 | )
+   81 | 
+   82 | HookHints = Mapping[str, HookHintValue]
+   83 | 
+   84 | 
+   85 | class Hook:
+   86 |     def before(
+   87 |         self, hook_context: HookContext, hints: HookHints
+   88 |     ) -> EvaluationContext | None:
+   89 |         """
+   90 |         Runs before flag is resolved.
+   91 | 
+   92 |         :param hook_context: Information about the particular flag evaluation
+   93 |         :param hints: An immutable mapping of data for users to
+   94 |         communicate to the hooks.
+   95 |         :return: An EvaluationContext. It will be merged with the
+   96 |         EvaluationContext instances from other hooks, the client and API.
+   97 |         """
+   98 |         return None
+   99 | 
+  100 |     def after(
+  101 |         self,
+  102 |         hook_context: HookContext,
+  103 |         details: FlagEvaluationDetails[FlagValueType],
+  104 |         hints: HookHints,
+  105 |     ) -> None:
+  106 |         """
+  107 |         Runs after a flag is resolved.
+  108 | 
+  109 |         :param hook_context: Information about the particular flag evaluation
+  110 |         :param details: Information about how the flag was resolved,
+  111 |         including any resolved values.
+  112 |         :param hints: A mapping of data for users to communicate to the hooks.
+  113 |         """
+  114 |         pass
+  115 | 
+  116 |     def error(
+  117 |         self, hook_context: HookContext, exception: Exception, hints: HookHints
+  118 |     ) -> None:
+  119 |         """
+  120 |         Run when evaluation encounters an error. Errors thrown will be swallowed.
+  121 | 
+  122 |         :param hook_context: Information about the particular flag evaluation
+  123 |         :param exception: The exception that was thrown
+  124 |         :param hints: A mapping of data for users to communicate to the hooks.
+  125 |         """
+  126 |         pass
+  127 | 
+  128 |     def finally_after(
+  129 |         self,
+  130 |         hook_context: HookContext,
+  131 |         details: FlagEvaluationDetails[FlagValueType],
+  132 |         hints: HookHints,
+  133 |     ) -> None:
+  134 |         """
+  135 |         Run after flag evaluation, including any error processing.
+  136 |         This will always run. Errors will be swallowed.
+  137 | 
+  138 |         :param hook_context: Information about the particular flag evaluation
+  139 |         :param hints: A mapping of data for users to communicate to the hooks.
+  140 |         """
+  141 |         pass
+  142 | 
+  143 |     def supports_flag_value_type(self, flag_type: FlagType) -> bool:
+  144 |         """
+  145 |         Check to see if the hook supports the particular flag type.
+  146 | 
+  147 |         :param flag_type: particular type of the flag
+  148 |         :return: a boolean containing whether the flag type is supported (True)
+  149 |         or not (False)
+  150 |         """
+  151 |         return True
+  152 | 
+  153 | 
+  154 | def add_hooks(hooks: list[Hook]) -> None:
+  155 |     global _hooks
+  156 |     _hooks = _hooks + hooks
+  157 | 
+  158 | 
+  159 | def clear_hooks() -> None:
+  160 |     global _hooks
+  161 |     _hooks = []
+  162 | 
+  163 | 
+  164 | def get_hooks() -> list[Hook]:
+  165 |     return _hooks
+```
+
+### Related File: `openfeature/exception.py` (at c39bf7a60ce9)
+```
+    1 | from __future__ import annotations
+    2 | 
+    3 | from collections.abc import Callable, Mapping
+    4 | 
+    5 | from openfeature._backports.strenum import StrEnum
+    6 | 
+    7 | __all__ = [
+    8 |     "ErrorCode",
+    9 |     "FlagNotFoundError",
+   10 |     "GeneralError",
+   11 |     "InvalidContextError",
+   12 |     "OpenFeatureError",
+   13 |     "ParseError",
+   14 |     "ProviderFatalError",
+   15 |     "ProviderNotReadyError",
+   16 |     "TargetingKeyMissingError",
+   17 |     "TypeMismatchError",
+   18 | ]
+   19 | 
+   20 | 
+   21 | class OpenFeatureError(Exception):
+   22 |     """
+   23 |     A generic open feature exception, this exception should not be raised. Instead
+   24 |     the more specific exceptions extending this one should be used.
+   25 |     """
+   26 | 
+   27 |     def __init__(self, error_code: ErrorCode, error_message: str | None = None):
+   28 |         """
+   29 |         Constructor for the generic OpenFeatureError.
+   30 |         @param error_message: an optional string message representing why the
+   31 |         error has been raised
+   32 |         @param error_code: the ErrorCode string enum value for the type of error
+   33 |         """
+   34 |         self.error_message = error_message
+   35 |         self.error_code = error_code
+   36 | 
+   37 | 
+   38 | class ProviderNotReadyError(OpenFeatureError):
+   39 |     """
+   40 |     This exception should be raised when the provider is not ready to be used.
+   41 |     """
+   42 | 
+   43 |     def __init__(self, error_message: str | None = None):
+   44 |         """
+   45 |         Constructor for the ProviderNotReadyError. The error code for this type of
+   46 |         exception is ErrorCode.PROVIDER_NOT_READY.
+   47 |         @param error_message: a string message representing why the error has been
+   48 |         raised
+   49 |         """
+   50 |         super().__init__(ErrorCode.PROVIDER_NOT_READY, error_message)
+   51 | 
+   52 | 
+   53 | class ProviderFatalError(OpenFeatureError):
+   54 |     """
+   55 |     This exception should be raised when the provider encounters a fatal error.
+   56 |     """
+   57 | 
+   58 |     def __init__(self, error_message: str | None = None):
+   59 |         """
+   60 |         Constructor for the ProviderFatalError. The error code for this type of
+   61 |         exception is ErrorCode.PROVIDER_FATAL.
+   62 |         @param error_message: a string message representing why the error has been
+   63 |         raised
+   64 |         """
+   65 |         super().__init__(ErrorCode.PROVIDER_FATAL, error_message)
+   66 | 
+   67 | 
+   68 | class FlagNotFoundError(OpenFeatureError):
+   69 |     """
+   70 |     This exception should be raised when the provider cannot find a flag with the
+   71 |     key provided by the user.
+   72 |     """
+   73 | 
+   74 |     def __init__(self, error_message: str | None = None):
+   75 |         """
+   76 |         Constructor for the FlagNotFoundError.  The error code for
+   77 |         this type of exception is ErrorCode.FLAG_NOT_FOUND.
+   78 |         @param error_message: an optional string message representing
+   79 |         why the error has been raised
+   80 |         """
+   81 |         super().__init__(ErrorCode.FLAG_NOT_FOUND, error_message)
+   82 | 
+   83 | 
+   84 | class GeneralError(OpenFeatureError):
+   85 |     """
+   86 |     This exception should be raised when the for an exception within the open
+   87 |     feature python sdk.
+   88 |     """
+   89 | 
+   90 |     def __init__(self, error_message: str | None = None):
+   91 |         """
+   92 |         Constructor for the GeneralError.  The error code for this type of exception
+   93 |         is ErrorCode.GENERAL.
+   94 |         @param error_message: an optional string message representing why the error
+   95 |         has been raised
+   96 |         """
+   97 |         super().__init__(ErrorCode.GENERAL, error_message)
+   98 | 
+   99 | 
+  100 | class ParseError(OpenFeatureError):
+  101 |     """
+  102 |     This exception should be raised when the flag returned by the provider cannot
+  103 |     be parsed into a FlagEvaluationDetails object.
+  104 |     """
+  105 | 
+  106 |     def __init__(self, error_message: str | None = None):
+  107 |         """
+  108 |         Constructor for the ParseError. The error code for this type of exception
+  109 |         is ErrorCode.PARSE_ERROR.
+  110 |         @param error_message: an optional string message representing why the
+  111 |         error has been raised
+  112 |         """
+  113 |         super().__init__(ErrorCode.PARSE_ERROR, error_message)
+  114 | 
+  115 | 
+  116 | class TypeMismatchError(OpenFeatureError):
+  117 |     """
+  118 |     This exception should be raised when the flag returned by the provider does
+  119 |     not match the type requested by the user.
+  120 |     """
+  121 | 
+  122 |     def __init__(self, error_message: str | None = None):
+  123 |         """
+  124 |         Constructor for the TypeMismatchError. The error code for this type of
+  125 |         exception is ErrorCode.TYPE_MISMATCH.
+  126 |         @param error_message: an optional string message representing why the
+  127 |         error has been raised
+  128 |         """
+  129 |         super().__init__(ErrorCode.TYPE_MISMATCH, error_message)
+  130 | 
+  131 | 
+  132 | class TargetingKeyMissingError(OpenFeatureError):
+  133 |     """
+  134 |     This exception should be raised when the provider requires a targeting key
+  135 |     but one was not provided in the evaluation context.
+  136 |     """
+  137 | 
+  138 |     def __init__(self, error_message: str | None = None):
+  139 |         """
+  140 |         Constructor for the TargetingKeyMissingError. The error code for this type of
+  141 |         exception is ErrorCode.TARGETING_KEY_MISSING.
+  142 |         @param error_message: a string message representing why the error has been
+  143 |         raised
+  144 |         """
+  145 |         super().__init__(ErrorCode.TARGETING_KEY_MISSING, error_message)
+  146 | 
+  147 | 
+  148 | class InvalidContextError(OpenFeatureError):
+  149 |     """
+  150 |     This exception should be raised when the evaluation context does not meet provider
+  151 |     requirements.
+  152 |     """
+  153 | 
+  154 |     def __init__(self, error_message: str | None):
+  155 |         """
+  156 |         Constructor for the InvalidContextError. The error code for this type of
+  157 |         exception is ErrorCode.INVALID_CONTEXT.
+  158 |         @param error_message: a string message representing why the error has been
+  159 |         raised
+  160 |         """
+  161 |         super().__init__(ErrorCode.INVALID_CONTEXT, error_message)
+  162 | 
+  163 | 
+  164 | class ErrorCode(StrEnum):
+  165 |     PROVIDER_NOT_READY = "PROVIDER_NOT_READY"
+  166 |     PROVIDER_FATAL = "PROVIDER_FATAL"
+  167 |     FLAG_NOT_FOUND = "FLAG_NOT_FOUND"
+  168 |     PARSE_ERROR = "PARSE_ERROR"
+  169 |     TYPE_MISMATCH = "TYPE_MISMATCH"
+  170 |     TARGETING_KEY_MISSING = "TARGETING_KEY_MISSING"
+  171 |     INVALID_CONTEXT = "INVALID_CONTEXT"
+  172 |     GENERAL = "GENERAL"
+  173 | 
+  174 |     __exceptions__: Mapping[str, Callable[[str], OpenFeatureError]] = {
+  175 |         PROVIDER_NOT_READY: ProviderNotReadyError,
+  176 |         PROVIDER_FATAL: ProviderFatalError,
+  177 |         FLAG_NOT_FOUND: FlagNotFoundError,
+  178 |         PARSE_ERROR: ParseError,
+  179 |         TYPE_MISMATCH: TypeMismatchError,
+  180 |         TARGETING_KEY_MISSING: TargetingKeyMissingError,
+  181 |         INVALID_CONTEXT: InvalidContextError,
+  182 |         GENERAL: GeneralError,
+  183 |     }
+  184 | 
+  185 |     @classmethod
+  186 |     def to_exception(
+  187 |         cls, error_code: ErrorCode, error_message: str
+  188 |     ) -> OpenFeatureError:
+  189 |         exc = cls.__exceptions__.get(error_code.value, GeneralError)
+  190 |         return exc(error_message)
+```
+
+### Related File: `openfeature/provider/metadata.py` (at c39bf7a60ce9)
+```
+    1 | from dataclasses import dataclass
+    2 | 
+    3 | 
+    4 | @dataclass
+    5 | class Metadata:
+    6 |     name: str
+```

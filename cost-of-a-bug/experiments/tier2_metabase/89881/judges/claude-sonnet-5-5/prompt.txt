@@ -1,0 +1,366 @@
+{"c51d96cbf0816c582": {"path": "src/metabase/app_db/custom_migrations.clj", "start_line": 2422, "end_line": 2424, "side": "right", "category": "Code Defect", "severity": "high", "comment": "The URL-presence query treats a row as configured only when its value is nonblank, but it checks `value_with_aad` and `value` with `OR`. For an encrypted setting, the legacy `value` column can be blank while `value_with_aad` contains the configured URL; the second comparison then succeeds (`\"\" <> \"\"` is false, but a null or absent legacy value may not be represented consistently). More importantly, a blank `value_with_aad` with a stale nonblank legacy `value` is counted as configured. This can turn the setting off for instances whose effective Git sync URL is blank. Determine presence from the active stored value representation rather than accepting either column independently."}}
+
+Pinned diff
+diff --git a/enterprise/backend/src/metabase_enterprise/remote_sync/api.clj b/enterprise/backend/src/metabase_enterprise/remote_sync/api.clj
+index 1dd4f16eabd2..4fed082487f3 100644
+--- a/enterprise/backend/src/metabase_enterprise/remote_sync/api.clj
++++ b/enterprise/backend/src/metabase_enterprise/remote_sync/api.clj
+@@ -306,8 +306,8 @@
+    (remote-sync.settings/git-sync-branch-read-only)])
+ 
+ (api.macros/defendpoint :put "/settings" :- ::remote-sync.schema/settings-update-response
+-  "Update the remote sync settings, and which collections are synced. Each `git-sync-*` key is also accepted under its
+-  `remote-sync-*` name, which loses to the `git-sync-*` key when both are given."
++  "Update the remote sync settings, and which collections are synced. A `git-sync-*` key of a setting that was renamed
++  from `remote-sync-*` is also accepted under its old name, which loses to the `git-sync-*` key when both are given."
+   [_route-params
+    _query-params
+    body
+@@ -318,6 +318,7 @@
+        [:git-sync-branch {:optional true} [:maybe :string]]
+        [:git-sync-auto-import {:optional true} [:maybe :boolean]]
+        [:git-sync-branch-read-only {:optional true} [:maybe :boolean]]
++       [:git-sync-mark-official {:optional true} [:maybe :boolean]]
+        [:remote-sync-url {:optional true} [:maybe :string]]
+        [:remote-sync-token {:optional true} [:maybe :string]]
+        [:remote-sync-type {:optional true} [:maybe [:enum :read-only :read-write]]]
+diff --git a/enterprise/backend/src/metabase_enterprise/remote_sync/settings.clj b/enterprise/backend/src/metabase_enterprise/remote_sync/settings.clj
+index 38387a3e24f8..8ac5a148b268 100644
+--- a/enterprise/backend/src/metabase_enterprise/remote_sync/settings.clj
++++ b/enterprise/backend/src/metabase_enterprise/remote_sync/settings.clj
+@@ -120,6 +120,16 @@
+   :default false
+   :audit :getter)
+ 
++(defsetting git-sync-mark-official
++  (deferred-tru "Whether git integration marks synced content as official. While it does, Official collections show as regular collections and content moderation is turned off.")
++  :feature :remote-sync
++  :type :boolean
++  :visibility :admin-write-authed-read
++  :export? false
++  :encryption :no
++  :default true
++  :audit :getter)
++
+ (defsetting git-sync-auto-import
+   (deferred-tru "Whether a read-only instance pulls changes from the repository on a schedule.")
+   :feature :remote-sync
+@@ -220,7 +230,7 @@
+ 
+ (def ^:private setting-keys
+   [:git-sync-url :git-sync-token :git-sync-type :git-sync-branch :git-sync-auto-import
+-   :git-sync-branch-read-only])
++   :git-sync-branch-read-only :git-sync-mark-official])
+ 
+ (defn deprecated-setting-keys
+   "The `:deprecated-name` of each setting that [[save!]] takes, mapped to the setting's key."
+@@ -244,15 +254,16 @@
+ 
+ (defn save!
+   "Saves the remote sync `settings`, except those set by environment variables, in the default worktree only, checking
+-  the repository first when they change it, refusing a switch to read-only while there are worktrees, turning remote
+-  sync off and deleting the worktrees for a blank URL and syncing `default-branch` when they name none."
++  the repository first when they change it, refusing a switch to read-only while there are worktrees, and syncing
++  `default-branch` when they name none. A blank URL turns remote sync off: it deletes the worktrees, clears the URL,
++  token, branch and `git-sync-branch-read-only`, and resets `git-sync-mark-official` to on."
+   [settings default-branch]
+   (mdb/check-default-worktree (tru "Git integration settings can only be changed in the default worktree."))
+   (let [settings (into {} (remove #(= :env (setting/get-raw-value-source (key %)))) (select-keys settings setting-keys))]
+     (if (and (contains? settings :git-sync-url) (str/blank? (:git-sync-url settings)))
+       (do (remote-sync-worktree/delete-remote-sync-worktrees! (mapv :id (remote-sync.db/non-default-worktrees)))
+           (run! #(setting/set! % nil) [:git-sync-url :git-sync-token :git-sync-branch
+-                                       :git-sync-branch-read-only])
++                                       :git-sync-branch-read-only :git-sync-mark-official])
+           (collections/clear-remote-synced-collection!))
+       (do
+         (check-no-worktrees-for-read-only settings)
+diff --git a/enterprise/backend/test/metabase_enterprise/remote_sync/api_test.clj b/enterprise/backend/test/metabase_enterprise/remote_sync/api_test.clj
+index 7aeefa2578db..4905c0b4ebc1 100644
+--- a/enterprise/backend/test/metabase_enterprise/remote_sync/api_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/remote_sync/api_test.clj
+@@ -13,6 +13,7 @@
+    [metabase.collections.models.collection :as collection]
+    [metabase.lib.core :as lib]
+    [metabase.lib.metadata :as lib.metadata]
++   [metabase.permissions.core :as perms]
+    [metabase.queries.models.card :as card]
+    [metabase.remote-sync.worktree-test-util :as worktree.tu]
+    [metabase.test :as mt]
+@@ -110,6 +111,39 @@
+                  (mt/user-http-request :crowberto :put 200 "ee/remote-sync/settings"
+                                        {:git-sync-auto-import true}))))))))
+ 
++(deftest mark-official-settings-test
++  (remote-sync.tu/with-repository [url]
++    (remote-sync.tu/with-remote-sync [url :read-write]
++      (mt/with-temporary-setting-values [git-sync-mark-official nil]
++        (let [mark-official #(:git-sync-mark-official (mt/user-http-request :rasta :get 200 "session/properties"))]
++          (testing "git-sync-mark-official is on by default"
++            (is (true? (mark-official))))
++          (testing "saving the git integration settings can turn git-sync-mark-official off"
++            (is (= {:success true}
++                   (mt/user-http-request :crowberto :put 200 "ee/remote-sync/settings"
++                                         {:git-sync-mark-official false})))
++            (is (false? (mark-official))))
++          (testing "turning git sync off turns git-sync-mark-official back on"
++            (mt/user-http-request :crowberto :put 200 "ee/remote-sync/settings" {:git-sync-url ""})
++            (is (true? (mark-official)))))))))
++
++(deftest mark-official-setting-requires-admin-test
++  (mt/with-additional-premium-features #{:advanced-permissions}
++    (mt/with-user-in-groups [group   {:name "Settings managers"}
++                             manager [group]]
++      (perms/grant-application-permissions! group :setting)
++      (testing "a settings manager can change site-name"
++        (mt/with-temporary-setting-values [site-name "Metabase"]
++          (mt/user-http-request manager :put 204 "setting/site-name" {:value "Test Site"})))
++      (testing "a settings manager who isn't an admin can't change whether synced content is marked as official"
++        (mt/with-temporary-setting-values [git-sync-mark-official true]
++          (mt/user-http-request manager :put 403 "setting/git-sync-mark-official" {:value false})
++          (is (true? (remote-sync.settings/git-sync-mark-official)))))
++      (testing "an admin can change whether synced content is marked as official"
++        (mt/with-temporary-setting-values [git-sync-mark-official true]
++          (mt/user-http-request :crowberto :put 204 "setting/git-sync-mark-official" {:value false})
++          (is (false? (remote-sync.settings/git-sync-mark-official))))))))
++
+ (deftest settings-failed-repository-check-leaves-nothing-configured-test
+   (mt/with-temporary-setting-values [git-sync-url    nil
+                                      git-sync-token  nil
+diff --git a/resources/migrations/2026/20261210_git_sync_mark_official_off_over_official_content.yaml b/resources/migrations/2026/20261210_git_sync_mark_official_off_over_official_content.yaml
+new file mode 100644
+index 000000000000..3ef707531b8e
+--- /dev/null
++++ b/resources/migrations/2026/20261210_git_sync_mark_official_off_over_official_content.yaml
+@@ -0,0 +1,14 @@
++## While git-sync-mark-official is on, its default, git integration marks synced content as official, shows Official
++## collections as regular collections and turns content moderation off. This migration turns the setting off on
++## instances that already set git integration up and have an Official collection, verified card or verified dashboard
++## that is not archived, so that their official content stays official.
++
++databaseChangeLog:
++  - changeSet:
++      id: yhzlh0
++      author: ranquild
++      comment: Turn git-sync-mark-official off on instances that have git integration set up and an Official collection, verified card or verified dashboard that is not archived
++      changes:
++        - customChange:
++            class: metabase.app_db.custom_migrations.TurnGitSyncMarkOfficialOffOverOfficialContent
++      rollback:
+diff --git a/src/metabase/app_db/custom_migrations.clj b/src/metabase/app_db/custom_migrations.clj
+index 2d6dda6c2d77..53ff41506150 100644
+--- a/src/metabase/app_db/custom_migrations.clj
++++ b/src/metabase/app_db/custom_migrations.clj
+@@ -2394,3 +2394,38 @@
+ (define-reversible-migration RenameRemoteSyncSettingsToGitSync
+   (rename-setting-rows! remote-sync-setting-renames)
+   (rename-setting-rows! (set/map-invert remote-sync-setting-renames)))
++
++(defn- verified-item-exists?
++  "Whether `table` has a non-archived row whose most recent `item-type` moderation review has the status `verified`."
++  [table item-type]
++  (t2/exists? :moderation_review
++              {:join  [[table :item] [:= :item.id :moderation_review.moderated_item_id]]
++               :where [:and
++                       [:= :moderation_review.most_recent true]
++                       [:= :moderation_review.status "verified"]
++                       [:= :moderation_review.moderated_item_type item-type]
++                       [:= :item.archived false]]}))
++
++(defn- official-content-exists?
++  "Whether a non-archived Official collection exists, in any namespace, or a non-archived card or dashboard that its
++  most recent moderation review verified."
++  []
++  (or (t2/exists? :collection :authority_level "official" :archived false)
++      (verified-item-exists? :report_card "card")
++      (verified-item-exists? :report_dashboard "dashboard")))
++
++(define-migration TurnGitSyncMarkOfficialOffOverOfficialContent
++  (when (and (or (t2/exists? :setting {:where [:and
++                                               [:= :key "git-sync-url"]
++                                               [:or [:<> :value_with_aad ""] [:<> :value ""]]]})
++                 (config/config-str :mb-git-sync-url)
++                 (config/config-str :mb-remote-sync-url))
++             (official-content-exists?)
++             (not (t2/exists? :setting :key "git-sync-mark-official")))
++    (t2/query {:insert-into :setting
++               :values      [{:key            "git-sync-mark-official"
++                              :value          "false"
++                              :value_with_aad (cond-> "false"
++                                                (encryption/default-encryption-enabled?)
++                                                (encryption/encrypt {:aad (mdb.setting/setting-aad
++                                                                           "git-sync-mark-official")}))}]})))
+diff --git a/test/metabase/app_db/custom_migrations_test.clj b/test/metabase/app_db/custom_migrations_test.clj
+index 37ce213e24c1..dc84eb8d89a7 100644
+--- a/test/metabase/app_db/custom_migrations_test.clj
++++ b/test/metabase/app_db/custom_migrations_test.clj
+@@ -3160,7 +3160,8 @@
+ 
+ (def ^:private remote-sync-and-git-sync-setting-keys
+   ["remote-sync-url" "remote-sync-type" "remote-sync-branch" "remote-sync-token" "remote-sync-git-timeout-seconds"
+-   "git-sync-url" "git-sync-type" "git-sync-branch" "git-sync-token" "git-sync-timeout-seconds"])
++   "git-sync-url" "git-sync-type" "git-sync-branch" "git-sync-token" "git-sync-timeout-seconds"
++   "git-sync-mark-official"])
+ 
+ (defn- remote-sync-and-git-sync-setting-rows
+   "The `[value value_with_aad]` of each setting row stored under a key in [[remote-sync-and-git-sync-setting-keys]],
+@@ -3255,3 +3256,160 @@
+           (is (thrown? Exception (migrate!)))
+           (is (= {"remote-sync-token" ["" moved-value-with-aad]}
+                  (remote-sync-and-git-sync-setting-rows))))))))
++
++(def ^:private git-sync-url
++  "A repository URL that git integration is set up with."
++  "https://example.com/repo.git")
++
++(defn- insert-official-collection!
++  "Inserts an Official collection with the column values `values`."
++  ([]
++   (insert-official-collection! {}))
++  ([values]
++   (t2/insert! :collection (merge {:name            "Official"
++                                   :slug            "official"
++                                   :location        "/"
++                                   :authority_level "official"
++                                   :entity_id       (u/generate-nano-id)
++                                   :created_at      [:now]}
++                                  values))))
++
++(defn- insert-reviewed-item!
++  "Inserts a card or dashboard, as `item-type` says, with the column values `values`, and a moderation review of it for
++  each of `statuses`, the last one most recent, all by one new user with a fixed email: call it once per app DB."
++  [item-type values statuses]
++  (let [user-id (t2/insert-returning-pk! :core_user {:first_name  "Test"
++                                                     :last_name   "User"
++                                                     :email       "user@example.com"
++                                                     :password    "superstrong"
++                                                     :entity_id   (u/generate-nano-id)
++                                                     :date_joined [:now]})
++        item-id (case item-type
++                  "card"      (t2/insert-returning-pk!
++                               :report_card
++                               (merge {:name                   "Card"
++                                       :entity_id              (u/generate-nano-id)
++                                       :display                "table"
++                                       :dataset_query          "{}"
++                                       :visualization_settings "{}"
++                                       :creator_id             user-id
++                                       :database_id            (t2/insert-returning-pk! :metabase_database
++                                                                                        {:name       "DB"
++                                                                                         :engine     "h2"
++                                                                                         :created_at [:now]
++                                                                                         :updated_at [:now]
++                                                                                         :details    "{}"})
++                                       :created_at             [:now]
++                                       :updated_at             [:now]}
++                                      values))
++                  "dashboard" (t2/insert-returning-pk!
++                               :report_dashboard
++                               (merge {:name       "Dashboard"
++                                       :creator_id user-id
++                                       :parameters "[]"
++                                       :entity_id  (u/generate-nano-id)
++                                       :created_at [:now]
++                                       :updated_at [:now]}
++                                      values)))]
++    (t2/insert! :moderation_review (map-indexed (fn [i status]
++                                                  {:status              status
++                                                   :moderated_item_id   item-id
++                                                   :moderated_item_type item-type
++                                                   :moderator_id        user-id
++                                                   :most_recent         (= i (dec (count statuses)))
++                                                   :created_at          [:now]
++                                                   :updated_at          [:now]})
++                                                statuses))))
++
++(deftest turn-git-sync-mark-official-off-over-official-content-test
++  (encryption-test/with-secret-key nil
++    (doseq [[label {:keys [url-row insert-content!]} expected]
++            [["a URL and an Official collection turn the setting off"
++              {:url-row {:value git-sync-url :value_with_aad git-sync-url} :insert-content! insert-official-collection!}
++              ["false" "false"]]
++             ["a URL only in the legacy value column counts as set"
++              {:url-row {:value git-sync-url} :insert-content! insert-official-collection!}
++              ["false" "false"]]
++             ["a blank URL doesn't count as set"
++              {:url-row {:value "" :value_with_aad ""} :insert-content! insert-official-collection!}
++              nil]
++             ["an Official collection in another namespace counts"
++              {:url-row         {:value git-sync-url :value_with_aad git-sync-url}
++               :insert-content! #(insert-official-collection! {:namespace "snippets"})}
++              ["false" "false"]]
++             ["an archived Official collection doesn't count"
++              {:url-row         {:value git-sync-url :value_with_aad git-sync-url}
++               :insert-content! #(insert-official-collection! {:archived true})}
++              nil]
++             ["a verified card counts"
++              {:url-row         {:value git-sync-url :value_with_aad git-sync-url}
++               :insert-content! #(insert-reviewed-item! "card" {} ["verified"])}
++              ["false" "false"]]
++             ["a verified dashboard counts"
++              {:url-row         {:value git-sync-url :value_with_aad git-sync-url}
++               :insert-content! #(insert-reviewed-item! "dashboard" {} ["verified"])}
++              ["false" "false"]]
++             ["an archived verified card doesn't count"
++              {:url-row         {:value git-sync-url :value_with_aad git-sync-url}
++               :insert-content! #(insert-reviewed-item! "card" {:archived true} ["verified"])}
++              nil]
++             ["an archived verified dashboard doesn't count"
++              {:url-row         {:value git-sync-url :value_with_aad git-sync-url}
++               :insert-content! #(insert-reviewed-item! "dashboard" {:archived true} ["verified"])}
++              nil]
++             ["a card whose most recent review removed its verification doesn't count"
++              {:url-row         {:value git-sync-url :value_with_aad git-sync-url}
++               :insert-content! #(insert-reviewed-item! "card" {} ["verified" nil])}
++              nil]
++             ["without official content, the setting stays unset"
++              {:url-row {:value git-sync-url :value_with_aad git-sync-url}}
++              nil]
++             ["without a URL, the setting stays unset"
++              {:insert-content! insert-official-collection!}
++              nil]]]
++      (testing (str "yhzlh0 : " label)
++        (impl/test-migrations "yhzlh0" [migrate!]
++          (when url-row
++            (t2/insert! :setting (assoc url-row :key "git-sync-url")))
++          (when insert-content!
++            (insert-content!))
++          (migrate!)
++          (is (= expected (get (remote-sync-and-git-sync-setting-rows) "git-sync-mark-official"))))))))
++
++(deftest turn-git-sync-mark-official-off-keeps-saved-value-test
++  (testing "yhzlh0 : a saved git-sync-mark-official is kept"
++    (encryption-test/with-secret-key nil
++      (impl/test-migrations "yhzlh0" [migrate!]
++        (t2/insert! :setting [{:key "git-sync-url" :value git-sync-url :value_with_aad git-sync-url}
++                              {:key "git-sync-mark-official" :value "true" :value_with_aad "true"}])
++        (insert-official-collection!)
++        (migrate!)
++        (is (= ["true" "true"] (get (remote-sync-and-git-sync-setting-rows) "git-sync-mark-official")))))))
++
++(deftest turn-git-sync-mark-official-off-env-var-test
++  (testing "yhzlh0 : a URL set by MB_GIT_SYNC_URL counts as set"
++    (mt/with-temp-env-var-value! [mb-git-sync-url git-sync-url]
++      (encryption-test/with-secret-key nil
++        (impl/test-migrations "yhzlh0" [migrate!]
++          (insert-official-collection!)
++          (migrate!)
++          (is (= ["false" "false"] (get (remote-sync-and-git-sync-setting-rows) "git-sync-mark-official")))))))
++  (testing "yhzlh0 : a URL set by MB_REMOTE_SYNC_URL counts as set"
++    (mt/with-temp-env-var-value! [mb-remote-sync-url git-sync-url]
++      (encryption-test/with-secret-key nil
++        (impl/test-migrations "yhzlh0" [migrate!]
++          (insert-official-collection!)
++          (migrate!)
++          (is (= ["false" "false"] (get (remote-sync-and-git-sync-setting-rows) "git-sync-mark-official"))))))))
++
++(deftest turn-git-sync-mark-official-off-encrypted-test
++  (testing "yhzlh0 : with an encryption key, an encrypted URL counts as set, and value_with_aad is encrypted under the
++           AAD of git-sync-mark-official"
++    (encryption-test/with-secret-key "git-sync-mark-official-key-1234"
++      (impl/test-migrations "yhzlh0" [migrate!]
++        (t2/insert! :setting {:key            "git-sync-url"
++                              :value          (encryption/encrypt git-sync-url)
++                              :value_with_aad (encrypted-setting-value git-sync-url "git-sync-url")})
++        (insert-official-collection!)
++        (migrate!)
++        (is (= ["false" "false"] (get (decrypted-setting-rows) "git-sync-mark-official")))))))

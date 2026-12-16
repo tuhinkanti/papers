@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: cline__cline#pr5177\n\n=== REFERENCE COMMENTS (2) ===\n[REF 0] path=src/core/task/index.ts lines=1320-1320 cat=Maintainability and Readability note=The checkpoint process comment is overly verbose and difficult to parse; restructure it using bullet points or shorter comments for clarity.\n[REF 1] path=src/core/task/index.ts lines=1322-1322 cat=Code Defect note=Missing error handling for the asynchronous checkpoint commit operation may cause unhandled promise rejections and leave checkpoint messages without commit hashes on failure.\n\n=== CANDIDATE FINDINGS (2) ===\n[FINDING 0] path=src/core/task/index.ts lines=1321-1334 cat=Code Defect comment=Because `this.checkpointTracker.commit()` now runs in the background after `await this.say(\"checkpoint_created\")`, `findLastIndex(..., (m) => m.say === \"checkpoint_created\")` is evaluated only after `commit()` resolves. If another checkpoint is created before the first `commit()` finishes, `findLastIndex` will match the newer `checkpoint_created` message and attach the older `commitHash` to it. Additionally, `checkpoint_created` is now emitted unconditionally even if `commit()` returns a falsy `commitHash`.\n[FINDING 1] path=src/core/task/index.ts lines=1322-1334 cat=Code Defect comment=`this.checkpointTracker.commit().then(async (commitHash) => { ... })` is no longer `await`ed and has no `.catch()` handler. If `commit()` or `updateClineMessage()` rejects, it will cause an unhandled promise rejection instead of propagating to the enclosing error handler.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "f3005307c89fae4e36003c753ad6c8784eb8b22dfaea9782714351f47f93c5c7",
+  "transport": "opencode-go-http"
+}

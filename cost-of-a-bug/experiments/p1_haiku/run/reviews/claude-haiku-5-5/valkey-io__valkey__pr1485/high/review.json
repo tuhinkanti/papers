@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "src/networking.c",
+   "start_line": 2064,
+   "end_line": 2067,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "In the single-block branch of writeToReplica, connWrite is called with a length of bufpos - c->ref_block_pos without a zero-length guard. If the replica has already consumed everything up to bufpos, the length is 0, connWrite returns 0, and the code sets WRITE_FLAGS_WRITE_ERROR (since nwritten <= 0 is treated as an error). That tears down a healthy replica link and can force repeated full resyncs. The multi-block branch handles this case with 'if (total_bytes == 0) return;', so the single-block branch is inconsistent. Whether this state is reachable depends on clientHasPendingReplies gating, which is not in the packet, but the author's own zero-byte guard in the other branch shows the case is expected."
+  },
+  {
+   "path": "src/io_threads.c",
+   "start_line": 397,
+   "end_line": 399,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "In the replica branch of trySendWriteToIOThreads, listLast(server.repl_buffer_blocks) is assigned to io_last_reply_block and then immediately dereferenced with listNodeValue(c->io_last_reply_block) and ->used, with no NULL check. listLast returns NULL for an empty list, which would crash the main thread. The non-replica branch and writeToReplica's main-thread path both guard against a NULL last node (writeToReplica returns early when !last_node), so this offload path is the only one that assumes the list is non-empty. This is a missing defensive check on an invariant that is not enforced in this code."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 27340,
+ "output_tokens": 7877
+}

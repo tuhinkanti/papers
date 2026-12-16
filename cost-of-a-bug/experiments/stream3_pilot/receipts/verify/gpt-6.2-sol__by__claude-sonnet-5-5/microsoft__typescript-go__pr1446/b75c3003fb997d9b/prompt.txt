@@ -1,0 +1,120 @@
+=== CANDIDATE FINDING ===
+path: internal/fourslash/_scripts/makeManual.mts
+lines: 16-19
+category: Code Defect
+severity: medium
+comment: The script only checks that the supplied path exists. It does not require a generated test basename or a regular file, so it can move the generated util_test.go helper, a directory, or a file outside tests/gen if the argument contains parent path components. Validate that the argument names a regular generated *_test.go file directly inside tests/gen and exclude the helper.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: microsoft/typescript-go
+- Language: Go
+- PR Number: #1446
+- Title: Adding manual tests list
+- Base Commit: a9efe52c52001ea5b49d2ae8d7b0fa32ec8339f3
+- Review Commit: 892b4a3f6b701352047ceb019fc0683ab1146bb3
+
+
+=== TARGET FILE DIFF (internal/fourslash/_scripts/makeManual.mts) ===
+diff --git a/internal/fourslash/_scripts/makeManual.mts b/internal/fourslash/_scripts/makeManual.mts
+new file mode 100644
+index 000000000..25da34eca
+--- /dev/null
++++ b/internal/fourslash/_scripts/makeManual.mts
+@@ -0,0 +1,45 @@
++import * as fs from "fs";
++import * as path from "path";
++
++const scriptsDir = import.meta.dirname;
++const manualTestsPath = path.join(scriptsDir, "manualTests.txt");
++const genDir = path.join(scriptsDir, "../", "tests", "gen");
++const manualDir = path.join(scriptsDir, "../", "tests", "manual");
++
++function main() {
++    const args = process.argv.slice(2);
++
++    if (args.length === 0) {
++        process.exit(1);
++    }
++
++    const testName = args[0];
++    const testFileName = testName;
++    const genTestFile = path.join(genDir, `${testFileName}`);
++    if (!fs.existsSync(genTestFile)) {
++        console.error(`Test file not found: ${genTestFile}`);
++        console.error("Make sure the test exists in the gen directory first.");
++        process.exit(1);
++    }
++
++    if (!fs.existsSync(manualDir)) {
++        fs.mkdirSync(manualDir, { recursive: true });
++    }
++
++    const manualTestFile = path.join(manualDir, path.basename(genTestFile));
++    fs.renameSync(genTestFile, manualTestFile);
++
++    let manualTests: string[] = [];
++    if (fs.existsSync(manualTestsPath)) {
++        const content = fs.readFileSync(manualTestsPath, "utf-8");
++        manualTests = content.split("\n").map(line => line.trim()).filter(line => line.length > 0);
++    }
++
++    if (!manualTests.includes(testName)) {
++        manualTests.push(testName);
++        manualTests.sort();
++        fs.writeFileSync(manualTestsPath, [...manualTests, ""].join("\n"), "utf-8");
++    }
++}
++
++main();
+
+=== SURROUNDING CODE WINDOW (internal/fourslash/_scripts/makeManual.mts, lines 1-79) ===
+    1 |     1 | import * as fs from "fs";
+    2 |     2 | import * as path from "path";
+    3 |     3 | 
+    4 |     4 | const scriptsDir = import.meta.dirname;
+    5 |     5 | const manualTestsPath = path.join(scriptsDir, "manualTests.txt");
+    6 |     6 | const genDir = path.join(scriptsDir, "../", "tests", "gen");
+    7 |     7 | const manualDir = path.join(scriptsDir, "../", "tests", "manual");
+    8 |     8 | 
+    9 |     9 | function main() {
+   10 |    10 |     const args = process.argv.slice(2);
+   11 |    11 | 
+   12 |    12 |     if (args.length === 0) {
+   13 |    13 |         process.exit(1);
+   14 |    14 |     }
+   15 |    15 | 
+   16 |    16 |     const testName = args[0];
+   17 |    17 |     const testFileName = testName;
+   18 |    18 |     const genTestFile = path.join(genDir, `${testFileName}`);
+   19 |    19 |     if (!fs.existsSync(genTestFile)) {
+   20 |    20 |         console.error(`Test file not found: ${genTestFile}`);
+   21 |    21 |         console.error("Make sure the test exists in the gen directory first.");
+   22 |    22 |         process.exit(1);
+   23 |    23 |     }
+   24 |    24 | 
+   25 |    25 |     if (!fs.existsSync(manualDir)) {
+   26 |    26 |         fs.mkdirSync(manualDir, { recursive: true });
+   27 |    27 |     }
+   28 |    28 | 
+   29 |    29 |     const manualTestFile = path.join(manualDir, path.basename(genTestFile));
+   30 |    30 |     fs.renameSync(genTestFile, manualTestFile);
+   31 |    31 | 
+   32 |    32 |     let manualTests: string[] = [];
+   33 |    33 |     if (fs.existsSync(manualTestsPath)) {
+   34 |    34 |         const content = fs.readFileSync(manualTestsPath, "utf-8");
+   35 |    35 |         manualTests = content.split("\n").map(line => line.trim()).filter(line => line.length > 0);
+   36 |    36 |     }
+   37 |    37 | 
+   38 |    38 |     if (!manualTests.includes(testName)) {
+   39 |    39 |         manualTests.push(testName);
+   40 |    40 |         manualTests.sort();
+   41 |    41 |         fs.writeFileSync(manualTestsPath, [...manualTests, ""].join("\n"), "utf-8");
+   42 |    42 |     }
+   43 |    43 | }
+   44 |    44 | 
+   45 |    45 | main();
+   46 | ```
+   47 | 
+
+Return ONLY the JSON verdict object (KEEP or DROP).

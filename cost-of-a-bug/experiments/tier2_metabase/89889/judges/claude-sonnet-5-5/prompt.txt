@@ -1,0 +1,787 @@
+{"c5b7d55a393ba0673": {"path": "enterprise/frontend/src/metabase-enterprise/api/action-test.ts", "start_line": 83, "end_line": 83, "side": "right", "category": "Code Defect", "severity": "medium", "comment": "The new action-test mutation hooks are exported from this module but not re-exported by `metabase-enterprise/api/index.ts`. That index explicitly re-exports the measure-test hooks added in this PR, so consumers importing API hooks through the shared enterprise API entry point cannot access these action-test hooks; the same omission applies to the card-test mutation hooks."}}
+
+Pinned diff
+diff --git a/enterprise/frontend/src/metabase-enterprise/api/action-test.ts b/enterprise/frontend/src/metabase-enterprise/api/action-test.ts
+index 05cf72732d1c..6d5ff82c089d 100644
+--- a/enterprise/frontend/src/metabase-enterprise/api/action-test.ts
++++ b/enterprise/frontend/src/metabase-enterprise/api/action-test.ts
+@@ -1,13 +1,16 @@
+ import type {
+   ActionTest,
+   ActionTestId,
++  CreateActionTestRequest,
+   ListActionTestsRequest,
+   RunActionTestResponse,
++  UpdateActionTestRequest,
+ } from "metabase-types/api";
+ 
+ import { EnterpriseApi } from "./api";
+ import {
+   idTag,
++  invalidateTags,
+   listTag,
+   provideActionTestListTags,
+   provideActionTestTags,
+@@ -41,6 +44,38 @@ export const actionTestApi = EnterpriseApi.injectEndpoints({
+         listTag("data-test-run"),
+       ],
+     }),
++    createActionTest: builder.mutation<ActionTest, CreateActionTestRequest>({
++      query: (body) => ({
++        method: "POST",
++        url: "/api/ee/action-test",
++        body,
++      }),
++      invalidatesTags: (_, error) =>
++        invalidateTags(error, [listTag("action-test")]),
++    }),
++    updateActionTest: builder.mutation<ActionTest, UpdateActionTestRequest>({
++      query: ({ id, ...body }) => ({
++        method: "PUT",
++        url: `/api/ee/action-test/${id}`,
++        body,
++      }),
++      invalidatesTags: (_, error, { id }) =>
++        invalidateTags(error, [
++          listTag("action-test"),
++          idTag("action-test", id),
++        ]),
++    }),
++    deleteActionTest: builder.mutation<void, ActionTestId>({
++      query: (id) => ({
++        method: "DELETE",
++        url: `/api/ee/action-test/${id}`,
++      }),
++      invalidatesTags: (_, error, id) =>
++        invalidateTags(error, [
++          listTag("action-test"),
++          idTag("action-test", id),
++        ]),
++    }),
+   }),
+ });
+ 
+@@ -48,4 +83,7 @@ export const {
+   useListActionTestsQuery,
+   useGetActionTestQuery,
+   useRunActionTestMutation,
++  useCreateActionTestMutation,
++  useUpdateActionTestMutation,
++  useDeleteActionTestMutation,
+ } = actionTestApi;
+diff --git a/enterprise/frontend/src/metabase-enterprise/api/card-test.ts b/enterprise/frontend/src/metabase-enterprise/api/card-test.ts
+index 2061b70c666d..0a13f64df935 100644
+--- a/enterprise/frontend/src/metabase-enterprise/api/card-test.ts
++++ b/enterprise/frontend/src/metabase-enterprise/api/card-test.ts
+@@ -1,13 +1,16 @@
+ import type {
+   CardTest,
+   CardTestId,
++  CreateCardTestRequest,
+   ListCardTestsRequest,
+   RunCardTestResponse,
++  UpdateCardTestRequest,
+ } from "metabase-types/api";
+ 
+ import { EnterpriseApi } from "./api";
+ import {
+   idTag,
++  invalidateTags,
+   listTag,
+   provideCardTestListTags,
+   provideCardTestTags,
+@@ -41,6 +44,32 @@ export const cardTestApi = EnterpriseApi.injectEndpoints({
+         listTag("data-test-run"),
+       ],
+     }),
++    createCardTest: builder.mutation<CardTest, CreateCardTestRequest>({
++      query: (body) => ({
++        method: "POST",
++        url: "/api/ee/card-test",
++        body,
++      }),
++      invalidatesTags: (_, error) =>
++        invalidateTags(error, [listTag("card-test")]),
++    }),
++    updateCardTest: builder.mutation<CardTest, UpdateCardTestRequest>({
++      query: ({ id, ...body }) => ({
++        method: "PUT",
++        url: `/api/ee/card-test/${id}`,
++        body,
++      }),
++      invalidatesTags: (_, error, { id }) =>
++        invalidateTags(error, [listTag("card-test"), idTag("card-test", id)]),
++    }),
++    deleteCardTest: builder.mutation<void, CardTestId>({
++      query: (id) => ({
++        method: "DELETE",
++        url: `/api/ee/card-test/${id}`,
++      }),
++      invalidatesTags: (_, error, id) =>
++        invalidateTags(error, [listTag("card-test"), idTag("card-test", id)]),
++    }),
+   }),
+ });
+ 
+@@ -48,4 +77,7 @@ export const {
+   useListCardTestsQuery,
+   useGetCardTestQuery,
+   useRunCardTestMutation,
++  useCreateCardTestMutation,
++  useUpdateCardTestMutation,
++  useDeleteCardTestMutation,
+ } = cardTestApi;
+diff --git a/enterprise/frontend/src/metabase-enterprise/api/index.ts b/enterprise/frontend/src/metabase-enterprise/api/index.ts
+index 01ea68c2dee6..b12902f1bed9 100644
+--- a/enterprise/frontend/src/metabase-enterprise/api/index.ts
++++ b/enterprise/frontend/src/metabase-enterprise/api/index.ts
+@@ -31,6 +31,9 @@ export {
+   useGetMeasureTestQuery,
+   useListMeasureTestsQuery,
+   useRunMeasureTestMutation,
++  useCreateMeasureTestMutation,
++  useUpdateMeasureTestMutation,
++  useDeleteMeasureTestMutation,
+ } from "./measure-test";
+ export * from "./segment-test";
+ export * from "./session-management";
+@@ -38,5 +41,6 @@ export * from "./support-access-grants";
+ export * from "./table";
+ export * from "./tags";
+ export * from "./tenants";
++export * from "./test-fixture";
+ export * from "./transform-test";
+ export * from "./upload-management";
+diff --git a/enterprise/frontend/src/metabase-enterprise/api/measure-test.ts b/enterprise/frontend/src/metabase-enterprise/api/measure-test.ts
+index ae33c45ef9f7..25c56afe266c 100644
+--- a/enterprise/frontend/src/metabase-enterprise/api/measure-test.ts
++++ b/enterprise/frontend/src/metabase-enterprise/api/measure-test.ts
+@@ -1,13 +1,16 @@
+ import type {
++  CreateMeasureTestRequest,
+   ListMeasureTestsRequest,
+   MeasureTest,
+   MeasureTestId,
+   RunMeasureTestResponse,
++  UpdateMeasureTestRequest,
+ } from "metabase-types/api";
+ 
+ import { EnterpriseApi } from "./api";
+ import {
+   idTag,
++  invalidateTags,
+   listTag,
+   provideMeasureTestListTags,
+   provideMeasureTestTags,
+@@ -41,6 +44,38 @@ export const measureTestApi = EnterpriseApi.injectEndpoints({
+         listTag("data-test-run"),
+       ],
+     }),
++    createMeasureTest: builder.mutation<MeasureTest, CreateMeasureTestRequest>({
++      query: (body) => ({
++        method: "POST",
++        url: "/api/ee/measure-test",
++        body,
++      }),
++      invalidatesTags: (_, error) =>
++        invalidateTags(error, [listTag("measure-test")]),
++    }),
++    updateMeasureTest: builder.mutation<MeasureTest, UpdateMeasureTestRequest>({
++      query: ({ id, ...body }) => ({
++        method: "PUT",
++        url: `/api/ee/measure-test/${id}`,
++        body,
++      }),
++      invalidatesTags: (_, error, { id }) =>
++        invalidateTags(error, [
++          listTag("measure-test"),
++          idTag("measure-test", id),
++        ]),
++    }),
++    deleteMeasureTest: builder.mutation<void, MeasureTestId>({
++      query: (id) => ({
++        method: "DELETE",
++        url: `/api/ee/measure-test/${id}`,
++      }),
++      invalidatesTags: (_, error, id) =>
++        invalidateTags(error, [
++          listTag("measure-test"),
++          idTag("measure-test", id),
++        ]),
++    }),
+   }),
+ });
+ 
+@@ -48,4 +83,7 @@ export const {
+   useListMeasureTestsQuery,
+   useGetMeasureTestQuery,
+   useRunMeasureTestMutation,
++  useCreateMeasureTestMutation,
++  useUpdateMeasureTestMutation,
++  useDeleteMeasureTestMutation,
+ } = measureTestApi;
+diff --git a/enterprise/frontend/src/metabase-enterprise/api/segment-test.ts b/enterprise/frontend/src/metabase-enterprise/api/segment-test.ts
+index 729fed1de62a..b8164a147948 100644
+--- a/enterprise/frontend/src/metabase-enterprise/api/segment-test.ts
++++ b/enterprise/frontend/src/metabase-enterprise/api/segment-test.ts
+@@ -1,13 +1,16 @@
+ import type {
++  CreateSegmentTestRequest,
+   ListSegmentTestsRequest,
+   RunSegmentTestResponse,
+   SegmentTest,
+   SegmentTestId,
++  UpdateSegmentTestRequest,
+ } from "metabase-types/api";
+ 
+ import { EnterpriseApi } from "./api";
+ import {
+   idTag,
++  invalidateTags,
+   listTag,
+   provideSegmentTestListTags,
+   provideSegmentTestTags,
+@@ -41,6 +44,38 @@ export const segmentTestApi = EnterpriseApi.injectEndpoints({
+         listTag("data-test-run"),
+       ],
+     }),
++    createSegmentTest: builder.mutation<SegmentTest, CreateSegmentTestRequest>({
++      query: (body) => ({
++        method: "POST",
++        url: "/api/ee/segment-test",
++        body,
++      }),
++      invalidatesTags: (_, error) =>
++        invalidateTags(error, [listTag("segment-test")]),
++    }),
++    updateSegmentTest: builder.mutation<SegmentTest, UpdateSegmentTestRequest>({
++      query: ({ id, ...body }) => ({
++        method: "PUT",
++        url: `/api/ee/segment-test/${id}`,
++        body,
++      }),
++      invalidatesTags: (_, error, { id }) =>
++        invalidateTags(error, [
++          listTag("segment-test"),
++          idTag("segment-test", id),
++        ]),
++    }),
++    deleteSegmentTest: builder.mutation<void, SegmentTestId>({
++      query: (id) => ({
++        method: "DELETE",
++        url: `/api/ee/segment-test/${id}`,
++      }),
++      invalidatesTags: (_, error, id) =>
++        invalidateTags(error, [
++          listTag("segment-test"),
++          idTag("segment-test", id),
++        ]),
++    }),
+   }),
+ });
+ 
+@@ -48,4 +83,7 @@ export const {
+   useListSegmentTestsQuery,
+   useGetSegmentTestQuery,
+   useRunSegmentTestMutation,
++  useCreateSegmentTestMutation,
++  useUpdateSegmentTestMutation,
++  useDeleteSegmentTestMutation,
+ } = segmentTestApi;
+diff --git a/enterprise/frontend/src/metabase-enterprise/api/tags.ts b/enterprise/frontend/src/metabase-enterprise/api/tags.ts
+index 86b3e9992af9..f259ea3e7b47 100644
+--- a/enterprise/frontend/src/metabase-enterprise/api/tags.ts
++++ b/enterprise/frontend/src/metabase-enterprise/api/tags.ts
+@@ -32,6 +32,8 @@ import {
+   type SourceReplacementRun,
+   type SupportAccessGrant,
+   type TableDependencyNode,
++  type TestFixture,
++  type TestFixtureId,
+   type TransformDependencyNode,
+   type TransformTest,
+ } from "metabase-types/api";
+@@ -65,6 +67,7 @@ export const ENTERPRISE_TAG_TYPES = [
+   "action-test",
+   "measure-test",
+   "data-test-run",
++  "test-fixture",
+ ] as const;
+ 
+ export type EnterpriseTagType = TagType | (typeof ENTERPRISE_TAG_TYPES)[number];
+@@ -381,3 +384,28 @@ export function provideDataTestRunListTags(
+ ): TagDescription<EnterpriseTagType>[] {
+   return [listTag("data-test-run"), ...runs.flatMap(provideDataTestRunTags)];
+ }
++
++export function provideTestFixtureTags(
++  fixture: TestFixture,
++): TagDescription<EnterpriseTagType>[] {
++  return [idTag("test-fixture", fixture.id)];
++}
++
++export function provideTestFixtureListTags(
++  fixtures: TestFixture[],
++): TagDescription<EnterpriseTagType>[] {
++  return [listTag("test-fixture"), ...fixtures.flatMap(provideTestFixtureTags)];
++}
++
++export function provideTestFixtureTestsTags(
++  fixtureId: TestFixtureId,
++): TagDescription<EnterpriseTagType>[] {
++  return [
++    idTag("test-fixture", fixtureId),
++    listTag("transform-test"),
++    listTag("card-test"),
++    listTag("segment-test"),
++    listTag("action-test"),
++    listTag("measure-test"),
++  ];
++}
+diff --git a/enterprise/frontend/src/metabase-enterprise/api/test-fixture.ts b/enterprise/frontend/src/metabase-enterprise/api/test-fixture.ts
+new file mode 100644
+index 000000000000..08d4aeef7d06
+--- /dev/null
++++ b/enterprise/frontend/src/metabase-enterprise/api/test-fixture.ts
+@@ -0,0 +1,45 @@
++import type {
++  TestFixture,
++  TestFixtureId,
++  TestFixtureTests,
++} from "metabase-types/api";
++
++import { EnterpriseApi } from "./api";
++import {
++  provideTestFixtureListTags,
++  provideTestFixtureTags,
++  provideTestFixtureTestsTags,
++} from "./tags";
++
++export const testFixtureApi = EnterpriseApi.injectEndpoints({
++  endpoints: (builder) => ({
++    listTestFixtures: builder.query<TestFixture[], void>({
++      query: () => ({
++        method: "GET",
++        url: "/api/ee/test-fixture",
++      }),
++      providesTags: (fixtures = []) => provideTestFixtureListTags(fixtures),
++    }),
++    getTestFixture: builder.query<TestFixture, TestFixtureId>({
++      query: (id) => ({
++        method: "GET",
++        url: `/api/ee/test-fixture/${id}`,
++      }),
++      providesTags: (fixture) =>
++        fixture ? provideTestFixtureTags(fixture) : [],
++    }),
++    listTestFixtureTests: builder.query<TestFixtureTests, TestFixtureId>({
++      query: (id) => ({
++        method: "GET",
++        url: `/api/ee/test-fixture/${id}/tests`,
++      }),
++      providesTags: (_tests, _error, id) => provideTestFixtureTestsTags(id),
++    }),
++  }),
++});
++
++export const {
++  useListTestFixturesQuery,
++  useGetTestFixtureQuery,
++  useListTestFixtureTestsQuery,
++} = testFixtureApi;
+diff --git a/enterprise/frontend/src/metabase-enterprise/api/transform-test.ts b/enterprise/frontend/src/metabase-enterprise/api/transform-test.ts
+index f531ef303aed..ec55ef00753c 100644
+--- a/enterprise/frontend/src/metabase-enterprise/api/transform-test.ts
++++ b/enterprise/frontend/src/metabase-enterprise/api/transform-test.ts
+@@ -1,15 +1,18 @@
+ import { handleLoadedByEntityId } from "metabase/api/utils/lifecycle";
+ import type {
+   BaseEntityId,
++  CreateTransformTestRequest,
+   ListTransformTestsRequest,
+   RunTransformTestResponse,
+   TransformTest,
+   TransformTestId,
++  UpdateTransformTestRequest,
+ } from "metabase-types/api";
+ 
+ import { EnterpriseApi } from "./api";
+ import {
+   idTag,
++  invalidateTags,
+   listTag,
+   provideTransformTestListTags,
+   provideTransformTestTags,
+@@ -60,6 +63,44 @@ export const transformTestApi = EnterpriseApi.injectEndpoints({
+         listTag("data-test-run"),
+       ],
+     }),
++    createTransformTest: builder.mutation<
++      TransformTest,
++      CreateTransformTestRequest
++    >({
++      query: (body) => ({
++        method: "POST",
++        url: "/api/ee/transform-test",
++        body,
++      }),
++      invalidatesTags: (_, error) =>
++        invalidateTags(error, [listTag("transform-test")]),
++    }),
++    updateTransformTest: builder.mutation<
++      TransformTest,
++      UpdateTransformTestRequest
++    >({
++      query: ({ id, ...body }) => ({
++        method: "PUT",
++        url: `/api/ee/transform-test/${id}`,
++        body,
++      }),
++      invalidatesTags: (_, error, { id }) =>
++        invalidateTags(error, [
++          listTag("transform-test"),
++          idTag("transform-test", id),
++        ]),
++    }),
++    deleteTransformTest: builder.mutation<void, TransformTestId>({
++      query: (id) => ({
++        method: "DELETE",
++        url: `/api/ee/transform-test/${id}`,
++      }),
++      invalidatesTags: (_, error, id) =>
++        invalidateTags(error, [
++          listTag("transform-test"),
++          idTag("transform-test", id),
++        ]),
++    }),
+   }),
+ });
+ 
+@@ -68,4 +109,7 @@ export const {
+   useGetTransformTestQuery,
+   useLazyGetTransformTestQuery,
+   useRunTransformTestMutation,
++  useCreateTransformTestMutation,
++  useUpdateTransformTestMutation,
++  useDeleteTransformTestMutation,
+ } = transformTestApi;
+diff --git a/frontend/src/metabase-types/api/data-test.ts b/frontend/src/metabase-types/api/data-test.ts
+index b3607fa574e7..31c892699166 100644
+--- a/frontend/src/metabase-types/api/data-test.ts
++++ b/frontend/src/metabase-types/api/data-test.ts
+@@ -1,8 +1,10 @@
+ import type { WritebackAction, WritebackActionId } from "./actions";
+ import type { Card, CardId } from "./card";
+ import type { DataTestRun } from "./data-test-run";
++import type { DatabaseId } from "./database";
+ import type { Measure, MeasureId } from "./measure";
+ import type { Segment, SegmentId } from "./segment";
++import type { SchemaName, TableId } from "./table";
+ import type { Transform, TransformId } from "./transform";
+ import type { UserId } from "./user";
+ 
+@@ -11,6 +13,12 @@ export type DataTestTable = {
+   name: string;
+ };
+ 
++export type DataTestSubjectTable = {
++  id: TableId;
++  db_id: DatabaseId;
++  schema: SchemaName | null;
++};
++
+ export type DataTestColumn = {
+   name: string;
+   cast_type: string;
+@@ -58,6 +66,15 @@ export type DataTestExpectation =
+   | DataTestEqualsExpectation
+   | DataTestEmptyExpectation;
+ 
++export type DataTestExpectationType = DataTestExpectation["type"];
++
++export type DataTestRequest = {
++  name: string;
++  description?: string | null;
++  inputs: DataTestInput[];
++  expectations: DataTestExpectation[];
++};
++
+ export type TransformTestId = number;
+ 
+ export type TransformTest = {
+@@ -67,6 +84,7 @@ export type TransformTest = {
+   creator_id: UserId;
+   name: string;
+   description: string | null;
++  now: string | null;
+   inputs: DataTestInput[];
+   expectations: DataTestExpectation[];
+   created_at: string;
+@@ -75,6 +93,15 @@ export type TransformTest = {
+   transform?: Transform;
+ };
+ 
++export type CreateTransformTestRequest = DataTestRequest & {
++  transform_id: TransformId;
++  now?: string | null;
++};
++
++export type UpdateTransformTestRequest = { id: TransformTestId } & Partial<
++  Omit<CreateTransformTestRequest, "transform_id">
++>;
++
+ export type ListTransformTestsRequest = {
+   "transform-id"?: TransformId;
+ };
+@@ -146,6 +173,7 @@ export type CardTest = {
+   creator_id: UserId;
+   name: string;
+   description: string | null;
++  now: string | null;
+   inputs: DataTestInput[];
+   expectations: DataTestExpectation[];
+   created_at: string;
+@@ -155,6 +183,15 @@ export type CardTest = {
+   card?: Card;
+ };
+ 
++export type CreateCardTestRequest = DataTestRequest & {
++  card_id: CardId;
++  now?: string | null;
++};
++
++export type UpdateCardTestRequest = { id: CardTestId } & Partial<
++  Omit<CreateCardTestRequest, "card_id">
++>;
++
+ export type ListCardTestsRequest = {
+   "card-id"?: CardId;
+   "include-archived"?: boolean;
+@@ -164,6 +201,10 @@ export type RunCardTestResponse = RunTransformTestResponse;
+ 
+ export type ActionTestId = number;
+ 
++export type ActionTestParameterValue = string | number | boolean | null;
++
++export type ActionTestParameters = Record<string, ActionTestParameterValue>;
++
+ export type ActionTest = {
+   id: ActionTestId;
+   entity_id: string;
+@@ -171,7 +212,7 @@ export type ActionTest = {
+   creator_id: UserId;
+   name: string;
+   description: string | null;
+-  parameters: Record<string, string | number | boolean | null> | null;
++  parameters: ActionTestParameters | null;
+   inputs: DataTestInput[];
+   expectations: DataTestExpectation[];
+   created_at: string;
+@@ -180,6 +221,15 @@ export type ActionTest = {
+   action?: WritebackAction;
+ };
+ 
++export type CreateActionTestRequest = DataTestRequest & {
++  action_id: WritebackActionId;
++  parameters?: ActionTestParameters | null;
++};
++
++export type UpdateActionTestRequest = { id: ActionTestId } & Partial<
++  Omit<CreateActionTestRequest, "action_id">
++>;
++
+ export type ListActionTestsRequest = {
+   "action-id"?: WritebackActionId;
+   "include-archived"?: boolean;
+@@ -196,6 +246,7 @@ export type SegmentTest = {
+   creator_id: UserId;
+   name: string;
+   description: string | null;
++  now: string | null;
+   inputs: DataTestInput[];
+   expectations: DataTestExpectation[];
+   created_at: string;
+@@ -205,6 +256,15 @@ export type SegmentTest = {
+   segment?: Segment;
+ };
+ 
++export type CreateSegmentTestRequest = DataTestRequest & {
++  segment_id: SegmentId;
++  now?: string | null;
++};
++
++export type UpdateSegmentTestRequest = { id: SegmentTestId } & Partial<
++  Omit<CreateSegmentTestRequest, "segment_id">
++>;
++
+ export type ListSegmentTestsRequest = {
+   "segment-id"?: SegmentId;
+   "include-archived"?: boolean;
+@@ -231,6 +291,15 @@ export type MeasureTest = {
+   measure?: Measure;
+ };
+ 
++export type CreateMeasureTestRequest = DataTestRequest & {
++  measure_id: MeasureId;
++  now?: string | null;
++};
++
++export type UpdateMeasureTestRequest = { id: MeasureTestId } & Partial<
++  Omit<CreateMeasureTestRequest, "measure_id">
++>;
++
+ export type ListMeasureTestsRequest = {
+   "measure-id"?: MeasureId;
+   "include-archived"?: boolean;
+diff --git a/frontend/src/metabase-types/api/index.ts b/frontend/src/metabase-types/api/index.ts
+index 77bd8a186ea0..342c66759c19 100644
+--- a/frontend/src/metabase-types/api/index.ts
++++ b/frontend/src/metabase-types/api/index.ts
+@@ -84,6 +84,7 @@ export * from "./table";
+ export * from "./task";
+ export * from "./tenants";
+ export * from "./timeline";
++export * from "./test-fixture";
+ export * from "./transform";
+ export * from "./user";
+ export * from "./util";
+diff --git a/frontend/src/metabase-types/api/mocks/data-test.ts b/frontend/src/metabase-types/api/mocks/data-test.ts
+index 4e761a0a123d..f96c199fdb23 100644
+--- a/frontend/src/metabase-types/api/mocks/data-test.ts
++++ b/frontend/src/metabase-types/api/mocks/data-test.ts
+@@ -79,6 +79,7 @@ export function createMockTransformTest(
+     creator_id: 1,
+     name: "Test",
+     description: null,
++    now: null,
+     inputs: [
+       {
+         table: { schema: "public", name: "orders" },
+@@ -101,6 +102,7 @@ export function createMockCardTest(opts?: Partial<CardTest>): CardTest {
+     creator_id: 1,
+     name: "Test",
+     description: null,
++    now: null,
+     inputs: [
+       {
+         table: { schema: "public", name: "orders" },
+@@ -126,6 +128,7 @@ export function createMockSegmentTest(
+     creator_id: 1,
+     name: "Test",
+     description: null,
++    now: null,
+     inputs: [
+       {
+         table: { schema: "public", name: "orders" },
+diff --git a/frontend/src/metabase-types/api/mocks/index.ts b/frontend/src/metabase-types/api/mocks/index.ts
+index 3ea3b3b11960..fbe1fb3b1fef 100644
+--- a/frontend/src/metabase-types/api/mocks/index.ts
++++ b/frontend/src/metabase-types/api/mocks/index.ts
+@@ -56,6 +56,7 @@ export * from "./table";
+ export * from "./task";
+ export * from "./tenant";
+ export * from "./timeline";
++export * from "./test-fixture";
+ export * from "./transform";
+ export * from "./user";
+ export * from "./util";
+diff --git a/frontend/src/metabase-types/api/mocks/test-fixture.ts b/frontend/src/metabase-types/api/mocks/test-fixture.ts
+new file mode 100644
+index 000000000000..fd6325bb65c3
+--- /dev/null
++++ b/frontend/src/metabase-types/api/mocks/test-fixture.ts
+@@ -0,0 +1,99 @@
++import type {
++  TestFixture,
++  TestFixtureActionTest,
++  TestFixtureCardTest,
++  TestFixtureMeasureTest,
++  TestFixtureSegmentTest,
++  TestFixtureTests,
++  TestFixtureTransformTest,
++} from "metabase-types/api";
++
++export function createMockTestFixture(
++  opts?: Partial<TestFixture>,
++): TestFixture {
++  return {
++    id: 1,
++    entity_id: "test-fixture-1",
++    name: "Orders",
++    format: "rows",
++    columns: [{ name: "id", cast_type: "int" }],
++    rows: [{ id: 1 }],
++    creator_id: 1,
++    created_at: "2026-12-01T00:00:00Z",
++    updated_at: "2026-12-01T00:00:00Z",
++    ...opts,
++  };
++}
++
++export function createMockTestFixtureTransformTest(
++  opts?: Partial<TestFixtureTransformTest>,
++): TestFixtureTransformTest {
++  return {
++    test_type: "transform",
++    id: 1,
++    name: "Keeps only paid orders",
++    subject_id: 1,
++    ...opts,
++  };
++}
++
++export function createMockTestFixtureActionTest(
++  opts?: Partial<TestFixtureActionTest>,
++): TestFixtureActionTest {
++  return {
++    test_type: "action",
++    id: 1,
++    name: "Inserts an order",
++    subject_id: 1,
++    ...opts,
++  };
++}
++
++export function createMockTestFixtureCardTest(
++  opts?: Partial<TestFixtureCardTest>,
++): TestFixtureCardTest {
++  return {
++    test_type: "card",
++    id: 1,
++    name: "Counts paid orders",
++    subject_id: 1,
++    card_type: "metric",
++    ...opts,
++  };
++}
++
++export function createMockTestFixtureSegmentTest(
++  opts?: Partial<TestFixtureSegmentTest>,
++): TestFixtureSegmentTest {
++  return {
++    test_type: "segment",
++    id: 1,
++    name: "Keeps refunded orders",
++    subject_id: 1,
++    table: { id: 1, db_id: 1, schema: "PUBLIC" },
++    ...opts,
++  };
++}
++
++export function createMockTestFixtureMeasureTest(
++  opts?: Partial<TestFixtureMeasureTest>,
++): TestFixtureMeasureTest {
++  return {
++    test_type: "measure",
++    id: 1,
++    name: "Sums the totals",
++    subject_id: 1,
++    table: { id: 1, db_id: 1, schema: "PUBLIC" },
++    ...opts,
++  };
++}
++
+
+[... file diff clipped ...]
+
+[Bounded packet: showing portions of 13 of 18 changed files.]

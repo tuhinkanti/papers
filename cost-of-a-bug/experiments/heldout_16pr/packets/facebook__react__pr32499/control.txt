@@ -1,0 +1,820 @@
+# Pull Request Under Review
+- Repository: facebook/react
+- Language: JavaScript
+- PR Number: #32499
+- Title: (unavailable)
+- Base Commit: 99563e91736e9de473c4865d5cb6fd9eb1a26bcb
+- Review Commit: b045f18e378341876ee69e729fc855cab501c3cd
+
+## Unified Diff
+```diff
+diff --git a/packages/react-devtools-shared/src/backend/fiber/renderer.js b/packages/react-devtools-shared/src/backend/fiber/renderer.js
+index ef8bac0..3ad1b7b 100644
+--- a/packages/react-devtools-shared/src/backend/fiber/renderer.js
++++ b/packages/react-devtools-shared/src/backend/fiber/renderer.js
+@@ -146,6 +146,7 @@ import type {
+ import type {Source} from 'react-devtools-shared/src/shared/types';
+ import {getSourceLocationByFiber} from './DevToolsFiberComponentStack';
+ import {formatOwnerStack} from '../shared/DevToolsOwnerStack';
++import {ActivityComponent} from 'react-reconciler/src/ReactWorkTags';
+ 
+ // Kinds
+ const FIBER_INSTANCE = 0;
+@@ -385,6 +386,7 @@ export function getInternalReactConstants(version: string): {
+       YieldComponent: -1, // Removed
+       Throw: 29,
+       ViewTransitionComponent: 30, // Experimental
++      ActivityComponent: 31,
+     };
+   } else if (gte(version, '17.0.0-alpha')) {
+     ReactTypeOfWork = {
+@@ -421,6 +423,7 @@ export function getInternalReactConstants(version: string): {
+       YieldComponent: -1, // Removed
+       Throw: -1, // Doesn't exist yet
+       ViewTransitionComponent: -1, // Doesn't exist yet
++      ActivityComponent: -1, // Doesn't exist yet
+     };
+   } else if (gte(version, '16.6.0-beta.0')) {
+     ReactTypeOfWork = {
+@@ -457,6 +460,7 @@ export function getInternalReactConstants(version: string): {
+       YieldComponent: -1, // Removed
+       Throw: -1, // Doesn't exist yet
+       ViewTransitionComponent: -1, // Doesn't exist yet
++      ActivityComponent: -1, // Doesn't exist yet
+     };
+   } else if (gte(version, '16.4.3-alpha')) {
+     ReactTypeOfWork = {
+@@ -493,6 +497,7 @@ export function getInternalReactConstants(version: string): {
+       YieldComponent: -1, // Removed
+       Throw: -1, // Doesn't exist yet
+       ViewTransitionComponent: -1, // Doesn't exist yet
++      ActivityComponent: -1, // Doesn't exist yet
+     };
+   } else {
+     ReactTypeOfWork = {
+@@ -529,6 +534,7 @@ export function getInternalReactConstants(version: string): {
+       YieldComponent: 9,
+       Throw: -1, // Doesn't exist yet
+       ViewTransitionComponent: -1, // Doesn't exist yet
++      ActivityComponent: -1, // Doesn't exist yet
+     };
+   }
+   // **********************************************************
+@@ -622,6 +628,8 @@ export function getInternalReactConstants(version: string): {
+     }
+ 
+     switch (tag) {
++      case ActivityComponent:
++        return 'Activity';
+       case CacheComponent:
+         return 'Cache';
+       case ClassComponent:
+@@ -1480,6 +1488,7 @@ export function attach(
+         return true;
+       case HostPortal:
+       case HostText:
++      case ActivityComponent:
+       case LegacyHiddenComponent:
+       case OffscreenComponent:
+       case Throw:
+diff --git a/packages/react-devtools-shared/src/backend/types.js b/packages/react-devtools-shared/src/backend/types.js
+index 7b0d801..56fb9a8 100644
+--- a/packages/react-devtools-shared/src/backend/types.js
++++ b/packages/react-devtools-shared/src/backend/types.js
+@@ -77,6 +77,7 @@ export type WorkTagMap = {
+   YieldComponent: WorkTag,
+   Throw: WorkTag,
+   ViewTransitionComponent: WorkTag,
++  ActivityComponent: WorkTag,
+ };
+ 
+ export type HostInstance = Object;
+diff --git a/packages/react-reconciler/src/ReactFiber.js b/packages/react-reconciler/src/ReactFiber.js
+index 1ebe08b..c963809 100644
+--- a/packages/react-reconciler/src/ReactFiber.js
++++ b/packages/react-reconciler/src/ReactFiber.js
+@@ -72,6 +72,7 @@ import {
+   TracingMarkerComponent,
+   Throw,
+   ViewTransitionComponent,
++  ActivityComponent,
+ } from './ReactWorkTags';
+ import {OffscreenVisible} from './ReactFiberActivityComponent';
+ import {getComponentNameFromOwner} from 'react-reconciler/src/getComponentNameFromFiber';
+@@ -108,6 +109,7 @@ import {
+   REACT_TRACING_MARKER_TYPE,
+   REACT_ELEMENT_TYPE,
+   REACT_VIEW_TRANSITION_TYPE,
++  REACT_ACTIVITY_TYPE,
+ } from 'shared/ReactSymbols';
+ import {TransitionTracingMarker} from './ReactFiberTracingMarkerComponent';
+ import {
+@@ -595,6 +597,8 @@ export function createFiberFromTypeAndProps(
+     }
+   } else {
+     getTag: switch (type) {
++      case REACT_ACTIVITY_TYPE:
++        return createFiberFromActivity(pendingProps, mode, lanes, key);
+       case REACT_FRAGMENT_TYPE:
+         return createFiberFromFragment(pendingProps.children, mode, lanes, key);
+       case REACT_STRICT_MODE_TYPE:
+@@ -874,6 +878,17 @@ export function createFiberFromOffscreen(
+   fiber.stateNode = primaryChildInstance;
+   return fiber;
+ }
++export function createFiberFromActivity(
++  pendingProps: OffscreenProps,
++  mode: TypeOfMode,
++  lanes: Lanes,
++  key: null | string,
++): Fiber {
++  const fiber = createFiber(ActivityComponent, pendingProps, key, mode);
++  fiber.elementType = REACT_ACTIVITY_TYPE;
++  fiber.lanes = lanes;
++  return fiber;
++}
+ 
+ export function createFiberFromViewTransition(
+   pendingProps: ViewTransitionProps,
+diff --git a/packages/react-reconciler/src/ReactFiberBeginWork.js b/packages/react-reconciler/src/ReactFiberBeginWork.js
+index 6f4acf9..bea69b2 100644
+--- a/packages/react-reconciler/src/ReactFiberBeginWork.js
++++ b/packages/react-reconciler/src/ReactFiberBeginWork.js
+@@ -77,6 +77,7 @@ import {
+   TracingMarkerComponent,
+   Throw,
+   ViewTransitionComponent,
++  ActivityComponent,
+ } from './ReactWorkTags';
+ import {
+   NoFlags,
+@@ -867,6 +868,46 @@ function deferHiddenOffscreenComponent(
+ // fork the function.
+ const updateLegacyHiddenComponent = updateOffscreenComponent;
+ 
++function updateActivityComponent(
++  current: null | Fiber,
++  workInProgress: Fiber,
++  renderLanes: Lanes,
++) {
++  const nextProps = workInProgress.pendingProps;
++  const nextChildren = nextProps.children;
++  const nextMode = nextProps.mode;
++  const mode = workInProgress.mode;
++  const offscreenChildProps: OffscreenProps = {
++    mode: nextMode,
++    children: nextChildren,
++  };
++
++  if (current === null) {
++    const primaryChildFragment = mountWorkInProgressOffscreenFiber(
++      offscreenChildProps,
++      mode,
++      renderLanes,
++    );
++    primaryChildFragment.ref = workInProgress.ref;
++    workInProgress.child = primaryChildFragment;
++    primaryChildFragment.return = workInProgress;
++
++    return primaryChildFragment;
++  } else {
++    const currentChild: Fiber = (current.child: any);
++
++    const primaryChildFragment = updateWorkInProgressOffscreenFiber(
++      currentChild,
++      offscreenChildProps,
++    );
++
++    primaryChildFragment.ref = workInProgress.ref;
++    workInProgress.child = primaryChildFragment;
++    primaryChildFragment.return = workInProgress;
++    return primaryChildFragment;
++  }
++}
++
+ function updateCacheComponent(
+   current: Fiber | null,
+   workInProgress: Fiber,
+@@ -4024,6 +4065,9 @@ function beginWork(
+       }
+       break;
+     }
++    case ActivityComponent: {
++      return updateActivityComponent(current, workInProgress, renderLanes);
++    }
+     case OffscreenComponent: {
+       return updateOffscreenComponent(current, workInProgress, renderLanes);
+     }
+diff --git a/packages/react-reconciler/src/ReactFiberCompleteWork.js b/packages/react-reconciler/src/ReactFiberCompleteWork.js
+index 89012e7..dc8e9a1 100644
+--- a/packages/react-reconciler/src/ReactFiberCompleteWork.js
++++ b/packages/react-reconciler/src/ReactFiberCompleteWork.js
+@@ -76,6 +76,7 @@ import {
+   TracingMarkerComponent,
+   Throw,
+   ViewTransitionComponent,
++  ActivityComponent,
+ } from './ReactWorkTags';
+ import {NoMode, ConcurrentMode, ProfileMode} from './ReactTypeOfMode';
+ import {
+@@ -959,6 +960,7 @@ function completeWork(
+       }
+       // Fallthrough
+     }
++    case ActivityComponent:
+     case LazyComponent:
+     case SimpleMemoComponent:
+     case FunctionComponent:
+diff --git a/packages/react-reconciler/src/ReactWorkTags.js b/packages/react-reconciler/src/ReactWorkTags.js
+index 5de62eb..4b01934 100644
+--- a/packages/react-reconciler/src/ReactWorkTags.js
++++ b/packages/react-reconciler/src/ReactWorkTags.js
+@@ -38,7 +38,8 @@ export type WorkTag =
+   | 27
+   | 28
+   | 29
+-  | 30;
++  | 30
++  | 31;
+ 
+ export const FunctionComponent = 0;
+ export const ClassComponent = 1;
+@@ -69,3 +70,4 @@ export const HostSingleton = 27;
+ export const IncompleteFunctionComponent = 28;
+ export const Throw = 29;
+ export const ViewTransitionComponent = 30;
++export const ActivityComponent = 31;
+diff --git a/packages/react-reconciler/src/getComponentNameFromFiber.js b/packages/react-reconciler/src/getComponentNameFromFiber.js
+index 04ad072..670475c 100644
+--- a/packages/react-reconciler/src/getComponentNameFromFiber.js
++++ b/packages/react-reconciler/src/getComponentNameFromFiber.js
+@@ -47,6 +47,7 @@ import {
+   TracingMarkerComponent,
+   Throw,
+   ViewTransitionComponent,
++  ActivityComponent,
+ } from 'react-reconciler/src/ReactWorkTags';
+ import getComponentNameFromType from 'shared/getComponentNameFromType';
+ import {REACT_STRICT_MODE_TYPE} from 'shared/ReactSymbols';
+@@ -85,6 +86,8 @@ export function getComponentNameFromOwner(
+ export default function getComponentNameFromFiber(fiber: Fiber): string | null {
+   const {tag, type} = fiber;
+   switch (tag) {
++    case ActivityComponent:
++      return 'Activity';
+     case CacheComponent:
+       return 'Cache';
+     case ContextConsumer:
+diff --git a/packages/react-server/src/ReactFizzServer.js b/packages/react-server/src/ReactFizzServer.js
+index 041ef31..cc41734 100644
+--- a/packages/react-server/src/ReactFizzServer.js
++++ b/packages/react-server/src/ReactFizzServer.js
+@@ -154,6 +154,7 @@ import {
+   REACT_OFFSCREEN_TYPE,
+   REACT_POSTPONE_TYPE,
+   REACT_VIEW_TRANSITION_TYPE,
++  REACT_ACTIVITY_TYPE,
+ } from 'shared/ReactSymbols';
+ import ReactSharedInternals from 'shared/ReactSharedInternals';
+ import {
+@@ -2261,6 +2262,7 @@ function renderElement(
+       task.keyPath = prevKeyPath;
+       return;
+     }
++    case REACT_ACTIVITY_TYPE:
+     case REACT_OFFSCREEN_TYPE: {
+       renderOffscreen(request, task, keyPath, props);
+       return;
+diff --git a/packages/react/src/ReactClient.js b/packages/react/src/ReactClient.js
+index 33175a9..b48a3cd 100644
+--- a/packages/react/src/ReactClient.js
++++ b/packages/react/src/ReactClient.js
+@@ -15,7 +15,7 @@ import {
+   REACT_SUSPENSE_TYPE,
+   REACT_SUSPENSE_LIST_TYPE,
+   REACT_LEGACY_HIDDEN_TYPE,
+-  REACT_OFFSCREEN_TYPE,
++  REACT_ACTIVITY_TYPE,
+   REACT_SCOPE_TYPE,
+   REACT_TRACING_MARKER_TYPE,
+   REACT_VIEW_TRANSITION_TYPE,
+@@ -116,7 +116,7 @@ export {
+   useDeferredValue,
+   REACT_SUSPENSE_LIST_TYPE as unstable_SuspenseList,
+   REACT_LEGACY_HIDDEN_TYPE as unstable_LegacyHidden,
+-  REACT_OFFSCREEN_TYPE as unstable_Activity,
++  REACT_ACTIVITY_TYPE as unstable_Activity,
+   getCacheForType as unstable_getCacheForType,
+   useCacheRefresh as unstable_useCacheRefresh,
+   use,
+diff --git a/packages/shared/ReactSymbols.js b/packages/shared/ReactSymbols.js
+index fc58935..1fd00cd 100644
+--- a/packages/shared/ReactSymbols.js
++++ b/packages/shared/ReactSymbols.js
+@@ -34,6 +34,7 @@ export const REACT_MEMO_TYPE: symbol = Symbol.for('react.memo');
+ export const REACT_LAZY_TYPE: symbol = Symbol.for('react.lazy');
+ export const REACT_SCOPE_TYPE: symbol = Symbol.for('react.scope');
+ export const REACT_OFFSCREEN_TYPE: symbol = Symbol.for('react.offscreen');
++export const REACT_ACTIVITY_TYPE: symbol = Symbol.for('react.activity');
+ export const REACT_LEGACY_HIDDEN_TYPE: symbol = Symbol.for(
+   'react.legacy_hidden',
+ );
+diff --git a/packages/shared/isValidElementType.js b/packages/shared/isValidElementType.js
+index cea90ae..df977ac 100644
+--- a/packages/shared/isValidElementType.js
++++ b/packages/shared/isValidElementType.js
+@@ -24,6 +24,7 @@ import {
+   REACT_OFFSCREEN_TYPE,
+   REACT_TRACING_MARKER_TYPE,
+   REACT_VIEW_TRANSITION_TYPE,
++  REACT_ACTIVITY_TYPE,
+ } from 'shared/ReactSymbols';
+ import {
+   enableScopeAPI,
+@@ -50,6 +51,7 @@ export default function isValidElementType(type: mixed): boolean {
+     type === REACT_SUSPENSE_TYPE ||
+     type === REACT_SUSPENSE_LIST_TYPE ||
+     (enableLegacyHidden && type === REACT_LEGACY_HIDDEN_TYPE) ||
++    type === REACT_ACTIVITY_TYPE ||
+     type === REACT_OFFSCREEN_TYPE ||
+     (enableScopeAPI && type === REACT_SCOPE_TYPE) ||
+     (enableTransitionTracing && type === REACT_TRACING_MARKER_TYPE) ||
+
+```
+
+## Source excerpt: packages/react-server-dom-turbopack/src/server/ReactFlightDOMServerEdge.js (line 1)
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @flow
+ */
+
+import type {ReactClientValue} from 'react-server/src/ReactFlightServer';
+import type {Thenable} from 'shared/ReactTypes';
+import type {ClientManifest} from './ReactFlightServerConfigTurbopackBundler';
+import type {ServerManifest} from 'react-client/src/ReactFlightClientConfig';
+
+import {ASYNC_ITERATOR} from 'shared/ReactSymbols';
+
+import {
+  createRequest,
+  createPrerenderRequest,
+  startWork,
+  startFlowing,
+  stopFlowing,
+  abort,
+} from 'react-server/src/ReactFlightServer';
+
+import {
+  createResponse,
+  close,
+  getRoot,
+  reportGlobalError,
+  resolveField,
+  resolveFile,
+} from 'react-server/src/ReactFlightReplyServer';
+
+import {
+  decodeAction,
+  decodeFormState,
+} from 'react-server/src/ReactFlightActionServer';
+
+export {
+  registerServerReference,
+  registerClientReference,
+  createClientModuleProxy,
+} from '../ReactFlightTurbopackReferences';
+
+import type {TemporaryReferenceSet} from 'react-server/src/ReactFlightServerTemporaryReferences';
+
+export {createTemporaryReferenceSet} from 'react-server/src/ReactFlightServerTemporaryReferences';
+
+export type {TemporaryReferenceSet};
+
+type Options = {
+  environmentName?: string | (() => string),
+  filterStackFrame?: (url: string, functionName: string) => boolean,
+  identifierPrefix?: string,
+  signal?: AbortSignal,
+  temporaryReferences?: TemporaryReferenceSet,
+  onError?: (error: mixed) => void,
+  onPostpone?: (reason: string) => void,
+};
+
+function renderToReadableStream(
+  model: ReactClientValue,
+  turbopackMap: ClientManifest,
+  options?: Options,
+): ReadableStream {
+  const request = createRequest(
+    model,
+    turbopackMap,
+    options ? options.onError : undefined,
+    options ? options.identifierPrefix : undefined,
+    options ? options.onPostpone : undefined,
+    options ? options.temporaryReferences : undefined,
+    __DEV__ && options ? options.environmentName : undefined,
+    __DEV__ && options ? options.filterStackFrame : undefined,
+  );
+  if (options && options.signal) {
+    const signal = options.signal;
+    if (signal.aborted) {
+      abort(request, (signal: any).reason);
+    } else {
+      const listener = () => {
+        abort(request, (signal: any).reason);
+        signal.removeEventListener('abort', listener);
+      };
+      signal.addEventListener('abort', listener);
+    }
+  }
+  const stream = new ReadableStream(
+    {
+      type: 'bytes',
+      start: (controller): ?Promise<void> => {
+        startWork(request);
+      },
+      pull: (controller): ?Promise<void> => {
+        startFlowing(request, controller);
+      },
+      cancel: (reason): ?Promise<void> => {
+        stopFlowing(request);
+        abort(request, reason);
+      },
+    },
+    // $FlowFixMe[prop-missing] size() methods are not allowed on byte streams.
+    {highWaterMark: 0},
+  );
+  return stream;
+}
+
+type StaticResult = {
+  prelude: ReadableStream,
+};
+
+function prerender(
+  model: ReactClientValue,
+  turbopackMap: ClientManifest,
+  options?: Options,
+): Promise<StaticResult> {
+  return new Promise((resolve, reject) => {
+    const onFatalError = reject;
+    function onAllReady() {
+      const stream = new ReadableStream(
+        {
+          type: 'bytes',
+          start: (controller): ?Promise<void> => {
+            startWork(request);
+          },
+          pull: (controller): ?Promise<void> => {
+            startFlowing(request, controller);
+          },
+          cancel: (reason): ?Promise<void> => {
+            stopFlowing(request);
+            abort(request, reason);
+          },
+        },
+        // $FlowFixMe[prop-missing] size() methods are not allowed on byte streams.
+        {highWaterMark: 0},
+      );
+      resolve({prelude: stream});
+    }
+    const request = createPrerenderRequest(
+      model,
+      turbopackMap,
+      onAllReady,
+      onFatalError,
+      options ? options.onError : undefined,
+      options ? options.identifierPrefix : undefined,
+      options ? options.onPostpone : undefined,
+      options ? options.temporaryReferences : undefined,
+      __DEV__ && options ? options.environmentName : undefined,
+      __DEV__ && options ? options.filterStackFrame : undefined,
+    );
+    if (options && options.signal) {
+      const signal = options.signal;
+      if (signal.aborted) {
+        const reason = (signal: any).reason;
+        abort(request, reason);
+      } else {
+        const listener = () => {
+          const reason = (signal: any).reason;
+          abort(request, reason);
+          signal.removeEventListener('abort', listener);
+        };
+        signal.addEventListener('abort', listener);
+      }
+    }
+    startWork(request);
+  });
+}
+
+function decodeReply<T>(
+  body: string | FormData,
+  turbopackMap: ServerManifest,
+  options?: {temporaryReferences?: TemporaryReferenceSet},
+): Thenable<T> {
+  if (typeof body === 'string') {
+    const form = new FormData();
+    form.append('0', body);
+    body = form;
+  }
+  const response = createResponse(
+    turbopackMap,
+    '',
+    options ? options.temporaryReferences : undefined,
+    body,
+  );
+  const root = getRoot<T>(response);
+  close(response);
+  return root;
+}
+
+function decodeReplyFromAsyncIterable<T>(
+  iterable: AsyncIterable<[string, string | File]>,
+  turbopackMap: ServerManifest,
+  options?: {temporaryReferences?: TemporaryReferenceSet},
+): Thenable<T> {
+  const iterator: AsyncIterator<[string, string | File]> =
+    iterable[ASYNC_ITERATOR]();
+
+  const response = createResponse(
+    turbopackMap,
+    '',
+    options ? options.temporaryReferences : undefined,
+  );
+
+  function progress(
+    entry:
+      | {done: false, +value: [string, string | File], ...}
+      | {done: true, +value: void, ...},
+  ) {
+    if (entry.done) {
+      close(response);
+    } else {
+      const [name, value] = entry.value;
+      if (typeof value === 'string') {
+        resolveField(re
+## Source excerpt: packages/react-dom/src/__tests__/ReactDOMTestSelectors-test.js (line 1)
+/**
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ *
+ * @emails react-core
+ */
+
+'use strict';
+
+describe('ReactDOMTestSelectors', () => {
+  let React;
+  let createRoot;
+  let act;
+  let createComponentSelector;
+  let createHasPseudoClassSelector;
+  let createRoleSelector;
+  let createTextSelector;
+  let createTestNameSelector;
+  let findAllNodes;
+  let findBoundingRects;
+  let focusWithin;
+  let getFindAllNodesFailureDescription;
+  let observeVisibleRects;
+
+  let container;
+
+  beforeEach(() => {
+    jest.resetModules();
+
+    React = require('react');
+
+    act = require('internal-test-utils').act;
+
+    if (__EXPERIMENTAL__ || global.__WWW__) {
+      const ReactDOM = require('react-dom/unstable_testing');
+      createComponentSelector = ReactDOM.createComponentSelector;
+      createHasPseudoClassSelector = ReactDOM.createHasPseudoClassSelector;
+      createRoleSelector = ReactDOM.createRoleSelector;
+      createTextSelector = ReactDOM.createTextSelector;
+      createTestNameSelector = ReactDOM.createTestNameSelector;
+      findAllNodes = ReactDOM.findAllNodes;
+      findBoundingRects = ReactDOM.findBoundingRects;
+      focusWithin = ReactDOM.focusWithin;
+      getFindAllNodesFailureDescription =
+        ReactDOM.getFindAllNodesFailureDescription;
+      observeVisibleRects = ReactDOM.observeVisibleRects;
+      createRoot = ReactDOM.createRoot;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+  });
+
+  afterEach(() => {
+    document.body.removeChild(container);
+  });
+
+  describe('findAllNodes', () => {
+    // @gate www || experimental
+    it('should support searching from the document root', async () => {
+      function Example() {
+        return (
+          <div>
+            <div data-testname="match" id="match" />
+          </div>
+        );
+      }
+
+      const root = createRoot(container);
+      await act(() => {
+        root.render(<Example />);
+      });
+
+      const matches = findAllNodes(document.body, [
+        createComponentSelector(Example),
+        createTestNameSelector('match'),
+      ]);
+      expect(matches).toHaveLength(1);
+      expect(matches[0].id).toBe('match');
+    });
+
+    // @gate www || experimental
+    it('should support searching from the container', async () => {
+      function Example() {
+        return (
+          <div>
+            <div data-testname="match" id="match" />
+          </div>
+        );
+      }
+
+      const root = createRoot(container);
+      await act(() => {
+        root.render(<Example />);
+      });
+
+      const matches = findAllNodes(container, [
+        createComponentSelector(Example),
+        createTestNameSelector('match'),
+      ]);
+      expect(matches).toHaveLength(1);
+      expect(matches[0].id).toBe('match');
+    });
+
+    // @gate www || experimental
+    it('should support searching from a previous match if the match had a data-testname', async () => {
+      function Outer() {
+        return (
+          <div data-testname="outer" id="outer">
+            <Inner />
+          </div>
+        );
+      }
+
+      function Inner() {
+        return <div data-testname="inner" id="inner" />;
+      }
+
+      const root = createRoot(container);
+      await act(() => {
+        root.render(<Outer />);
+      });
+
+      let matches = findAllNodes(container, [
+        createComponentSelector(Outer),
+        createTestNameSelector('outer'),
+      ]);
+      expect(matches).toHaveLength(1);
+      expect(matches[0].id).toBe('outer');
+
+      matches = findAllNodes(matches[0], [
+        createComponentSelector(Inner),
+        createTestNameSelector('inner'),
+      ]);
+      expect(matches).toHaveLength(1);
+      expect(matches[0].id).toBe('inner');
+    });
+
+    // @gate www || experimental
+    it('should not support searching from a previous match if the match did not have a data-testname', async () => {
+      function Outer() {
+        return (
+          <div id="outer">
+            <Inner />
+          </div>
+        );
+      }
+
+      function Inner() {
+        return <div id="inner" />;
+      }
+
+      const root = createRoot(container);
+      await act(() => {
+        root.render(<Outer />);
+      });
+
+      const matches = findAllNodes(container, [createComponentSelector(Outer)]);
+      expect(matches).toHaveLength(1);
+      expect(matches[0].id).toBe('outer');
+
+      expect(() => {
+        findAllNodes(matches[0], [
+          createComponentSelector(Inner),
+          createTestNameSelector('inner'),
+        ]);
+      }).toThrow(
+        'Invalid host root specified. Should be either a React container or a node with a testname attribute.',
+      );
+    });
+
+    // @gate www || experimental
+    it('should support an multiple component types in the selector array', async () => {
+      function Outer() {
+        return (
+          <>
+            <div data-testname="match" id="match1" />
+            <Middle />
+          </>
+        );
+      }
+      function Middle() {
+        return (
+          <>
+            <div data-testname="match" id="match2" />
+            <Inner />
+          </>
+        );
+      }
+      function Inner() {
+        return (
+          <>
+            <div data-testname="match" id="match3" />
+          </>
+        );
+      }
+
+      const root = createRoot(container);
+      await act(() => {
+        root.render(<Outer />);
+      });
+
+      let matches = findAllNodes(document.body, [
+        createComponentSelector(Outer),
+        createComponentSelector(Middle),
+        createTestNameSelector('match'),
+      ]);
+      expect(matches).toHaveLength(2);
+      expect(matches.map(m => m.id).sort()).toEqual(['match2', 'match3']);
+
+      matches = findAllNodes(document.body, [
+        createComponentSelector(Outer),
+        createComponentSelector(Middle),
+        createComponentSelector(Inner),
+        createTestNameSelector('match'),
+      ]);
+      expect(matches)
+## Source excerpt: packages/react-devtools-shared/src/hooks/__tests__/__source__/__compiled__/no-columns/Example.js (line 1)
+"use strict";
+
+Object.defineProperty(exports, "__esModule", {
+  value: true
+});
+exports.Component = Component;
+
+var _react = _interopRequireWildcard(require("react"));
+
+var _jsxFileName = "";
+
+function _getRequireWildcardCache() { if (typeof WeakMap !== "function") return null; var cache = new WeakMap(); _getRequireWildcardCache = function () { return cache; }; return cache; }
+
+function _interopRequireWildcard(obj) { if (obj && obj.__esModule) { return obj; } if (obj === null || typeof obj !== "object" && typeof obj !== "function") { return { default: obj }; } var cache = _getRequireWildcardCache(); if (cache && cache.has(obj)) { return cache.get(obj); } var newObj = {}; var hasPropertyDescriptor = Object.defineProperty && Object.getOwnPropertyDescriptor; for (var key in obj) { if (Object.prototype.hasOwnProperty.call(obj, key)) { var desc = hasPropertyDescriptor ? Object.getOwnPropertyDescriptor(obj, key) : null; if (desc && (desc.get || desc.set)) { Object.defineProperty(newObj, key, desc); } else { newObj[key] = obj[key]; } } } newObj.default = obj; if (cache) { cache.set(obj, newObj); } return newObj; }
+
+function Component() {
+  const [count, setCount] = (0, _react.useState)(0);
+  return /*#__PURE__*/_react.default.createElement("div", {
+    __source: {
+      fileName: _jsxFileName,
+      lineNumber: 16,
+      columnNumber: 5
+    }
+  }, /*#__PURE__*/_react.default.createElement("p", {
+    __source: {
+      fileName: _jsxFileName,
+      lineNumber: 17,
+      columnNumber: 7
+    }
+  }, "You clicked ", count, " times"), /*#__PURE__*/_react.default.createElement("button", {
+    onClick: () => setCount(count + 1),
+    __source: {
+      fileName: _jsxFileName,
+      lineNumber: 18,
+      columnNumber: 7
+    }
+  }, "Click me"));
+}
+//# sourceMappingURL=data:application/json;charset=utf-8;base64,eyJ2ZXJzaW9uIjozLCJzb3VyY2VzIjpbIkV4YW1wbGUuanMiXSwibmFtZXMiOlsiQ29tcG9uZW50IiwiY291bnQiLCJzZXRDb3VudCJdLCJtYXBwaW5ncyI6Ijs7Ozs7OztBQVNBOzs7Ozs7OztBQUVBLFNBQUFBLFNBQUEsR0FBQTtBQUNBLFFBQUEsQ0FBQUMsS0FBQSxFQUFBQyxRQUFBLElBQUEscUJBQUEsQ0FBQSxDQUFBO0FBRUEsc0JBQ0E7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUEsa0JBQ0E7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUEscUJBQUFELEtBQUEsV0FEQSxlQUVBO0FBQUEsSUFBQSxPQUFBLEVBQUEsTUFBQUMsUUFBQSxDQUFBRCxLQUFBLEdBQUEsQ0FBQSxDQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBLGdCQUZBLENBREE7QUFNQSIsInNvdXJjZXNDb250ZW50IjpbIi8qKlxuICogQ29weXJpZ2h0IChjKSBGYWNlYm9vaywgSW5jLiBhbmQgaXRzIGFmZmlsaWF0ZXMuXG4gKlxuICogVGhpc

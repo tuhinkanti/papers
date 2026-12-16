@@ -1,0 +1,62 @@
+{
+ "one_low": [
+  {
+   "path": "src/Common/JemallocNodumpAllocatorImpl.cpp",
+   "start_line": 28,
+   "end_line": 40,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The extent alloc hook is called by jemalloc, which is C code. It throws std::runtime_error when madvise fails, and throwing through jemalloc frames is undefined behavior and will likely terminate. The error handling is also wrong: madvise returns -1 and sets errno, so errnoToString(ret) reports errno 1 (EPERM) instead of the real error. Handle the failure without throwing, for example by logging it or ignoring it, and read errno."
+  },
+  {
+   "path": "src/Common/JemallocNodumpAllocatorImpl.h",
+   "start_line": 24,
+   "end_line": 29,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The extent hooks and the original alloc pointer are static members shared by all instances, but setupArena runs per instance and has chassert(original_alloc_ == nullptr). The singleton makes this work today. The design is still fragile. The allocator is also constructed lazily inside allocate paths, so the first use can happen during static init or concurrently with other jemalloc work. Separately, JemallocNodumpSTLAllocator::allocate ignores alignof(T) for over-aligned types, and the converting constructor is explicit, which can break std::basic_string rebinding on some standard library implementations."
+  }
+ ],
+ "one_high": [
+  {
+   "path": "src/Common/JemallocNodumpAllocatorImpl.cpp",
+   "start_line": 29,
+   "end_line": 48,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "`JemallocNodumpAllocatorImpl::alloc` is installed as a jemalloc extent hook, so jemalloc calls it from C code. It throws `std::runtime_error` when `madvise` fails. An exception that propagates through jemalloc's C frames is undefined behavior. In practice it will probably call `std::terminate` or leave jemalloc's internal state corrupted. The throw also leaks the extent that was just allocated, because `result` is never returned to the original allocator. In addition, `madvise` returns -1 and reports the error in `errno`. The code passes `ret` (always -1) to `errnoToString`, so the message is wrong. The hook should not throw. On failure it should release the extent or return nullptr, or log and continue, and it should read `errno` for the message."
+  },
+  {
+   "path": "src/Common/JemallocNodumpSTLAllocator.h",
+   "start_line": 86,
+   "end_line": 100,
+   "side": "right",
+   "category": "Security Vulnerability",
+   "severity": "medium",
+   "comment": "`NoDumpString` does not reliably keep key material out of core dumps. Short keys, such as the 16-byte AES-128 keys used here and in the tests, fit the small-string optimization buffer of common standard libraries (libc++, which ClickHouse uses, holds up to 22 chars inline). They are therefore stored inside the string object, which lives in `DiskEncryptedSettings`, a map node or the stack, and not in the nodump arena. `toNoDumpString(std::string s)` also takes its argument by value, and callers pass `config.getString(...)`. That leaves the plaintext key in ordinary heap memory in the temporary, in the Poco configuration, and in the `unhexKey` intermediates, and none of those copies is wiped. The protection is therefore largely ineffective for typical keys and gives a false sense of security. Keys need a non-SSO container, such as a vector or a buffer allocated directly from the nodump arena, and the temporary copies should be avoided or zeroed."
+  }
+ ],
+ "two_low": [
+  {
+   "path": "src/Common/JemallocNodumpAllocatorImpl.cpp",
+   "start_line": 28,
+   "end_line": 40,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The extent alloc hook is called by jemalloc, which is C code. It throws std::runtime_error when madvise fails, and throwing through jemalloc frames is undefined behavior and will likely terminate. The error handling is also wrong: madvise returns -1 and sets errno, so errnoToString(ret) reports errno 1 (EPERM) instead of the real error. Handle the failure without throwing, for example by logging it or ignoring it, and read errno."
+  },
+  {
+   "path": "src/Common/AwsNodumpMemoryManager.cpp",
+   "start_line": 8,
+   "end_line": 17,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "AllocateMemory ignores the allocator's null return. The AWS SDK treats a null return from the memory manager as an allocation failure and may dereference it. The allocator also leaves `flags` uninitialized until the singleton is constructed, and deallocate has no null guard. FreeMemory(nullptr) is legal in the AWS SDK, so it should be handled explicitly. The pointer also needs to be freed with the same arena flags, which holds only because every allocation goes through this manager. Separately, ClientFactory sets memoryManagementOptions.memoryManager after the global jemalloc arena singleton may be created in a different static-init order. Together with the throwing hook, this makes startup fragile."
+  }
+ ]
+}

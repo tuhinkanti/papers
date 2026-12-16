@@ -1,0 +1,40 @@
+Pull Request: libsdl-org__SDL#pr12964
+
+=== REFERENCE COMMENTS (8) ===
+[REF 0] path=src/joystick/SDL_joystick.c lines=3180-3182 cat=Maintainability and Readability note=The current implementation uses a verbose OR chain with inconsistent product ID constant casing (e.g., `SN30_Pro` vs conventional `SN30_PRO`); replace with a switch statement for maintainability and correctness.
+[REF 1] path=src/joystick/hidapi/SDL_hidapi_8bitdo.c lines=115-120 cat=Security Vulnerability note=`ReadFeatureReport()` writes `report[0]` unconditionally. If `length` is ever 0 (or `report` is NULL), this becomes an out-of-bounds write. Current call site uses a stack buffer so it’s OK today, but adding a defensive check makes the helper safer and easier to reuse.
+
+Also consider logging the underlying HID error (e.g. `SDL_hid_error(dev)`) when `SDL_hid_get_feature_report` fails, to make device-specific failures actionable.
+
+```suggestion
+static int ReadFeatureReport(SDL_hid_device *dev, Uint8 report_id, Uint8 *report, size_t length)
+{
+    if (!report || length == 0) {
+        return -1;
+    }
+    SDL_memset(report, 0, length);
+    report[0] = report_id;
+    return SDL_hid_get_feature_report(dev, report, length);
+}
+```
+[REF 2] path=src/joystick/hidapi/SDL_hidapi_8bitdo.c lines=145-147 cat=Maintainability and Readability note=The new condition uses product ID constants with inconsistent casing (e.g., `USB_PRODUCT_8BITDO_SN30_Pro`); update all instances to standard all-uppercase naming (e.g., `USB_PRODUCT_8BITDO_SN30_PRO`) to match existing conventions and prevent compilation errors.
+[REF 3] path=src/joystick/hidapi/SDL_hidapi_8bitdo.c lines=149-149 cat=Maintainability and Readability note=The hard-coded report ID value `0x06` in the `ReadFeatureReport` call should be replaced with a named constant for maintainability.
+[REF 4] path=src/joystick/hidapi/SDL_hidapi_8bitdo.c lines=259-259 cat=Maintainability and Readability note=The state packet handler uses hardcoded report ID checks (0x01, 0x03, 0x04); replace with context-stored expected value validation to support controller-specific report IDs dynamically.
+[REF 5] path=src/joystick/usb_ids.h lines=63-67 cat=Maintainability and Readability note=The added USB product definitions use inconsistent naming conventions (e.g., `SN30_Pro` instead of `SN30_PRO`) and lack proper comment formatting (missing space after `//`). Update all new `#define` statements to use ALL_CAPS for product names and standardize comment spacing.
+[REF 6] path=src/joystick/usb_ids.h lines=66-66 cat=Maintainability and Readability note=Trailing whitespace in comments. Lines 66-67 have trailing spaces after the comments that should be removed.
+
+```suggestion
+#define USB_PRODUCT_8BITDO_Pro_2                          0x6003    //mode switch to D
+#define USB_PRODUCT_8BITDO_Pro_2_BT                       0x6006    //mode switch to D
+```
+[REF 7] path=src/joystick/hidapi/SDL_hidapi_8bitdo.c lines=3147-3147 cat=Maintainability and Readability note=Inconsistent indentation. This line has an extra leading space compared to the line above. It should align with the other continuation lines.
+
+```suggestion
+               device->product_id == USB_PRODUCT_8BITDO_SF30_Pro  || device->product_id == USB_PRODUCT_8BITDO_Pro_2 ||
+               device->product_id == USB_PRODUCT_8BITDO_Pro_2_BT) {
+```
+
+=== CANDIDATE FINDINGS (1) ===
+[FINDING 0] path=src/joystick/hidapi/SDL_hidapi_8bitdo.c lines=149-153 cat=Code Defect comment=The capability probe accepts any positive byte count, including a one-byte response containing only the report ID. That response enables sensors, rumble, and power-state reporting without verifying that the device returned the expected feature report. Check the report ID and expected length before setting these flags.
+
+Return ONLY the JSON object with semantic matches.

@@ -1,0 +1,104 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.00579255,
+  "effort": "none",
+  "elapsed_seconds": 21.298,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "The prompt text is passed through JSON.stringify before being returned as the content of a 'submit_prompt' action. This likely wraps the text in quotes and escapes newlines/special characters (e.g. `\"line\\\\nline\"`), so the model receives a JSON string literal instead of the actual prompt content. The raw text `result.messages[0].content.text` should be passed directly.",
+      "end_line": 147,
+      "path": "packages/cli/src/ui/commands/promptCommands.ts",
+      "severity": "high",
+      "side": "right",
+      "start_line": 144
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Prompt commands are only created from `getMCPServerPrompts(serverName)` at the time `createPromptCommands` runs (during BuiltinCommandLoader.loadCommands). MCP prompts are discovered asynchronously in `connectAndDiscover`/`discoverPrompts`, which typically completes after command loading. As a result the commands list will usually be empty and prompts will never be exposed as slash commands without a command reload. Prompts should be registered when discovered, or the loader should refresh after discovery completes.",
+      "end_line": 28,
+      "path": "packages/cli/src/ui/commands/promptCommands.ts",
+      "severity": "high",
+      "side": "right",
+      "start_line": 26
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Command name is derived directly from the MCP prompt name. MCP prompt names can collide across servers (or shadow built-in commands). In that case the SlashCommand list contains duplicate names and invocation is ambiguous, and the action reconnects to a single captured `serverName` which the user cannot disambiguate. The command name should be namespaced (e.g. by server) or collisions handled.",
+      "end_line": 30,
+      "path": "packages/cli/src/ui/commands/promptCommands.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 28
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Completion prefixes every suggestion with the entire `partialArg` (e.g. `${partialArg}--arg=\"\"`). The completion framework's partialArg is the argument text being completed, so producing `partialArg + --arg` duplicates the already-typed text. Should just return `--${arg.name}=\"\"` suffixes.",
+      "end_line": 174,
+      "path": "packages/cli/src/ui/commands/promptCommands.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 158
+    },
+    {
+      "category": "Security Vulnerability",
+      "comment": "For every invocation of a prompt, a brand-new MCP client connection is created via `connectToMcpServer(..., false)` and then closed. This bypasses the managed/authenticated connection established during initial discovery (it does not reuse the authenticated session), which can fail for OAuth/authenticated servers and re-spawn stdio subprocesses on each call. It also can cause repeated connections/process churn rather than reusing a cached client.",
+      "end_line": 119,
+      "path": "packages/cli/src/ui/commands/promptCommands.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 113
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`discoverPrompts` unconditionally overwrites the prompts map for the server with the server's list response. If a server returns an empty list (e.g. MCP servers that don't support prompts may return `{prompts: []}` rather than a 'Method not found' error) the map entry is set to an empty array instead of being cleared on failure; but more importantly the 'Method not found' special-case only suppresses logging and does not prevent the real error from being swallowed while leaving prior stale prompts. Also the test asserts console.debug is not called even when prompts are set, implying the discovered prompts aren't logged, contradicting the docstring.",
+      "end_line": 524,
+      "path": "packages/core/src/tools/mcp-client.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 490
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The PR removes the `throw Error('No enabled tools found')` from `discoverTools`. This changes existing behavior relied upon by callers/tests: previously servers with no enabled tools were treated as errors (and the connection flow/tests expect that), now they silently return an empty array. This is an unrelated behavioral change not justified by this feature and may break callers that depend on the error for status handling. It should be reverted or moved out of this PR.",
+      "end_line": 493,
+      "path": "packages/core/src/tools/mcp-client.ts",
+      "severity": "high",
+      "side": "right",
+      "start_line": 487
+    },
+    {
+      "category": "Code Defect",
+      "comment": "When a server has prompts but no tools, the code falls into the `else if (serverTools.length === 0)` branch and prints 'No tools available' even though prompts exist, which is misleading. The condition should only emit that message when both tools and prompts are empty.",
+      "end_line": 281,
+      "path": "packages/cli/src/ui/commands/mcpCommand.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 270
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "The DISCONNECTED branch still uses the unpluralized `(${serverTools.length} tools cached)` (e.g. '1 tools cached'), which is now inconsistent with the singular-aware formatting added for the CONNECTED branch.",
+      "end_line": 188,
+      "path": "packages/cli/src/ui/commands/mcpCommand.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 184
+    }
+  ],
+  "input_tokens": 33461,
+  "instance_id": "google-gemini__gemini-cli#pr4828",
+  "language": "TypeScript",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 9,
+  "output_tokens": 1289,
+  "pack_sha256": "3f66237fc799d3377acda42ddb40327060e446dc9453f12b86b4892ed79d390d",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-11-30T04:02:32.520252Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

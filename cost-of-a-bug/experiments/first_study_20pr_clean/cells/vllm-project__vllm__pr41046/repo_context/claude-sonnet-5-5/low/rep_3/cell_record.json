@@ -1,0 +1,50 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.026743300000000005,
+  "effort": "low",
+  "elapsed_seconds": 11.663,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "Elastic EP reconfiguration can put the expert map on the wrong device. `update()` picks the device from `self._expert_map` / `self._expert_mask`, but those are the manager's own tensors, which were created on CPU. The layer registers them as buffers, and `module.to(device)` replaces the layer's buffers rather than the manager's references, so the manager still holds the CPU tensors. During reconfiguration the new expert map, mask and routing tables are therefore built on CPU and re-registered on the layer by `update_expert_map_info()`, while the model sits on the GPU. The old code took the device from the layer's live `_expert_map` buffer. Expect device-mismatch errors or silent host-device transfers in kernels.",
+      "end_line": 397,
+      "path": "vllm/model_executor/layers/fused_moe/expert_map_manager.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 385
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`update_expert_map_info()` registers the routing-table buffers only when `routing_tables` is not None, and never removes them. `_expert_routing_tables()` returns the tables whenever the attribute exists (`hasattr`). So if a reconfiguration leaves no routing tables (for example `ep_size` becomes 1, or the map is None), the old tables stay on the layer and are still handed to prepare/finalize.",
+      "end_line": 538,
+      "path": "vllm/model_executor/layers/fused_moe/layer.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 531
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "`_determine_placement_strategy` repeats the all2all-backend check already done in `determine_expert_placement_strategy`, with a different warning message. With EP enabled the same check runs twice. Keeping two copies of this logic makes it easy for them to drift apart.",
+      "end_line": 438,
+      "path": "vllm/model_executor/layers/fused_moe/expert_map_manager.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 417
+    }
+  ],
+  "input_tokens": 124895,
+  "instance_id": "vllm-project__vllm#pr41046",
+  "language": "Python",
+  "model": "claude-sonnet-5-5",
+  "n_findings": 3,
+  "output_tokens": 1425,
+  "pack_sha256": "9699ba618b07b4e6c74772a6fe931e4c8d6c136258a285c70174177e2b215927",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 720,
+  "recorded_at": "2026-12-01T06:59:22.662106Z",
+  "replicate": 3,
+  "status": "DELIVERED"
+}

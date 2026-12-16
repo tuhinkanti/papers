@@ -1,0 +1,68 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.0455961,
+  "effort": "medium",
+  "elapsed_seconds": 143.626,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "`_supports_quant_scheme` only accepts the group-wise keys (GroupShape(1,32/64/128)/(1,-1)), but `CompressedTensorsW4A8Int8MoEMethod.__init__` builds `QuantKey(torch.int8, ScaleDesc(torch.float32, True, GroupShape(-1, 1)), symmetric=True)` for channel-wise (group_size == -1) weights. That key is not in SUPPORTED_W_A, so `select_w4a8_int8_moe_backend` raises (ValueError/NotImplementedError) at construction time for every channel-wise W4A8 model. Channel-wise quantization was explicitly handled before this PR (the `g == -1` paths in `create_weights`/packing and the `layer.group_size == -1` kernel call), so this is a functional regression: such checkpoints can no longer be loaded.",
+      "end_line": 96,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 89
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The group_size passed to `dynamic_4bit_int_moe` is derived incorrectly for channel-wise quantization. `is_per_act_token` is only true for GroupShape(1, -1); both group-wise (1, g) and channel-wise (-1, 1) fail that test, so the code falls through to `block_shape[1]`. For channel-wise this yields 1 (or trips the assert if `block_shape` is None), whereas the kernel and the packing/`_dyn_quant_pack_4bit_weight` path expect -1 for channel-wise (see the test, which passes -1 directly, and `pack_int4_weights_for_kleidi`'s `in_features if group_size == -1` logic). Once channel-wise selection is fixed, this will pass a wrong group size to the op and produce incorrect results.",
+      "end_line": 214,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 210
+    },
+    {
+      "category": "Code Defect",
+      "comment": "For group-wise weights the QuantKey is built with the concrete `GroupShape(1, self.group_size)`, so it can only ever match the hard-coded keys for 32/64/128 in `CPUExpertsInt4._supports_quant_scheme`. Any other group size (e.g. 16 or 256), which the pre-PR code supported because `_n_scale_cols`/`_pack_matrix` accepted an arbitrary `g`, will fail backend selection. The generic `kInt4W4A8StaticGroupSym` key added to quant_utils (GroupShape(1, -1)) is never produced here and is therefore dead; either use it for non-standard group sizes or validate the group size explicitly.",
+      "end_line": 105,
+      "path": "vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a8_int8.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 93
+    },
+    {
+      "category": "Performance",
+      "comment": "The reference dequantization builds `w13_ref`/`w2_ref` with nested Python loops over each expert and every element, i.e. O(E*2N*K + E*K*N) tensor-index assignments. For the largest parametrized config (E=16, N=768, K=2048) this is ~75M Python-level indexing operations per case, and the test is parametrized over 4 token counts x 7 configs x 2 seeds, so this will take many minutes to hours to run. This should be vectorized (e.g. dequantize the full tensor with broadcasting / `repeat_interleave` of the per-group scales) instead of per-element loops.",
+      "end_line": 179,
+      "path": "tests/kernels/moe/test_cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 160
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "`map_w4a8_int8_backend` maps the string \"cpu\", but `MoEBackend` in vllm/config/kernel.py does not include \"cpu\" in its Literal, so a user can never actually set `moe_backend=\"cpu\"`: config validation rejects it before this function is reached. The explicit-backend branch in `select_w4a8_int8_moe_backend` is therefore unreachable, and any non-auto value produces the misleading \"moe_backend='triton' is not supported for W4A8 Int8 MoE\" error instead of selecting the CPU kernel. Either add \"cpu\" to `MoEBackend` or drop the dead mapping.",
+      "end_line": 70,
+      "path": "vllm/model_executor/layers/fused_moe/oracle/w4a8_int8.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 60
+    }
+  ],
+  "input_tokens": 64091,
+  "instance_id": "vllm-project__vllm#pr42789",
+  "language": "Python",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 5,
+  "output_tokens": 21974,
+  "pack_sha256": "db10a109196d0ecf1cb8be7d0ae712f2cc2ad77b9d7022618067b6a65ae8c074",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 72873,
+  "reasoning_tokens": 20793,
+  "recorded_at": "2026-12-01T08:08:31.351467Z",
+  "replicate": 2,
+  "status": "DELIVERED"
+}

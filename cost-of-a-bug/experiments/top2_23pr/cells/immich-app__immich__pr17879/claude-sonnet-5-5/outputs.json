@@ -1,0 +1,62 @@
+{
+ "one_low": [
+  {
+   "path": "server/src/services/notification.service.ts",
+   "start_line": 96,
+   "end_line": 102,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "onAlbumUpdate removes the existing delayed job and then queues a new one as two separate steps. Two concurrent updates for the same album/recipient can both call removeJob and then both call queue. BullMQ dedupes by jobId, so one add is silently ignored. Removal can also fail if the job is active or locked. The removeJob rewrite dropped the old try/catch for 'Missing key for job'. A race with job completion or removal can now throw from the event handler. That error propagates through eventRepository.emit and can fail the user's add-assets request."
+  },
+  {
+   "path": "server/src/services/notification.service.ts",
+   "start_line": 305,
+   "end_line": 322,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "low",
+   "comment": "handleAlbumUpdate no longer checks that recipientID is the owner or a member of the album. The old code filtered recipients to album users plus the owner. Now any user fetched by recipientID gets the email. If a user was removed from the album during the notification delay, they still get an 'media added' email with a link to an album they can no longer access. The handler should check membership before sending."
+  }
+ ],
+ "one_high": [
+  {
+   "path": "server/src/services/notification.service.ts",
+   "start_line": 96,
+   "end_line": 102,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "onAlbumUpdate removes the existing delayed job and then queues a new one as two separate steps. The old removeJob helper also caught the 'Missing key for job' error, and this version drops that handling. If the job is promoted to active, or processed by a worker, between getJob and remove(), remove() can throw. The throw propagates out of the event handler. It can break the album.update emit chain, and through it the request that added the assets. Concurrent uploads to the same album can also both pass the remove step and then call queue() with the same jobId. BullMQ ignores the second add, so the debounce window does not extend and the timing is nondeterministic. removeJob should tolerate a job that has already gone, as before."
+  },
+  {
+   "path": "server/src/services/notification.service.ts",
+   "start_line": 305,
+   "end_line": 316,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "low",
+   "comment": "handleAlbumUpdate no longer checks that recipientID is still a member of the album, which the old code did by filtering album users and the owner against recipientIds. If a user is removed from the album during the 5-minute delay, they still get an email about it, which discloses the album name. The handler only loads the user by ID and checks their preferences. It should confirm the recipient is the owner or in album.albumUsers before sending."
+  }
+ ],
+ "two_low": [
+  {
+   "path": "server/src/services/notification.service.ts",
+   "start_line": 96,
+   "end_line": 102,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "onAlbumUpdate removes the existing delayed job and then queues a new one as two separate steps. The previous implementation caught the BullMQ 'Missing key for job' error that existingJob.remove() can throw. That happens if the job becomes active or is removed between getJob and remove. This PR deleted that handling, so the error can now propagate out of the 'album.update' event handler. Because EventRepository.onEvent awaits handlers, the error can fail the album asset-add request after the assets were already added. The remove-then-queue sequence is also not atomic. Two concurrent updates can both remove and then add, or the add can be dropped because a job with the same jobId still exists. Wrap the removal in error handling, or rely on BullMQ's jobId deduplication/replace semantics."
+  },
+  {
+   "path": "server/src/services/notification.service.ts",
+   "start_line": 305,
+   "end_line": 322,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "low",
+   "comment": "handleAlbumUpdate no longer checks that recipientID is the owner or a member of the album. The old code filtered recipients to album users plus the owner. Now any user fetched by recipientID gets the email. If a user was removed from the album during the notification delay, they still get an 'media added' email with a link to an album they can no longer access. The handler should check membership before sending."
+  }
+ ]
+}

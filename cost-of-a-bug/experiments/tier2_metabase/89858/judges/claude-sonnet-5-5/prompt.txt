@@ -1,0 +1,34 @@
+{"c42aa4267259bf6d5": {"path": "modules/drivers/redshift/src/metabase/driver/redshift.clj", "start_line": 289, "end_line": 290, "side": "right", "category": "Code Defect", "severity": "medium", "comment": "These filters lowercase the requested names before comparing them with catalog values. For Redshift identifiers that preserve case, the comparisons can fail to match the table\u2019s primary-key constraint, so the sync will omit its primary-key metadata."}, "cad1be856bdf46ed5": {"path": "modules/drivers/redshift/src/metabase/driver/redshift.clj", "start_line": 287, "end_line": 290, "side": "right", "category": "Code Defect", "severity": "medium", "comment": "The single-table filter lowercases the supplied schema and table names before comparing them to Redshift's catalog values. Quoted identifiers can preserve mixed case, so a sync targeting such a table will fail to match its primary-key rows and report its fields as not primary keys. Preserve identifier case or apply the same case normalization to the catalog columns."}}
+
+Pinned diff
+diff --git a/modules/drivers/redshift/src/metabase/driver/redshift.clj b/modules/drivers/redshift/src/metabase/driver/redshift.clj
+index a8db3a133c6d..3fdec2ec995d 100644
+--- a/modules/drivers/redshift/src/metabase/driver/redshift.clj
++++ b/modules/drivers/redshift/src/metabase/driver/redshift.clj
+@@ -282,6 +282,17 @@
+                       {}
+                       e)))))
+ 
++(defn- primary-key-filter [schema-names table-names]
++  (let [primary-key [:= :tc.constraint_type [:inline "PRIMARY KEY"]]]
++    (if (= 1 (count schema-names) (count table-names))
++      ;; Redshift can use these filters to rule out keys on other tables during a single-table sync.
++      (let [schema (u/lower-case-en (first schema-names))
++            table  (u/lower-case-en (first table-names))]
++        [:and primary-key
++         [:= :tc.table_schema schema] [:= :tc.table_name table]
++         [:= :kc.table_schema schema] [:= :kc.table_name table]])
++      primary-key)))
++
+ (defmethod sql-jdbc.sync/describe-fields-sql :redshift
+   ;; The implementation is based on `getColumns` in https://github.com/aws/amazon-redshift-jdbc-driver/blob/master/src/main/java/com/amazon/redshift/jdbc/RedshiftDatabaseMetaData.java
+   ;; The `database-is-auto-increment` and `database-required` columns are currently missing because they are only
+@@ -305,7 +316,7 @@
+                                      [:= :tc.constraint_name :kc.constraint_name]
+                                      [:= :tc.table_schema :kc.table_schema]
+                                      [:= :tc.table_name :kc.table_name]]]
+-                             :where [:= :tc.constraint_type [:inline "PRIMARY KEY"]]}
++                             :where (primary-key-filter schema-names table-names)}
+                             :pk]
+                            [:and
+                             [:= :c.table_schema :pk.table_schema]

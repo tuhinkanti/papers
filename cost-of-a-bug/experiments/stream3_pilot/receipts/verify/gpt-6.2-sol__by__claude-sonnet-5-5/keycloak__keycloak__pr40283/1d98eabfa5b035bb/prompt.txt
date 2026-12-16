@@ -1,0 +1,255 @@
+=== CANDIDATE FINDING ===
+path: tests/base/pom.xml
+lines: 139-148
+category: Code Defect
+severity: medium
+comment: The mixed-cluster profile sets a Maven project property, but the shown Surefire configuration does not forward it to the test JVM. Activating the profile alone does not make that property visible to the framework's runtime configuration. It also does not select a shared container database or its internal address, so forwarding just the server setting would still leave the profile incomplete.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: keycloak/keycloak
+- Language: Java
+- PR Number: #40283
+- Title: Add clustering tests to new test framework
+- Base Commit: ad511cbc538f1d9727d17cc423420abc50367af4
+- Review Commit: 04ad5d530007517b60e2bf8706542556078d17f7
+
+
+=== TARGET FILE DIFF (tests/base/pom.xml) ===
+diff --git a/test-framework/bom/pom.xml b/test-framework/bom/pom.xml
+index 1f1f2d6b..e26adb3b 100755
+--- a/test-framework/bom/pom.xml
++++ b/test-framework/bom/pom.xml
+@@ -105,6 +105,12 @@
+                 <version>${project.version}</version>
+                 <scope>test</scope>
+             </dependency>
++            <dependency>
++                <groupId>org.keycloak.testframework</groupId>
++                <artifactId>keycloak-test-framework-clustering</artifactId>
++                <version>${project.version}</version>
++                <scope>test</scope>
++            </dependency>
+         </dependencies>
+     </dependencyManagement>
+ </project>
+diff --git a/test-framework/clustering/pom.xml b/test-framework/clustering/pom.xml
+new file mode 100644
+index 00000000..5b1791d6
+--- /dev/null
++++ b/test-framework/clustering/pom.xml
+@@ -0,0 +1,22 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<project xmlns="http://maven.apache.org/POM/4.0.0"
++         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
++         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
++    <parent>
++        <groupId>org.keycloak.testframework</groupId>
++        <artifactId>keycloak-test-framework-parent</artifactId>
++        <version>999.0.0-SNAPSHOT</version>
++        <relativePath>../pom.xml</relativePath>
++    </parent>
++    <modelVersion>4.0.0</modelVersion>
++
++    <artifactId>keycloak-test-framework-clustering</artifactId>
++
++    <dependencies>
++        <dependency>
++            <groupId>org.keycloak.testframework</groupId>
++            <artifactId>keycloak-test-framework-core</artifactId>
++            <version>${project.version}</version>
++        </dependency>
++    </dependencies>
++</project>
+\ No newline at end of file
+diff --git a/test-framework/pom.xml b/test-framework/pom.xml
+index 7cbfad02..ddd6f79d 100755
+--- a/test-framework/pom.xml
++++ b/test-framework/pom.xml
+@@ -47,6 +47,7 @@
+         <module>remote</module>
+         <module>remote-providers</module>
+         <module>ui</module>
++        <module>clustering</module>
+     </modules>
+ 
+ </project>
+diff --git a/tests/base/pom.xml b/tests/base/pom.xml
+index c6c5145a..b693d3fc 100755
+--- a/tests/base/pom.xml
++++ b/tests/base/pom.xml
+@@ -88,6 +88,11 @@
+             <groupId>org.keycloak.testframework</groupId>
+             <artifactId>keycloak-test-framework-remote</artifactId>
+         </dependency>
++        <dependency>
++            <groupId>org.keycloak.testframework</groupId>
++            <artifactId>keycloak-test-framework-clustering</artifactId>
++            <version>999.0.0-SNAPSHOT</version>
++        </dependency>
+         <dependency>
+             <groupId>org.keycloak.tests</groupId>
+             <artifactId>keycloak-tests-utils</artifactId>
+@@ -131,4 +136,16 @@
+         </plugins>
+     </build>
+ 
++    <profiles>
++        <profile>
++            <id>mixed-cluster</id>
++            <activation>
++                <activeByDefault>false</activeByDefault>
++            </activation>
++            <properties>
++                <kc.test.server>cluster</kc.test.server>
++            </properties>
++        </profile>
++    </profiles>
++
+ </project>
+diff --git a/tests/clustering/pom.xml b/tests/clustering/pom.xml
+new file mode 100644
+index 00000000..70e97805
+--- /dev/null
++++ b/tests/clustering/pom.xml
+@@ -0,0 +1,45 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<project xmlns="http://maven.apache.org/POM/4.0.0"
++         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
++         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
++    <modelVersion>4.0.0</modelVersion>
++    <parent>
++        <groupId>org.keycloak.tests</groupId>
++        <artifactId>keycloak-tests-parent</artifactId>
++        <version>999.0.0-SNAPSHOT</version>
++        <relativePath>../pom.xml</relativePath>
++    </parent>
++
++    <artifactId>keycloak-tests-clustering</artifactId>
++
++    <dependencyManagement>
++        <dependencies>
++            <dependency>
++                <groupId>org.keycloak.testframework</groupId>
++                <artifactId>keycloak-test-framework-bom</artifactId>
++                <version>${project.version}</version>
++                <scope>import</scope>
++                <type>pom</type>
++            </dependency>
++        </dependencies>
++    </dependencyManagement>
++
++    <dependencies>
++        <dependency>
++            <groupId>org.keycloak.testframework</groupId>
++            <artifactId>keycloak-test-framework-core</artifactId>
++        </dependency>
++        <dependency>
++            <groupId>org.keycloak.testframework</groupId>
++            <artifactId>keycloak-test-framework-junit5-config</artifactId>
++        </dependency>
++        <dependency>
++            <groupId>org.keycloak.testframework</groupId>
++            <artifactId>keycloak-test-framework-clustering</artifactId>
++        </dependency>
++        <dependency>
++            <groupId>org.keycloak.testframework</groupId>
++            <artifactId>keycloak-test-framework-db-postgres</artifactId>
++        </dependency>
++    </dependencies>
++</project>
+\ No newline at end of file
+diff --git a/tests/pom.xml b/tests/pom.xml
+index 71b30bc5..f25559d8 100755
+--- a/tests/pom.xml
++++ b/tests/pom.xml
+@@ -37,6 +37,7 @@
+         <module>utils</module>
+         <module>utils-shared</module>
+         <module>custom-providers</module>
++        <module>clustering</module>
+     </modules>
+ 
+     <profiles>
+
+```
+
+
+=== SURROUNDING CODE WINDOW (tests/base/pom.xml, lines 79-208) ===
+   79 |    79 |         <dependency>
+   80 |    80 |             <groupId>org.keycloak.testframework</groupId>
+   81 |    81 |             <artifactId>keycloak-test-framework-email-server</artifactId>
+   82 |    82 |         </dependency>
+   83 |    83 |         <dependency>
+   84 |    84 |             <groupId>org.keycloak.testframework</groupId>
+   85 |    85 |             <artifactId>keycloak-test-framework-oauth</artifactId>
+   86 |    86 |         </dependency>
+   87 |    87 |         <dependency>
+   88 |    88 |             <groupId>org.keycloak.testframework</groupId>
+   89 |    89 |             <artifactId>keycloak-test-framework-remote</artifactId>
+   90 |    90 |         </dependency>
+   91 |    91 |         <dependency>
+   92 |    92 |             <groupId>org.keycloak.testframework</groupId>
+   93 |    93 |             <artifactId>keycloak-test-framework-clustering</artifactId>
+   94 |    94 |             <version>999.0.0-SNAPSHOT</version>
+   95 |    95 |         </dependency>
+   96 |    96 |         <dependency>
+   97 |    97 |             <groupId>org.keycloak.tests</groupId>
+   98 |    98 |             <artifactId>keycloak-tests-utils</artifactId>
+   99 |    99 |             <version>${project.version}</version>
+  100 |   100 |             <scope>test</scope>
+  101 |   101 |         </dependency>
+  102 |   102 |         <dependency>
+  103 |   103 |             <groupId>org.keycloak.tests</groupId>
+  104 |   104 |             <artifactId>keycloak-tests-utils-shared</artifactId>
+  105 |   105 |             <version>${project.version}</version>
+  106 |   106 |             <scope>test</scope>
+  107 |   107 |         </dependency>
+  108 |   108 |         <dependency>
+  109 |   109 |             <groupId>org.keycloak.tests</groupId>
+  110 |   110 |             <artifactId>keycloak-tests-custom-providers</artifactId>
+  111 |   111 |             <version>${project.version}</version>
+  112 |   112 |         </dependency>
+  113 |   113 |         <dependency>
+  114 |   114 |             <groupId>org.junit.platform</groupId>
+  115 |   115 |             <artifactId>junit-platform-suite</artifactId>
+  116 |   116 |             <scope>test</scope>
+  117 |   117 |         </dependency>
+  118 |   118 |         <dependency>
+  119 |   119 |             <groupId>org.jboss.logmanager</groupId>
+  120 |   120 |             <artifactId>jboss-logmanager</artifactId>
+  121 |   121 |             <scope>test</scope>
+  122 |   122 |         </dependency>
+  123 |   123 |     </dependencies>
+  124 |   124 | 
+  125 |   125 |     <build>
+  126 |   126 |         <plugins>
+  127 |   127 |             <plugin>
+  128 |   128 |                 <artifactId>maven-surefire-plugin</artifactId>
+  129 |   129 |                 <configuration>
+  130 |   130 |                     <systemPropertyVariables>
+  131 |   131 |                         <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>
+  132 |   132 |                         <java.util.concurrent.ForkJoinPool.common.threadFactory>io.quarkus.bootstrap.forkjoin.QuarkusForkJoinWorkerThreadFactory</java.util.concurrent.ForkJoinPool.common.threadFactory>
+  133 |   133 |                     </systemPropertyVariables>
+  134 |   134 |                 </configuration>
+  135 |   135 |             </plugin>
+  136 |   136 |         </plugins>
+  137 |   137 |     </build>
+  138 |   138 | 
+  139 |   139 |     <profiles>
+  140 |   140 |         <profile>
+  141 |   141 |             <id>mixed-cluster</id>
+  142 |   142 |             <activation>
+  143 |   143 |                 <activeByDefault>false</activeByDefault>
+  144 |   144 |             </activation>
+  145 |   145 |             <properties>
+  146 |   146 |                 <kc.test.server>cluster</kc.test.server>
+  147 |   147 |             </properties>
+  148 |   148 |         </profile>
+  149 |   149 |     </profiles>
+  150 |   150 | 
+  151 |   151 | </project>
+  152 | ```
+  153 | 
+
+Return ONLY the JSON verdict object (KEEP or DROP).

@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: filamentphp__filament#pr15267\n\n=== REFERENCE COMMENTS (2) ===\n[REF 0] path=packages/support/src/helpers.php lines=184-184 cat=Code Defect note=The new condition for '->' JSON syntax must skip columns starting with `json_extract()` to prevent double-wrapping, as the two syntax forms are mutually exclusive and the translatable plugin already handles these columns.\n[REF 1] path=packages/support/src/helpers.php lines=184-188 cat=Security Vulnerability note=Potential SQL correctness/safety issue: building `$column = \"json_extract({$field}{$path})\"` assumes `$path` already includes the comma and is correctly quoted/escaped, and that JSON extraction syntax matches the current connection settings (e.g., MySQL vs MariaDB variants, json type/collation). Since this string is later interpolated into `lower({$column})`, any mismatch can break queries or bypass proper identifier wrapping.\n\nSuggestion: prefer using the grammar\u2019s JSON selector wrapping (or query builder expressions) end-to-end rather than concatenating raw SQL. If you must transform here, ensure the generated SQL includes the required `,` between field and path and that both parts are wrapped/escaped by the grammar (e.g., `json_extract({$field}, {$path})`), and consider handling nested selectors/edge cases consistently with other drivers.\n\n=== CANDIDATE FINDINGS (1) ===\n[FINDING 0] path=packages/support/src/helpers.php lines=187-190 cat=Code Defect comment=`json_extract({$field}{$path})` is wrapped directly in `lower({$column})` without `json_unquote(...)`. In MySQL and MariaDB, `json_extract()` returns raw JSON values, so string values retain their enclosing double quotes (e.g., `\"value\"`) and JSON escape sequences (such as `\\\"` or `\\uXXXX`). Applying `lower()` directly to `json_extract()` keeps those surrounding quotes and escapes in the compared string, causing prefix/exact searches (e.g., `LIKE 'term%'`) and searches containing escaped characters to fail to match, while searches containing `\"` can falsely match JSON strings. Wrapping with `json_unquote(json_extract({$field}{$path}))` before `lower()` avoids this.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "b56c880e81e8b116df3c7b086db21fa1c2417dc1134508951a6071cc90cbf4ca",
+  "transport": "opencode-go-http"
+}

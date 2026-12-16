@@ -1,0 +1,28 @@
+{
+ "status": "DELIVERED",
+ "findings": [
+  {
+   "path": "src/metabase/query_processor/middleware/add_implicit_joins.clj",
+   "start_line": 389,
+   "end_line": 398,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "`fk-field-info->referenced-field-ids` only records field clauses whose ID is an integer (`(integer? id)`). Field clauses referenced by name are silently dropped from the set. `stage-returns-implicit-join-columns?` then runs `(every? returned-ids field-ids)` over an incomplete set, so it can pass even when the previous fixed-output stage does not return a column the current stage needs. Combined with the `#{}` fallback at line 410, a lookup miss also yields an empty set, and `every?` over an empty set is vacuously true. In both cases `already-has-join?` can reuse a join without verifying the returned columns, which is the wrong-results bug this PR is meant to fix. Treating an unknown or missing field-id set as 'not provably returned' (or failing closed on non-integer refs) would avoid silent wrong reuse."
+  },
+  {
+   "path": "src/metabase/query_processor/middleware/add_implicit_joins.clj",
+   "start_line": 408,
+   "end_line": 411,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The lookup key is derived with `join->fk-field-info` from the join map, but the map being queried was built with `field-opts->fk-field-info` from field clause options. The two derivations are separate code paths, and the comment in `column-from-implicit-join?` says the join omits `:fk-field-name` when it equals the FK field's name, so the shapes can differ. If they do, the lookup misses, the `#{}` default is used, and the join is treated as reusable with no returned-column check. The key should come from one shared function, or a miss should be treated as a failure. The derivation is not visible in this packet, so the mismatch is a risk to verify rather than a confirmed defect."
+  }
+ ],
+ "attempts": 1,
+ "in": 6166,
+ "out": 8885,
+ "usd": 0.0050591,
+ "reported_usd": 0.0045773
+}

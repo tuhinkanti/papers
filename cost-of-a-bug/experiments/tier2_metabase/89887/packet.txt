@@ -1,0 +1,264 @@
+diff --git a/resources/openapi/openapi.json b/resources/openapi/openapi.json
+index ef8c8f056188..aed5a4e65de7 100644
+--- a/resources/openapi/openapi.json
++++ b/resources/openapi/openapi.json
+@@ -84940,7 +84940,7 @@
+     },
+     "/api/warehouse/metadata/apply" : {
+       "post" : {
+-        "description" : "Apply `response`, the other Metabase's answer to a request from `POST /api/warehouse/metadata/request`, to the\n  Database with `database_id`. It makes the Tables and Fields in the ranges the answer covers equal to the sender's:\n  it inserts the Tables it does not have, updates the ones it has in place, retires each Table in a covered range\n  that the answer does not hold, and replaces FK targets, row counts and the field values the sender sends. A copy\n  owns every Table of this Database, so a Table that no sender ever had is retired too. On a Table that is published\n  here, the columns a user can set follow this Metabase's settings, not the sender's. Returns `more`, whether to ask\n  again, `progress`, whether the answer changed what the next request is built from, and counts of what it did. Each\n  inserted Table counts as synced at once, and after the last answer the Database does too. After the last answer,\n  this Metabase also reads the values that depend on its own warehouse login, which no answer holds: the Database's\n  default schema, and whether each Table is writable, with one query for each of the two values, not one per Table.\n  Needs a superuser.\n\n  An answer is applied in one transaction, so a refused answer writes nothing and can be sent again. An answer\n  applied again writes nothing, and so it has no `progress`: after a lost response, send a new request.\n\n  What only a newer sender sends is left out: a key, a batch type or a link kind that this version does not know, a\n  value it does not take, such as a type that only a newer Metabase knows or a name longer than its column, and an\n  entry it cannot read. A null is a key left out. The counts say how many it left out:\n\n  - `values_dropped`: values.\n  - `tables_skipped`: Tables, with their Fields, that it takes no row for or cannot read.\n  - `left_out`: Fields that it takes no row for, with their nested Fields, and batches, links and stats entries.\n\n  Errors: the ones of `POST /api/warehouse/metadata/request`, and 422 for an answer it does not apply. Before any\n  write:\n\n  - `metadata-sync-format-version-differs`: the answer has a format version that this version does not read.\n  - `metadata-sync-malformed-response`: the answer has no format version, Database, engine, `receiver_database_id`,\n    `more`, or list of batches with a type each.\n  - `metadata-sync-answer-of-another-database`: the answer names another Database or engine than this one, or is the\n    answer to a request for another Database of this Metabase.\n\n  And `metadata-sync-apply-failed` for a write that failed. No 422 message holds a value of the answer other than its\n  format version.",
+
+[... file diff clipped ...]
+diff --git a/src/metabase/sync/api/metadata_sync.clj b/src/metabase/sync/api/metadata_sync.clj
+index fc032fea5bac..9af42a59eac1 100644
+--- a/src/metabase/sync/api/metadata_sync.clj
++++ b/src/metabase/sync/api/metadata_sync.clj
+@@ -5,9 +5,8 @@
+   - On the sender: `POST /metadata/changes` answers a request with the next part of what differs.
+   - On the receiver: `POST /metadata/request` builds the next request, and `POST /metadata/apply` applies an answer.
+ 
+-  The app repeats `request`, `changes` and `apply` while the result of `apply` has `more`, and stops with an error
+-  when it has `more` and no `progress`. After a lost response of `apply`, the app sends a new request, not the same
+-  answer again: an answer applied again writes nothing, so it has no `progress`.
++  The app repeats `request`, `changes` and `apply` while the result of `apply` has `more`. The docstring of `apply`
++  says when the app stops with an error, and what it does after a lost response.
+ 
+   The routes read and write the metadata of the default remote sync worktree, as sync does."
+   (:require
+@@ -31,7 +30,7 @@
+   soft limit: the tables (each Table with its Fields) while a tables block differs, else the links (FK targets) while a
+   links block differs, else the stats (row counts and field values). Each batch names the key ranges it describes in
+   full (`covers`), and each entry has a `hash`. `more` says whether to ask again. Every answer names the `database` and
+-  `engine` of its request. Needs a superuser.
++  `engine` of its request, and repeats its `receiver_database_id`. Needs a superuser.
+ 
+   Errors, each with an `error-code` in the body, so that a caller can tell them from a 404 of a Metabase without this
+   endpoint:
+@@ -88,8 +87,16 @@
+   default schema, and whether each Table is writable, with one query for each of the two values, not one per Table.
+   Needs a superuser.
+ 
+-  An answer is applied in one transaction, so a refused answer writes nothing and can be sent again. An answer
+-  applied again writes nothing, and so it has no `progress`: after a lost response, send a new request.
++  An answer is applied in one transaction, so a refused answer writes nothing and can be sent again. After a lost
++  response, send a new request, not the same answer. Never apply an answer after a later one, which would undo what the
++  later one did.
++
++  `more` with no `progress` means that the answer had nothing new for the Database. Stop with an error then, except in
++  two cases: after a lost response of an earlier `apply`, which can still be running, and while another copy into this
++  Database runs. Until that `apply` or that copy ends, an answer can have no `progress`, or fail with
++  `metadata-sync-apply-failed`, although the copy can go on: send a new request.
++  No answer says when that `apply` or that copy ends, and a write can fail with the same error each time, so set a
++  limit, such as a number of rounds or a time, and stop with an error when it is reached.
+ 
+   What only a newer sender sends is left out: a key, a batch type or a link kind that this version does not know, a
+   value it does not take, such as a type that only a newer Metabase knows or a name longer than its column, and an
+diff --git a/src/metabase/sync/metadata_sync/accept.clj b/src/metabase/sync/metadata_sync/accept.clj
+index 9c8971a373a3..dd39d0aa3455 100644
+--- a/src/metabase/sync/metadata_sync/accept.clj
++++ b/src/metabase/sync/metadata_sync/accept.clj
+@@ -33,16 +33,30 @@
+   #{:base_type :effective_type :coercion_strategy :semantic_type :visibility_type :has_field_values
+     :data_sensitivity :entity_type :data_layer :data_source :data_authority :field_order})
+ 
+-(defn- with-numbers
+-  "The fingerprint `fingerprint` with its number statistics read back as numbers. JSON carries NaN and Infinity as
+-  strings, and the Field model reads them back the same way when it reads a fingerprint."
++(defn- number->double [x]
++  (if (number? x) (double x) x))
++
++(defn- string->double
++  "`x` as a double when it is a string that holds one, such as \"NaN\" or \"Infinity\", or else `x`."
++  [x]
++  (or (when (string? x) (parse-double x)) x))
++
++(defn- update-map-vals
++  "`m` with `f` applied to each of its values, or `m` as it is when it is not a map."
++  [m f]
++  (if (map? m) (update-vals m f) m))
++
++(defn- with-doubles
++  "The fingerprint `fingerprint` with its statistics as the doubles that sync stores, and its distinct count as it is.
++  Stats that are not a map stay as they are, or make this throw, as [[row-value]] says."
+   [fingerprint]
+   (if (map? fingerprint)
+-    (m/update-existing-in fingerprint [:type :type/Number]
+-                          (fn [stats]
+-                            (if (map? stats)
+-                              (update-vals stats #(or (when (string? %) (parse-double %)) %))
+-                              stats)))
++    (-> fingerprint
++        ;; a JavaScript client writes 0.0 as 0
++        (m/update-existing-in [:global :nil%] number->double)
++        ;; JSON carries NaN and Infinity as strings. Only the number stats: a date stat such as "2026" stays a string.
++        (m/update-existing-in [:type :type/Number] update-map-vals string->double)
++        (m/update-existing :type update-map-vals #(update-map-vals % number->double)))
+     fingerprint))
+ 
+ (defn row-value
+@@ -54,7 +68,7 @@
+       (nil? value)                                   nil
+       (and (keyword-columns column) (string? value)) (keyword value)
+       (= column :last_analyzed)                      (u.date/parse value)
+-      (= column :fingerprint)                        (with-numbers value)
++      (= column :fingerprint)                        (with-doubles value)
+       :else                                          value)))
+ 
+ (defn- values-of
+diff --git a/src/metabase/sync/metadata_sync/merge.clj b/src/metabase/sync/metadata_sync/merge.clj
+index 2cd900081bdf..3e33108d5a0e 100644
+--- a/src/metabase/sync/metadata_sync/merge.clj
++++ b/src/metabase/sync/metadata_sync/merge.clj
+@@ -6,7 +6,8 @@
+   the receiver has is inserted as a new Table. An active Table inside a range that the batch covers and that the batch
+   has no entry for is retired, as sync retires a table that is gone, and so is a Field that its Table's entry does not
+   have. After a Table is written, the receiver stores the entry's hash for it: an entry whose hash is the stored one,
+-  for an active Table, is not written again, so a second merge of the same batch writes nothing.
++  for an active Table, is not written again, so a second merge of the same batch writes nothing, if nothing else wrote
++  to the Database in between.
+ 
+   Every write goes through the models' write functions, in one transaction."
+   (:require
+diff --git a/src/metabase/sync/metadata_sync/receive.clj b/src/metabase/sync/metadata_sync/receive.clj
+index 3cd084efbfad..d4c6c395971e 100644
+--- a/src/metabase/sync/metadata_sync/receive.clj
++++ b/src/metabase/sync/metadata_sync/receive.clj
+@@ -4,8 +4,9 @@
+   A copy is a loop that something outside Metabase runs, since no Metabase calls another: build a request with
+   [[request!]], send it to the other Metabase's `POST /api/warehouse/metadata/changes`, and give the answer to
+   [[apply-response!]], again while its result has `more`. The receiver's stored hashes of what it merged are the only
+-  state: each request is built from them, so a copy that was cut short goes on from what was applied, and an answer
+-  applied again writes nothing.
++  state: each request is built from them, so a copy that was cut short goes on from what was applied. An answer is
++  not checked against the request that it answers. Applied again, it writes nothing if nothing else wrote to the
++  Database in between. Applied later, it can undo a local change, or what a later answer wrote to the same Tables.
+ 
+   A copy into a Database with no Tables fills it; a copy into one that has the sender's metadata from an earlier copy
+   makes it equal to the sender's again. How an answer is merged is in [[metabase.sync.metadata-sync.merge]],
+@@ -291,9 +292,8 @@
+ (mu/defn apply-response! :- ::result
+   "Apply the other Metabase's `response` to a [[request!]] for the Database with `database-id`, and return whether
+   there is more to ask for (`:more`), whether the answer changed what the next request is built from (`:progress`),
+-  and counts of what it did. A caller asks again while `:more`; when `:more` is true and `:progress` false, the next
+-  answer would be the same, and the caller stops with an error. An answer applied again writes nothing, so it has no
+-  `:progress`: after a lost response, the caller sends a new request.
++  and counts of what it did. A caller asks again while `:more`. The docstring of `POST /api/warehouse/metadata/apply`
++  has the rules for a caller, such as when `:more` with no `:progress` is an error.
+ 
+   Before any write it refuses, with an `:error-code` in the ex-data, an answer of a format version it does not read,
+   one without the envelope of an answer, and one that is for another Database. It leaves out what only a newer sender
+diff --git a/src/metabase/sync/metadata_sync/wire.clj b/src/metabase/sync/metadata_sync/wire.clj
+index 648634d562a5..e09e0045ae01 100644
+--- a/src/metabase/sync/metadata_sync/wire.clj
++++ b/src/metabase/sync/metadata_sync/wire.clj
+@@ -9,8 +9,8 @@
+ 
+   A sender and a receiver can be of different versions, so the maps are open: a receiver leaves out a key, a batch
+   type or a link kind that it does not know, and a sender ignores a key of the request that it does not know. An
+-  optional key can also be null. A receiver checks each entry of an answer by itself, against these schemas, and
+-  leaves out one it cannot read."
++  optional key can also be null, except `receiver_database_id`. A receiver checks each entry of an answer by itself,
++  against these schemas, and leaves out one it cannot read."
+   (:require
+    [metabase.sync.metadata-sync.blocks :as blocks]
+    [metabase.sync.metadata-sync.links :as links]
+diff --git a/test/metabase/sync/metadata_sync/receive_test.clj b/test/metabase/sync/metadata_sync/receive_test.clj
+index 9f2a21e558ae..072aee5d1816 100644
+--- a/test/metabase/sync/metadata_sync/receive_test.clj
++++ b/test/metabase/sync/metadata_sync/receive_test.clj
+@@ -1,6 +1,7 @@
+ (ns metabase.sync.metadata-sync.receive-test
+   (:require
+    [clojure.test :refer :all]
++   [clojure.walk :as walk]
+    [metabase.config.core :as config]
+    [metabase.search.core :as search]
+    [metabase.sync.db :as sync.db]
+@@ -272,6 +273,33 @@
+          (is (= 2 rounds))))
+      (is (= (metadata sender) (metadata receiver-id))))))
+ 
++(deftest an-answer-applied-twice-has-no-progress-and-the-copy-goes-on-test
++  (do-with-sender-and-receiver!
++   (fn [_tables sender-name receiver-id sender]
++     (let [lost  (sender-answer! sender-name (receive/request! receiver-id))
++           ;; built before the first answer is applied, as after a lost response while the first apply still runs
++           again (sender-answer! sender-name (receive/request! receiver-id))]
++       (is (=? {:more true :progress true} (receive/apply-response! receiver-id lost)))
++       (testing "the same answer again has more and no progress"
++         (is (=? {:more true :progress false} (receive/apply-response! receiver-id again))))
++       (testing "and the copy goes on to its end"
++         (seed! sender-name receiver-id)
++         (is (= (metadata sender) (metadata receiver-id))))))))
++
++(deftest an-answer-applied-after-a-later-one-undoes-it-test
++  (do-with-sender-and-receiver!
++   (fn [tables sender-name receiver-id _sender]
++     (let [description #(t2/select-one-fn :description :model/Table :db_id receiver-id :name "orders")
++           old-answer  (sender-answer! sender-name (receive/request! receiver-id))]
++       ;; stamped later: a test runs in one transaction, where the app DB's now does not move
++       (t2/update! :model/Table :id (tables "orders")
++                   {:description "New text" :updated_at #t "2037-01-01T00:00:00Z"})
++       (receive/apply-response! receiver-id (sender-answer! sender-name (receive/request! receiver-id)))
++       (is (= "New text" (description)))
++       (testing "the old answer is applied, and the old description is back"
++         (is (=? {:progress true} (receive/apply-response! receiver-id old-answer)))
++         (is (= "All orders" (description))))))))
++
+ (deftest a-second-seed-changes-nothing-test
+   (do-with-sender-and-receiver!
+    (fn [_tables sender-name receiver-id _sender]
+@@ -574,6 +602,9 @@
+              ["a fingerprint that is not a fingerprint is left out, with its version and time"
+               #(in-field % :fingerprint "none")
+               #(is (=? {:fingerprint nil :fingerprint_version 0 :last_analyzed nil} (species %)))]
++             ["a fingerprint whose global stats are not a map is left out, with its version and time"
++              #(in-field % :fingerprint {:global "none"})
++              #(is (=? {:fingerprint nil :fingerprint_version 0 :last_analyzed nil} (species %)))]
+              ["a display name that is not a string is left out" #(in-field % :display_name {:a 1})
+               #(is (= "Species" (:display_name (species %))))]
+              ["a time that is not a time is left out" #(in-field % :last_analyzed "not a time")
+@@ -694,6 +725,55 @@
+         (is (NaN? (get-in fingerprint [:type :type/Number :min])))
+         (is (= ##Inf (get-in fingerprint [:type :type/Number :max])))))))
+ 
++(defn- whole-doubles-as-integers
++  "`x`, a decoded JSON value, with each whole double as an integer, as a JavaScript client writes it: `0.0` as `0`."
++  [x]
++  (walk/postwalk #(if (and (double? %) (== % (Math/rint %))) (long %) %) x))
++
++(deftest whole-number-fingerprint-stats-are-stored-as-doubles-test
++  (testing "a JavaScript client writes 0.0 as 0, and the stats are still stored as the doubles that sync stores"
++    (doseq [fingerprint [{:global {:distinct-count 3 :nil% 0.0}
++                          :type   {:type/Number {:min 1.0 :max 100.0 :avg 50.5 :q1 22.0 :q3 80.0 :sd nil
++                                                 :mode-fraction 1.0 :zero-fraction 0.0}}}
++                         {:global {:distinct-count 3 :nil% 0.0}
++                          :type   {:type/Number {:min 0.0 :max ##Inf :avg ##Inf}}}
++                         {:global {:distinct-count 3 :nil% 1.0}
++                          :type   {:type/Text {:percent-json 0.0 :percent-blank 1.0 :average-length 7.0}}}
++                         {:global {:distinct-count 3 :nil% 0.0}
++                          :type   {:type/DateTime {:earliest "2026" :latest "2026-01-02T00:00:00Z"
++                                                   :mode-fraction 1.0}}}
++                         {:global {:distinct-count 3 :nil% 0.25}}
++                         {:global {:distinct-count 3 :nil% nil}}]]
++      (testing (pr-str fingerprint)
++        (mt/with-temp [:model/Database {receiver-id :id} {:initial_sync_status "incomplete"}]
++          (receive/apply-response!
++           receiver-id
++           (whole-doubles-as-integers
++            (through-json (assoc-in (one-table-answer receiver-id) [:batches 0 :tables 0 :fields 1 :fingerprint]
++                                    fingerprint))))
++          ;; `=` tells 0 from 0.0
++          (is (= fingerprint
++                 (t2/select-one-fn :fingerprint :model/Field
++                                   :table_id (t2/select-one-pk :model/Table :db_id receiver-id) :name "species"))))))))
++
++(deftest integer-fingerprint-stats-of-an-earlier-copy-become-doubles-test
++  (testing "a Field that has integer stats from an earlier copy gets doubles when its Table is sent again"
++    (mt/with-temp [:model/Database {receiver-id :id} {:initial_sync_status "incomplete"}]
++      (let [answer      (fn [description]
++                          (-> (one-table-answer receiver-id)
+
+[... file diff clipped ...]
+
+[Bounded packet: showing portions of 7 of 7 changed files.]

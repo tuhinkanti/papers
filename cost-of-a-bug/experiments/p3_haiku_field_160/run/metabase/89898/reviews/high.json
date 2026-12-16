@@ -1,0 +1,28 @@
+{
+ "status": "DELIVERED",
+ "findings": [
+  {
+   "path": "src/metabase/sync/sync_metadata/fields.clj",
+   "start_line": 284,
+   "end_line": 285,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`sync-originals!` removes every field of a remapped Table from the sync input based only on `original?`, which is computed from the `tables` list, not from whether the copy was read successfully. In `fetch-metadata/fields-metadata-of-tables`, a non-transient failure reading a copy is logged at warn level and yields no fields (the catch around `table-fields-metadata`). The original's columns are still excluded, so sync completes without error while the Table keeps stale Fields from earlier syncs, and the only trace is a warning log. The test 'a copy that is gone leaves the Fields of its Table as they are' asserts this stale state as the expected behavior. Consider keeping original fields as a fallback when the copy read fails, or surfacing the failure as a sync error instead of a silent skip."
+  },
+  {
+   "path": "src/metabase/sync/fetch_metadata.clj",
+   "start_line": 176,
+   "end_line": 193,
+   "side": "right",
+   "category": "Performance",
+   "severity": "low",
+   "comment": "For drivers with `describe-fields`, this change adds work on every Fields sync of the whole Database. The `fields-metadata` call in `sync-fields!` still describes the original of every remapped Table over the warehouse, and `sync-originals!` then discards those results. The copies are also read one Table at a time through `describe-table`, which is one round trip per Table, instead of the single bulk `describe-fields` call used for the rest of the Database. The cost grows with the number of remapped Tables and with the size of the Database. Filtering remapped Tables out of the bulk describe, or batching the copy reads by schema, would avoid the redundant reads."
+  }
+ ],
+ "attempts": 1,
+ "in": 6393,
+ "out": 13272,
+ "usd": 0.0072753,
+ "reported_usd": 0.00677307
+}

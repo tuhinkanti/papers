@@ -1,0 +1,95 @@
+{
+  "context": "diff_only",
+  "cost_usd_reported": null,
+  "effort": "high",
+  "elapsed_seconds": 103.17240309715271,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "Chunks are written directly to the final cache path, where a matching file size is treated as proof that the blob is complete. If the last chunk finishes before an earlier chunk, its offset write extends the file to the expected size while leaving a hole. If the earlier chunk then fails, the next pull treats the incomplete blob as cached. Write to a staging file and publish it only after all chunks have finished and verification has succeeded.",
+      "end_line": 36,
+      "path": "server/internal/cache/blob/chunked.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 27
+    },
+    {
+      "category": "Security Vulnerability",
+      "comment": "For large layers, each chunk is checked against a digest supplied by the chunksums response, but the assembled bytes are never checked against the manifest's layer digest. A registry can return a different same-sized blob and matching checksums for every chunk, and the client will store those bytes under the original digest. Verify the assembled blob against l.Digest before publishing it, or use chunk metadata that is independently authenticated and bound to that digest.",
+      "end_line": 540,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 527
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Cache setup failures and chunksums request or parsing failures are sent only to the trace callback. The loop then continues or breaks without recording an error for g.Wait, so Pull can take its success path with a missing or incomplete layer. Propagate these errors to the caller while still waiting for any chunk workers that have already started.",
+      "end_line": 489,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 477
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Parsed ranges are yielded without checking them against the declared layer size or the other ranges. An out-of-bounds range can extend the file past l.Size, while overlapping ranges can write the same bytes concurrently and gaps can leave parts of the layer unwritten. Require the ranges to form a complete, non-overlapping cover of the layer and reject out-of-bounds ranges before scheduling their writes.",
+      "end_line": 808,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 797
+    },
+    {
+      "category": "Code Defect",
+      "comment": "A successful streaming pull now ends after an aggregate progress record with an empty status. It no longer sends the previous terminal `{\"status\":\"success\"}` record, so clients waiting for that record cannot confirm success. Emit it after the final progress update when Pull returns nil.",
+      "end_line": 327,
+      "path": "server/internal/registry/server.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 316
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The unconditional Range header breaks the full-blob path for a zero-byte layer: its synthetic range is `0--1`, which a server can reject. If the server ignores the header and returns success, the zero-byte copy never calls the hashing writer, so the empty file is accepted without checking its digest. Use a normal GET for whole-layer downloads and explicitly verify the digest of empty layers.",
+      "end_line": 503,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 503
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Chunk workers read the progress counter before entering this callback. A worker with an older snapshot can acquire the mutex after a worker with a newer snapshot and overwrite it, making reported progress go backward or leaving the final total short. Keep the maximum observed completed count for each layer.",
+      "end_line": 286,
+      "path": "server/internal/registry/server.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 283
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "The PR skips the existing chunked-pull integration test while replacing the download and verification protocol it covers. Update the fixture to serve chunksums and re-enable the test before landing, including a case that verifies a failed chunk does not leave a cache hit on the next pull.",
+      "end_line": 535,
+      "path": "server/internal/client/ollama/registry_test.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 535
+    }
+  ],
+  "input_tokens": 11257,
+  "instance_id": "ollama__ollama#pr9746",
+  "language": "Go",
+  "model": "gpt-6.2-sol",
+  "n_findings": 8,
+  "output_tokens": 4698,
+  "pack_sha256": "63a86078fe9be0cf887b78e64497c4df7e83c10dec5bc8870df8549f86b43326",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 3624,
+  "recorded_at": "2026-11-30T02:30:50.479457Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

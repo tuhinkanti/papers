@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "src/validation.cpp",
+   "start_line": 3775,
+   "end_line": 3788,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "In Chainstate::InvalidateBlock, m_chainman.m_best_header is only updated inside the disconnection loop when (m_chainman.m_best_header->nStatus & BLOCK_FAILED_MASK) is non-zero, whereas pindex itself is not marked BLOCK_FAILED_VALID until after the loop finishes (line 3816). When m_best_header starts as pindex (such as invalidating the active tip) or becomes pindex during the preceding iteration via m_best_header = invalid_walk_tip->pprev, m_best_header->nStatus & BLOCK_FAILED_MASK is false on the pindex iteration so m_best_header is not updated before pindex is marked BLOCK_FAILED_VALID. Likewise, if pindex is not in m_chain, the loop will not mark or step off it. This leaves m_best_header pointing to a failed block, tripping the new assert(!(m_best_header->nStatus & BLOCK_FAILED_MASK)) in ChainstateManager::CheckBlockIndex (line 5281)."
+  },
+  {
+   "path": "src/validation.cpp",
+   "start_line": 4390,
+   "end_line": 4403,
+   "side": "left",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "Removing m_failed_blocks and its ancestor-lookup loop in ChainstateManager::AcceptBlockHeader leaves descendants of invalid blocks unmarked and unrejected in multiple paths, while ChainstateManager::CheckBlockIndex (lines 5395-5396) now asserts that all descendants of an invalid block have BLOCK_FAILED_MASK set. Specifically, Chainstate::InvalidBlockFound (lines 2091-2097) and ChainstateManager::AcceptBlock (lines 4536-4540) mark pindex with BLOCK_FAILED_VALID without marking already-indexed descendants (such as headers on sibling forks off pindex) as BLOCK_FAILED_CHILD, and Chainstate::InvalidateBlock only invalidates cand_invalid_descendants keyed by m_chain.FindFork(candidate) for blocks on m_chain, missing descendants when pindex is not in m_chain. Any such unmarked descendants will fail the new CheckBlockIndex() assertion, and new headers extending them will no longer be caught and rejected as bad-prevblk in AcceptBlockHeader."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 19983,
+ "output_tokens": 37897
+}

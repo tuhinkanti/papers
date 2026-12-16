@@ -1,0 +1,346 @@
+diff --git a/enterprise/backend/src/metabase_enterprise/data_complexity_score/complexity.clj b/enterprise/backend/src/metabase_enterprise/data_complexity_score/complexity.clj
+index cc4c0267ade5..b7b3b45f6390 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_complexity_score/complexity.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_complexity_score/complexity.clj
+@@ -221,8 +221,9 @@
+    `metabot-scope` is `{:curated-only? <bool> :collection-id <nil|Long>}` describing how the internal
+    Metabot narrows its retrieval further — it only adds filters, never widens.
+    `:curated-only?` mirrors Metabot search's `use_verified_content` filter (see [[curation/curated?]]).
+-   The caller owns the scope decision (Metabot row lookup); this namespace does not read settings,
+-   premium-feature gates, or Metabot rows directly."
++   The caller owns the scope decision (Metabot row lookup); this namespace reads no Metabot rows, and reads settings
++   and premium-feature gates only through [[curation/official-signals]], which decides the official content that
++   `:curated-only?` keeps."
+   [{:keys [curated-only? collection-id]}]
+   ;; An earlier revision fetched the three catalogs separately, which duplicated DB work up to 3× per
+   ;; scoring run — most expensively on [[table-field-counts]] and [[table-measure-names]], each a
+@@ -231,9 +232,10 @@
+   ;; + 2 auxiliaries into 4 + up-to-2 and lets the aggregates run once each.
+   (let [library-cids      (library-collection-ids)
+         metabot-cids      (metabot-collection-scope-ids collection-id)
+-        verified-ids      (when curated-only? (verified-card-id-set))
+-        official-cids     (when curated-only? (official-collection-id-set))
+-        synced-cids       (when curated-only? (remote-synced-collection-id-set))
++        counted           (curation/official-signals)
++        verified-ids      (when (and curated-only? (counted :verified)) (verified-card-id-set))
++        official-cids     (when (and curated-only? (counted :official_collection)) (official-collection-id-set))
++        synced-cids       (when (and curated-only? (counted :is_remote_synced)) (remote-synced-collection-id-set))
+         routed-db-ids     (routed-child-database-id-set)
+         ;; Extra columns (`:collection_id`, `:is_published`, `:db_id`, `:data_layer`) are selected purely to drive
+         ;; the in-memory library/metabot derivations below — they're ignored by `->card-entity` / `->table-entity`.
+@@ -572,9 +574,9 @@
+                   :embedding-model {:provider ..., :model-name ..., :model-dimensions ...}
+                   :text-variant :names-split}}
+ 
+-  Pure: this fn does not read settings or feature flags. Callers (api / task) resolve the
+-  synonym-axis source via [[metabase-enterprise.data-complexity-score.synonym-source]] and pass
+-  the result here.
++  This fn reads settings and feature flags only through [[curation/official-signals]], for the curated content of
++  the Metabot catalog. Callers (api / task) resolve the synonym-axis source via
++  [[metabase-enterprise.data-complexity-score.synonym-source]] and pass the result here.
+ 
+   Options:
+     `:embedder`             — synonym-axis embedder. `nil` (or unset) disables synonym scoring.
+diff --git a/enterprise/backend/src/metabase_enterprise/remote_sync/settings.clj b/enterprise/backend/src/metabase_enterprise/remote_sync/settings.clj
+index 8ac5a148b268..365965fb2658 100644
+--- a/enterprise/backend/src/metabase_enterprise/remote_sync/settings.clj
++++ b/enterprise/backend/src/metabase_enterprise/remote_sync/settings.clj
+@@ -121,7 +121,7 @@
+   :audit :getter)
+ 
+ (defsetting git-sync-mark-official
+-  (deferred-tru "Whether git integration marks synced content as official. While it does, Official collections show as regular collections and content moderation is turned off.")
++  (deferred-tru "Whether git integration marks synced content as official. While it does, Official collections show as regular collections, search and Metabot count only synced content as official, and the app hides content moderation.")
+   :feature :remote-sync
+   :type :boolean
+   :visibility :admin-write-authed-read
+@@ -170,6 +170,13 @@
+   :encryption :no
+   :default 60)
+ 
++(defenterprise synced-content-official?
++  "Whether synced content is the official content: git sync is on and marks it as official. Without the `:remote-sync`
++  feature it is false."
++  :feature :remote-sync
++  []
++  (boolean (and (git-sync-enabled) (git-sync-mark-official))))
++
+ (defenterprise current-worktree-read-only?
+   "Whether remote sync keeps the rows it syncs read-only in the worktree the current thread works in: every worktree of
+   a read-only instance, and the default worktree of one whose synced branch is read-only. Without the `:remote-sync`
+diff --git a/enterprise/backend/src/metabase_enterprise/search/scoring.clj b/enterprise/backend/src/metabase_enterprise/search/scoring.clj
+index 7869cad61146..83e180ea7408 100644
+--- a/enterprise/backend/src/metabase_enterprise/search/scoring.clj
++++ b/enterprise/backend/src/metabase_enterprise/search/scoring.clj
+@@ -10,7 +10,8 @@
+ ;; Each `:expr` is built per search, because its cast depends on the app DB type.
+ (def ^:private enterprise-scorers
+   {:verified            {:expr #(search.scoring/truthy :verified)
+-                         :pred #(premium-features/has-feature? :content-verification)}})
++                         :pred #(and (search.scoring/verified-counts?)
++                                     (premium-features/has-feature? :content-verification))}})
+ 
+ (defn- additional-scorers
+   "Which additional scorers are active?"
+@@ -30,8 +31,8 @@
+ ;; ------------ LEGACY ----------
+ 
+ (defn- official-collection-score
+-  "1 for an item outside the Library in an official collection while the official collections feature is active, or in
+-  a remote-synced collection while the remote sync feature is active, else 0, as the Library tier is 0 by default."
++  "1 for an item outside the Library in an official or remote-synced collection, while that kind of collection is one
++  of [[search.scoring/official-collection-columns]], else 0, as the Library tier is 0 by default."
+   [{:keys [collection_authority_level collection_is_remote_synced collection_type]}]
+   (let [columns (set (search.scoring/official-collection-columns))]
+     (if (and (not (search.scoring/library-collection-type? collection_type))
+@@ -43,7 +44,7 @@
+ (defn- verified-score
+   "A scorer for verified items."
+   [{:keys [moderated_status]}]
+-  (if (contains? #{"verified"} moderated_status)
++  (if (and (= "verified" moderated_status) (search.scoring/verified-counts?))
+     1
+     0))
+ 
+diff --git a/enterprise/backend/src/metabase_enterprise/search/semantic/db/migration/impl.clj b/enterprise/backend/src/metabase_enterprise/search/semantic/db/migration/impl.clj
+index 087d6ed123df..9494971662ed 100644
+--- a/enterprise/backend/src/metabase_enterprise/search/semantic/db/migration/impl.clj
++++ b/enterprise/backend/src/metabase_enterprise/search/semantic/db/migration/impl.clj
+@@ -323,14 +323,14 @@
+   Empty (freshly migrated, not-yet-populated) index tables are skipped, since ingestion populates them.
+   Known limitation: the backfill writes the `curated` column (used for filtering) but not `legacy_input`, from
+   which results are reconstructed.
+-  So migrated rows surface the new is_curated/data_layer LLM annotations only after their next reindex, while
+-  the curated *filter* is correct immediately.
++  So migrated rows surface the new data_layer LLM annotation only after their next reindex.
+   Changing the rule needs a new migration to recompute this, as [[uncurate-authoritative-tables!]] does; the
+   `is_remote_synced` signal counts as false here, since [[add-is-remote-synced-column!]] adds that column and marks the
+   rows of remote-synced collections curated."
+   [tx index-metadata]
+   (let [curated-expr (collections.curation/curated-honeysql
+-                      (fn [signal] (if (#{:is_published :is_remote_synced} signal) [:inline false] signal)))
++                      (fn [signal] (if (#{:is_published :is_remote_synced} signal) [:inline false] signal))
++                      collections.curation/all-official-signals)
+         ;; resolved lazily so the appdb sweeps only run once a non-empty index table is found
+         tables       (delay (curated-table-ids))
+         dashboards   (delay (official-collection-dashboard-ids))]
+diff --git a/enterprise/backend/src/metabase_enterprise/search/semantic/index.clj b/enterprise/backend/src/metabase_enterprise/search/semantic/index.clj
+index 2aec83407104..1a28c2f7cdd6 100644
+--- a/enterprise/backend/src/metabase_enterprise/search/semantic/index.clj
++++ b/enterprise/backend/src/metabase_enterprise/search/semantic/index.clj
+@@ -17,6 +17,7 @@
+    [metabase-enterprise.search.semantic.settings :as semantic-settings]
+    [metabase-enterprise.search.semantic.util :as semantic.util]
+    [metabase.analytics-interface.core :as analytics]
++   [metabase.collections.curation :as collections.curation]
+    [metabase.collections.models.collection :as collection]
+    [metabase.models.interface :as mi]
+    [metabase.premium-features.core :as premium-features]
+@@ -663,8 +664,9 @@
+     [:analytics-cards     (analytics-cards-filter search-context)]
+     [:archived?           (when (some? archived?) [:= :archived archived?])]
+     [:verified            (when (some? verified) [:= :verified verified])]
+-    ;; "Verified or curated content" — precomputed flag (collections.curation/curated?)
+-    [:curated             (when (some? curated?) [:= :curated curated?])]
++    ;; "Verified or curated content" — precomputed flag (collections.curation/curated?), narrowed to the official
++    ;; signals that count now
++    [:curated             (when curated? (collections.curation/curated-index-honeysql identity))]
+     ;; search.impl sets :models to the applicable models; an empty (but present) set means filters left no
+     ;; applicable model (e.g. curated + non-curatable entity-types), so match nothing rather than omitting the
+     ;; predicate (= all models)
+@@ -983,7 +985,8 @@
+         {:keys [ctes query]} (flatten-ctes hybrid-query)
+         all-ctes (conj ctes [:hybrid_results query])
+         full-query {:with all-ctes
+-                    :select [:id :model_id :model :content :verified :legacy_input :semantic_rank :semantic_distance :keyword_rank]
++                    :select [:id :model_id :model :content :verified :legacy_input :semantic_rank :semantic_distance :keyword_rank
++                             [(collections.curation/curated-index-honeysql identity) :is_curated]]
+                     :from [[:hybrid_results :search_index]]
+                     :limit (semantic-settings/semantic-search-results-limit)}]
+     (cond-> (scoring/with-scores search-context scorers full-query)
+@@ -999,10 +1002,11 @@
+                                %)))))
+ 
+ (defn- legacy-input-with-score
+-  "Extracts the (already-decoded) `:legacy_input` map from `row` and attaches the total score
+-  plus per-scorer breakdown."
++  "Extracts the (already-decoded) `:legacy_input` map from `row` and attaches whether the row is curated, the total
++  score and the per-scorer breakdown."
+   [weights scorers row]
+   (assoc (:legacy_input row)
++         :curated (collections.curation/as-bool (:is_curated row))
+          :score (:total_score row 1.0)
+          :all-scores (scoring/all-scores weights scorers row)
+          ;; Read by [[select-vector-hits]], which removes them.
+diff --git a/enterprise/backend/src/metabase_enterprise/search/semantic/scoring.clj b/enterprise/backend/src/metabase_enterprise/search/semantic/scoring.clj
+index 3ed19b616e06..2c6d1a5f0c5c 100644
+--- a/enterprise/backend/src/metabase_enterprise/search/semantic/scoring.clj
++++ b/enterprise/backend/src/metabase_enterprise/search/semantic/scoring.clj
+@@ -116,7 +116,8 @@
+ 
+ (def ^:private enterprise-scorers
+   {:verified            {:expr #(search.scoring/truthy :postgres :verified)
+-                         :pred #(premium-features/has-feature? :content-verification)}})
++                         :pred #(and (search.scoring/verified-counts?)
++                                     (premium-features/has-feature? :content-verification))}})
+ 
+ (defn- additional-scorers
+   "Which additional scorers are active?"
+diff --git a/enterprise/backend/test/metabase_enterprise/remote_sync/api_test.clj b/enterprise/backend/test/metabase_enterprise/remote_sync/api_test.clj
+index 4905c0b4ebc1..3ebb68da733f 100644
+--- a/enterprise/backend/test/metabase_enterprise/remote_sync/api_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/remote_sync/api_test.clj
+@@ -13,9 +13,11 @@
+    [metabase.collections.models.collection :as collection]
+    [metabase.lib.core :as lib]
+    [metabase.lib.metadata :as lib.metadata]
++   [metabase.metabot.curation :as metabot.curation]
+    [metabase.permissions.core :as perms]
+    [metabase.queries.models.card :as card]
+    [metabase.remote-sync.worktree-test-util :as worktree.tu]
++   [metabase.search.test-util :as search.tu]
+    [metabase.test :as mt]
+    [metabase.util :as u]
+    [toucan2.core :as t2]))
+@@ -144,6 +146,57 @@
+           (mt/user-http-request :crowberto :put 204 "setting/git-sync-mark-official" {:value false})
+           (is (false? (remote-sync.settings/git-sync-mark-official))))))))
+ 
++(deftest curated-content-follows-mark-official-test
++  (mt/with-additional-premium-features #{:official-collections :content-verification}
++    (remote-sync.tu/with-repository [url]
++      (remote-sync.tu/with-remote-sync [url :read-write]
++        (search.tu/with-temp-index-table-if-supported
++          (mt/with-temp [:model/Collection official {:name "Official" :location "/" :authority_level "official"}
++                         :model/Collection synced   {:name "Synced" :location "/" :is_remote_synced true}
++                         :model/Collection plain    {:name "Plain" :location "/"}
++                         :model/Card       official-card {:name "markofficial official card" :collection_id (:id official)}
++                         :model/Card       synced-card   {:name "markofficial synced card" :collection_id (:id synced)}
++                         :model/Card       verified-card {:name "markofficial verified card" :collection_id (:id plain)}
++                         :model/Card       plain-card    {:name "markofficial plain card" :collection_id (:id plain)}]
++            (mt/user-http-request :crowberto :post 200 "moderation-review" {:moderated_item_id   (:id verified-card)
++                                                                            :moderated_item_type "card"
++                                                                            :status              "verified"})
++            (let [card-names    {(:id official-card) "markofficial official card"
++                                 (:id synced-card)   "markofficial synced card"
++                                 (:id verified-card) "markofficial verified card"
++                                 (:id plain-card)    "markofficial plain card"}
++                  metabot-names #(into #{}
++                                       (map (comp card-names second))
++                                       (metabot.curation/curated-ids (for [id (keys card-names)] ["card" id])))]
++              (testing "while synced content isn't marked as official, Metabot curates Official collections and verified items"
++                (mt/with-temporary-setting-values [git-sync-mark-official false]
++                  (is (= #{"markofficial official card" "markofficial verified card"} (metabot-names)))))
++              (testing "while synced content is marked as official, Metabot curates only synced content"
++                (mt/with-temporary-setting-values [git-sync-mark-official true]
++                  (is (= #{"markofficial synced card"} (metabot-names))))))
++            (search.tu/with-appdb-search-and-legacy-search
++              (let [search-curated #(mt/user-http-request :crowberto :get 200 "search"
++                                                          :q "markofficial" :models "card" :curated true)
++                    curated-names  #(set (map :name (:data (search-curated))))]
++                (testing (:engine (search-curated))
++                  (testing "while synced content isn't marked as official, Official collections and verified items are curated"
++                    (mt/with-temporary-setting-values [git-sync-mark-official false]
++                      (is (= #{"markofficial official card" "markofficial verified card"} (curated-names)))))
++                  (testing "while synced content is marked as official, only synced content is curated"
++                    (mt/with-temporary-setting-values [git-sync-mark-official true]
++                      (is (= #{"markofficial synced card"} (curated-names))))))))
++            (search.tu/with-appdb-search-if-available-without-fallback
++              (testing "while synced content is marked as official, search results say that only synced content is curated"
++                (mt/with-temporary-setting-values [git-sync-mark-official true]
++                  (is (= {"markofficial official card" false
++                          "markofficial synced card"   true
++                          "markofficial verified card" false
++                          "markofficial plain card"    false}
++                         (into {}
++                               (map (juxt :name :curated))
++                               (:data (mt/user-http-request :crowberto :get 200 "search"
++                                                            :q "markofficial" :models "card"))))))))))))))
++
+ (deftest settings-failed-repository-check-leaves-nothing-configured-test
+   (mt/with-temporary-setting-values [git-sync-url    nil
+                                      git-sync-token  nil
+diff --git a/enterprise/backend/test/metabase_enterprise/search/scoring_test.clj b/enterprise/backend/test/metabase_enterprise/search/scoring_test.clj
+index 381fee041432..c5fcc307d185 100644
+--- a/enterprise/backend/test/metabase_enterprise/search/scoring_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/search/scoring_test.clj
+@@ -25,6 +25,10 @@
+ ;; recreate the H2 test DB while a test is running.
+ (use-fixtures :once (fixtures/initialize :db :test-users))
+ 
++(def ^:private git-sync-url
++  "A repository URL that git sync is set up with."
++  "https://example.com/repo.git")
++
+ (set! *warn-on-reflection* true)
+ 
+ (deftest ^:parallel verified-score-test
+@@ -203,15 +207,21 @@
+                          (map (fn [{:keys [id all-scores]}]
+                                 [id (some #(when (= :official-collection (:name %)) (:score %)) all-scores)]))
+                          (appdb.scoring-test/search-results** "card" {})))]
+-      (testing "remote-synced items score as official ones, and a row with both flags scores 1"
++      (mt/with-temporary-setting-values [git-sync-url git-sync-url]
+         (mt/with-premium-features #{:official-collections :remote-sync}
+-          (is (= {1 0, 2 1, 3 1, 4 1} (scores)))))
+-      (testing "items in remote-synced collections score only with the remote sync feature"
+-        (mt/with-premium-features #{:official-collections}
+-          (is (= {1 0, 2 0, 3 1, 4 1} (scores)))))
+-      (testing "items in official collections score only with the official collections feature"
+-        (mt/with-premium-features #{:remote-sync}
+-          (is (= {1 0, 2 1, 3 0, 4 1} (scores))))))))
++          (testing "while synced content is official, remote-synced items score as official ones"
++            (mt/with-temporary-setting-values [git-sync-mark-official true]
++              (is (= {1 0, 2 1, 3 0, 4 1} (scores)))))
++          (testing "while synced content isn't official, items in Official collections score as official ones"
++            (mt/with-temporary-setting-values [git-sync-mark-official false]
++              (is (= {1 0, 2 0, 3 1, 4 1} (scores))))))
++        (testing "items in remote-synced collections score only with the remote sync feature"
++          (mt/with-premium-features #{:official-collections}
++            (is (= {1 0, 2 0, 3 1, 4 1} (scores)))))
++        (testing "items in official collections score only with the official collections feature"
++          (mt/with-premium-features #{:remote-sync}
++            (mt/with-temporary-setting-values [git-sync-mark-official false]
++              (is (= {1 0, 2 0, 3 0, 4 0} (scores))))))))))
+ 
+ (deftest data-picker-exact-name-match-outranks-library-metric-test
+   (mt/id)
+@@ -254,12 +264,19 @@
+                {:collection_authority_level "official"}
+                {:collection_authority_level "official" :collection_is_remote_synced true}
+                {:collection_is_remote_synced true :collection_type "library-metrics"}]]
+-    (testing "in-place search scores a remote-synced item as an official one, and an item with both flags scores 1"
+-      (mt/with-premium-features #{:official-collections :remote-sync}
+-        (is (= [0 1 1 1 1 1 1 0] (mapv score items)))))
++    (mt/with-premium-features #{:official-collections :remote-sync}
++      (mt/with-temporary-setting-values [git-sync-url git-sync-url]
++        (testing "while synced content is official, in-place search scores a remote-synced item as an official one"
++          (mt/with-temporary-setting-values [git-sync-mark-official true]
++            (is (= [0 1 1 1 1 0 1 0] (mapv score items)))))
++        (testing (str "while synced content isn't official, in-place search scores only an item in an Official"
++                      " collection as official")
++          (mt/with-temporary-setting-values [git-sync-mark-official false]
++            (is (= [0 0 0 0 0 1 1 0] (mapv score items)))))))
+     (testing "an item in a remote-synced collection scores only with the remote sync feature"
+       (mt/with-premium-features #{:official-collections}
+-        (is (= [0 0 0 0 0 1 1 0] (mapv score items)))))))
++        (mt/with-temporary-setting-values [git-sync-url git-sync-url]
++          (is (= [0 0 0 0 0 1 1 0] (mapv score items))))))))
+ 
+ (deftest appdb-verified-test
+   (appdb.scoring-test/with-index-contents
+diff --git a/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/MarkOfficialSwitch/MarkOfficialSwitch.tsx b/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/MarkOfficialSwitch/MarkOfficialSwitch.tsx
+index d843e840d474..fe1b54f03131 100644
+--- a/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/MarkOfficialSwitch/MarkOfficialSwitch.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/MarkOfficialSwitch/MarkOfficialSwitch.tsx
+@@ -13,7 +13,7 @@ export function MarkOfficialSwitch() {
+     <Input.Wrapper
+       id={id}
+       label={t`Mark synced content as official`}
+-      description={t`Synced collections become the Official collections. While this is on, other Official collections look like regular collections, and content moderation is hidden: verified items don't show as verified, and the Verify action isn't offered.`}
++      description={t`Synced collections become the Official collections. While this is on, other Official collections look like regular collections, search and Metabot count only synced content as official, and content moderation is hidden: verified items don't show as verified, and the Verify action isn't offered.`}
+     >
+       <FormSwitch
+         id={id}
+
+[Bounded packet: showing portions of 9 of 32 changed files.]

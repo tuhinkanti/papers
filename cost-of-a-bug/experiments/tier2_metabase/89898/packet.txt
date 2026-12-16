@@ -1,0 +1,244 @@
+diff --git a/enterprise/backend/test/metabase_enterprise/workspaces/table_remapping_test.clj b/enterprise/backend/test/metabase_enterprise/workspaces/table_remapping_test.clj
+index c2ce43600182..48892934d01f 100644
+--- a/enterprise/backend/test/metabase_enterprise/workspaces/table_remapping_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/workspaces/table_remapping_test.clj
+@@ -12,6 +12,7 @@
+    [metabase-enterprise.workspaces.test-util :as workspaces.tu]
+    [metabase.driver :as driver]
+    [metabase.driver.connection.workspaces :as driver.conn.w]
++   [metabase.driver.sql-jdbc.connection :as sql-jdbc.conn]
+    [metabase.driver.util :as driver.u]
+    [metabase.events.test-util :as events.tu]
+    [metabase.sync.fetch-metadata :as fetch-metadata]
+@@ -19,6 +20,7 @@
+    [metabase.sync.sync-metadata.fields :as sync-fields]
+    [metabase.sync.sync-metadata.tables :as sync-tables]
+    [metabase.test :as mt]
++   [metabase.test.data.interface :as tx]
+    [metabase.test.util.dynamic-redefs :as dynamic-redefs]
+    [metabase.util :as u]
+    [toucan2.core :as t2]))
+@@ -237,6 +239,72 @@
+       (is (= (sync-fields-statement-count! 4)
+              (sync-fields-statement-count! 16))))))
+ 
++(defn- do-with-copied-tables!
++  "Calls `f` with the id of a Database with the Tables `orders`, `new_table` and `plain`, the first two of which are
++  remapped to the tables `orders_copy` and `new_table_copy` of the workspace. The warehouse has no table `new_table`,
++  and the columns of `orders` and `orders_copy` differ."
++  [f]
++  (let [driver    driver/*driver*
++        source-db "mb_ws_full_sync_source"
++        copy-ns   "mb_ws_full_sync_copy"
++        schema    (when (= driver :postgres) "public")
++        details   (tx/dbdef->connection-details driver :db {:database-name source-db})
++        from-spec (fn [table]
++                    (if schema
++                      {:schema schema :table table}
++                      {:db source-db :schema nil :table table}))
++        to-spec   (fn [table]
++                    (if schema
++                      {:schema copy-ns :table table}
++                      {:db copy-ns :schema nil :table table}))]
++    (tx/with-temp-database! driver source-db
++      ;; on MySQL the copies are in this database, and on PostgreSQL in a schema of `source-db` with the same name
++      (tx/with-temp-database! driver copy-ns
++        (let [spec (sql-jdbc.conn/connection-details->spec driver details)]
++          (doseq [statement (cond->> ["CREATE TABLE orders (id INT PRIMARY KEY, only_source INT)"
++                                      "CREATE TABLE plain (id INT PRIMARY KEY, a INT)"
++                                      (format "CREATE TABLE %s.orders_copy (id INT PRIMARY KEY, only_copy INT)" copy-ns)
++                                      (format "CREATE TABLE %s.new_table_copy (id INT PRIMARY KEY, b INT)" copy-ns)]
++                              schema (cons (format "CREATE SCHEMA %s" copy-ns)))]
++            (jdbc/execute! spec [statement])))
++        (mt/with-temp [:model/Database {db-id :id} {:engine driver :details details}
++                       :model/Table    _           {:db_id db-id :schema schema :name "orders"}
++                       :model/Table    _           {:db_id db-id :schema schema :name "new_table"}
++                       :model/Table    _           {:db_id db-id :schema schema :name "plain"}]
++          (try
++            (doseq [table ["orders" "new_table"]]
++              (ws.table-remapping/add-mapping! db-id (from-spec table) (to-spec (str table "_copy"))))
++            (f db-id)
++            (finally
++              (sql-jdbc.conn/invalidate-pool-for-db! db-id)
++              (ws.table-remapping/clear-mappings-for-db! db-id))))))))
++
++(defn- active-field-names
++  "A map of the name of each Table of the Database with `db-id` to the names of its active Fields."
++  [db-id]
++  (into {}
++        (map (fn [{:keys [id name]}]
++               [name (t2/select-fn-set :name :model/Field :table_id id :active true)]))
++        (t2/select [:model/Table :id :name] :db_id db-id)))
++
++(deftest ^:synchronized sync-fields-reads-workspace-copies-test
++  (mt/test-drivers #{:mysql :postgres}
++    (do-with-copied-tables!
++     (fn [db-id]
++       (let [sync! #(sync-fields/sync-fields! (driver.u/lib-database db-id))]
++         (testing "a Fields sync of the whole Database reads the columns of a remapped Table from its copy"
++           (is (=? {:total-fields 6} (sync!)))
++           (is (= {"orders"    #{"id" "only_copy"}
++                   "new_table" #{"id" "b"}
++                   "plain"     #{"id" "a"}}
++                  (active-field-names db-id))))
++         (testing "a copy that is gone leaves the Fields of its Table as they are"
++           (jdbc/execute! (sql-jdbc.conn/connection-details->spec
++                           driver/*driver* (t2/select-one-fn :details :model/Database :id db-id))
++                          ["DROP TABLE mb_ws_full_sync_copy.orders_copy"])
++           (sync!)
++           (is (= #{"id" "only_copy"} (get (active-field-names db-id) "orders")))))))))
++
+ (deftest fk-metadata-mysql-swaps-connection-to-iso-db-test
+   (testing "fk-metadata on a MySQL workspace with a :db swap must run describe-fks under the iso DB.
+             Bug GHY-3599: fk-metadata didn't wrap its describe-fks call in with-swapped-connection-details,
+diff --git a/src/metabase/sync/fetch_metadata.clj b/src/metabase/sync/fetch_metadata.clj
+index 688d7110ddea..2e4b2ba66f87 100644
+--- a/src/metabase/sync/fetch_metadata.clj
++++ b/src/metabase/sync/fetch_metadata.clj
+@@ -18,6 +18,7 @@
+    [metabase.util.log :as log]
+    [metabase.util.malli :as mu]
+    [metabase.util.malli.fn :as mu.fn]
++   [metabase.util.performance :as perf]
+    [metabase.warehouse-schema.schema :as warehouse-schema.schema]
+    [metabase.workspaces.table-remapping :as ws.table-remapping]))
+ 
+@@ -138,34 +139,58 @@
+                                (:fields (driver/describe-table driver database effective-table))))))))))
+ 
+ (def ^:private describe-table-batch-size
+-  "How many Tables [[describe-fields-using-describe-table]] reads from the app DB at a time."
++  "How many Tables [[fields-metadata-of-tables]] reads from the app DB at a time."
+   1000)
+ 
++(defn- fields-metadata-of-tables
++  "A reducible of the Fields of the Tables with `table-ids`, as [[fields-metadata]] gives them, read one Table at a time
++  from the warehouse location that `remap-table` gives. A Table that fails to read is logged and has no Fields."
++  [database table-ids remap-table]
++  (eduction
++   (comp
++    (partition-all describe-table-batch-size)
++    (mapcat #(sync.db/tables-by-schema-and-name (vec %)))
++    (mapcat (fn [table]
++              (try
++                (let [table-fields (table-fields-metadata database table remap-table)]
++                  ;; Realize the fields from this table (from `table-fields-metadata`) immediately to ensure the
++                  ;; connection is closed before moving to the next table.
++                  (mapv #(assoc % :table-schema (:schema table) :table-name (:name table))
++                        table-fields))
++                (catch Throwable e
++                  ;; an unreachable warehouse fails every table the same way; abort so sync can retry later
++                  (when (sync-util/transient-exception? e)
++                    (throw e))
++                  (log/warn (str "Could not fetch fields from table " (:id table) ": " (ex-message e)))
++                  nil)))))
++   table-ids))
++
+ (defn- describe-fields-using-describe-table
+   "Replaces [[metabase.driver/describe-fields]] for drivers that haven't implemented it. Uses [[driver/describe-table]]
+   instead. Also includes nested field column metadata."
+   [_driver database & {:keys [schema-names table-names]}]
+   ;; Realize everything in a vector to close the connection. But only keep the ids because the maps can hog memory.
+-  (let [table-ids   (mapv :id (sync-util/reducible-sync-tables database :schema-names schema-names :table-names table-names))
+-        remap-table (table-remapper database)]
+-    (eduction
+-     (comp
+-      (partition-all describe-table-batch-size)
+-      (mapcat #(sync.db/tables-by-schema-and-name (vec %)))
+-      (mapcat (fn [table]
+-                (try
+-                  (let [table-fields (table-fields-metadata database table remap-table)]
+-                    ;; Realize the fields from this table (from `table-fields-metadata`) immediately to ensure the
+-                    ;; connection is closed before moving to the next table.
+-                    (mapv #(assoc % :table-schema (:schema table) :table-name (:name table))
+-                          table-fields))
+-                  (catch Throwable e
+-                    ;; an unreachable warehouse fails every table the same way; abort so sync can retry later
+-                    (when (sync-util/transient-exception? e)
+-                      (throw e))
+-                    (log/warn (str "Could not fetch fields from table " (:id table) ": " (ex-message e)))
+-                    nil)))))
+-     table-ids)))
++  (let [table-ids (mapv :id (sync-util/reducible-sync-tables database :schema-names schema-names :table-names table-names))]
++    (fields-metadata-of-tables database table-ids (table-remapper database))))
++
++(defn fields-metadata-with-copies
++  "A map of how to read the Fields of the Tables of `database` that `remap-table`, its [[table-remapper]], gives another
++  warehouse location, which [[fields-metadata]] does not do for a driver with [[driver/describe-fields]]:
++
++  - `:original?`, whether an entry of [[fields-metadata]] is a column of the original of such a Table
++  - `:copy-fields`, a reducible of the entries of their copies, under the schema and name of the Table"
++  [database remap-table]
++  (let [driver (driver.u/database->driver database)
++        tables (when (and (driver.u/supports? driver :describe-fields database)
++                          (ws.table-remapping/table-remappings-exist? (:id database)))
++                 (into []
++                       (comp (filter #(remap-table (perf/select-keys % [:schema :name])))
++                             (map #(perf/select-keys % [:id :schema :name])))
++                       (sync-util/reducible-sync-tables database)))
++        names  (into #{} (map (juxt :schema :name)) tables)]
++    {:original?   (fn [{:keys [table-schema table-name]}]
++                    (contains? names [table-schema table-name]))
++     :copy-fields (fields-metadata-of-tables database (mapv :id tables) remap-table)}))
+ 
+ (mu/defn fields-metadata
+   "Effectively a wrapper for [[metabase.driver/describe-fields]] that also validates the output against the schema.
+diff --git a/src/metabase/sync/sync_metadata/fields.clj b/src/metabase/sync/sync_metadata/fields.clj
+index eb2987b202f7..ac8164faf49d 100644
+--- a/src/metabase/sync/sync_metadata/fields.clj
++++ b/src/metabase/sync/sync_metadata/fields.clj
+@@ -262,12 +262,16 @@
+   [[chunk-key-fn]]), so memory stays bounded by the chunk rather than the whole schema. A schema with a huge or
+   churning set of tables (e.g. BigQuery with thousands of ephemeral tables) would otherwise materialize every column at
+   once and OOM. The Tables of a chunk are read and written together (see [[sync-chunk!]]), while the failure of one is
+-  still logged on its own and leaves the others synced."
++  still logged on its own and leaves the others synced.
++
++  The columns of a Table with a workspace copy come from the copy, not from the original (see
++  [[fetch-metadata/fields-metadata-with-copies]])."
+   [database :- ::lib.schema.metadata/database]
+   (sync-util/with-error-handling (format "Error syncing Fields for Database ''%s''" (sync-util/name-for-logging database))
+     (let [driver      (driver.u/database->driver database)
+           schemas?    (driver.u/supports? driver :schemas database)
+-          remap-table (fetch-metadata/table-remapper database)]
++          remap-table (fetch-metadata/table-remapper database)
++          {:keys [original? copy-fields]} (fetch-metadata/fields-metadata-with-copies database remap-table)]
+       (letfn [(sync! [fields-metadata]
+                 (transduce (comp
+                             (partition-by (juxt :table-name :table-schema))
+@@ -276,18 +280,23 @@
+                            (partial merge-with +)
+                            {:total-fields   0
+                             :updated-fields 0}
+-                           fields-metadata))]
+-        (if schemas?
+-          (transduce (comp
+-                      (map (fn [schema]
+-                             (log/infof "Fetching field metadata for %s.%s" (:name database) schema)
+-                             (fetch-metadata/fields-metadata database :schema-names [schema])))
+-                      (map sync!))
+-                     (completing (partial merge-with +))
+-                     {:total-fields   0
+-                      :updated-fields 0}
+-                     (sync-util/sync-schemas database))
+-          (sync! (fetch-metadata/fields-metadata database)))))))
++                           fields-metadata))
++              (sync-originals! [fields-metadata]
++                (sync! (eduction (remove original?) fields-metadata)))]
++        (merge-with
++         +
++         (if schemas?
++           (transduce (comp
++                       (map (fn [schema]
++                              (log/infof "Fetching field metadata for %s.%s" (:name database) schema)
++                              (fetch-metadata/fields-metadata database :schema-names [schema])))
++                       (map sync-originals!))
++                      (completing (partial merge-with +))
++                      {:total-fields   0
++                       :updated-fields 0}
++                      (sync-util/sync-schemas database))
++           (sync-originals! (fetch-metadata/fields-metadata database)))
++         (sync! copy-fields))))))
+ 
+ (mu/defn sync-fields-for-table!
+   "Sync the Fields of `table` into the application database, reading them from the warehouse location that

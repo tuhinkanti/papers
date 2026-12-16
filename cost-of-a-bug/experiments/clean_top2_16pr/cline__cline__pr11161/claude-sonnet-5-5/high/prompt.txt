@@ -1,0 +1,1747 @@
+# Pull Request Under Review
+- Repository: cline/cline
+- Language: TypeScript
+- PR Number: #11161
+- Title: feat: add skills bundled with plugins
+- Base Commit: af2454f8d9e4b4004d74876e6bd82da7484ddf65
+- Review Commit: f81ed6dfcfc36d918e3c066ff3e59bf2aa567870
+
+## Unified Diff
+```diff
+diff --git a/docs/sdk/guides/writing-plugins.mdx b/docs/sdk/guides/writing-plugins.mdx
+index 07f406b..19bf42c 100644
+--- a/docs/sdk/guides/writing-plugins.mdx
++++ b/docs/sdk/guides/writing-plugins.mdx
+@@ -284,6 +284,21 @@ Users can also install package plugins from git, npm, or a local path:
+ cline plugin install https://github.com/your-org/cline-github-plugin.git
+ ```
+ 
++## Bundling Skills
++
++Package plugins can include skills by adding a top-level `skills/` directory next to `package.json`:
++
++```txt
++cline-github-plugin/
++  package.json
++  github-plugin.ts
++  skills/
++    triage/
++      SKILL.md
++```
++
++Each bundled skill follows the same directory format as any other [Cline skill](/customization/skills). When the plugin is installed or loaded through `pluginPaths`, Cline discovers those skills automatically.
++
+ See [Plugins](/customization/plugins) for the full manifest format, directory layout, and the [typescript-lsp-plugin](https://github.com/cline/typescript-lsp-plugin) for a complete working example.
+ 
+ ## Plugin Design Guidelines
+diff --git a/sdk/apps/cli/src/commands/config.ts b/sdk/apps/cli/src/commands/config.ts
+index 91345bd..e8b74b9 100644
+--- a/sdk/apps/cli/src/commands/config.ts
++++ b/sdk/apps/cli/src/commands/config.ts
+@@ -30,6 +30,18 @@ function resolveCliAgentConfigSearchPaths(cwd: string): string[] {
+ 	return [join(cwd, ".cline", "agents"), join(clineDir, "agents")];
+ }
+ 
++function createConfigUserInstructionService(cwd: string) {
++	return createUserInstructionConfigService({
++		skills: {
++			workspacePath: cwd,
++			includePluginSkills: true,
++			cwd,
++		},
++		rules: { workspacePath: cwd },
++		workflows: { workspacePath: cwd },
++	});
++}
++
+ async function runWorkflowsConfigCommand(
+ 	cwd: string,
+ 	outputMode: CliOutputMode,
+@@ -39,11 +51,7 @@ async function runWorkflowsConfigCommand(
+ 		string,
+ 		{ id: string; name: string; instructions: string; path: string }
+ 	>();
+-	const service = createUserInstructionConfigService({
+-		skills: { workspacePath: cwd },
+-		rules: { workspacePath: cwd },
+-		workflows: { workspacePath: cwd },
+-	});
++	const service = createConfigUserInstructionService(cwd);
+ 	try {
+ 		await service.start();
+ 		for (const record of service.listRecords<WorkflowConfig>("workflow")) {
+@@ -90,11 +98,7 @@ async function runRulesConfigCommand(
+ 		string,
+ 		{ name: string; instructions: string; path: string }
+ 	>();
+-	const service = createUserInstructionConfigService({
+-		skills: { workspacePath: cwd },
+-		rules: { workspacePath: cwd },
+-		workflows: { workspacePath: cwd },
+-	});
++	const service = createConfigUserInstructionService(cwd);
+ 	try {
+ 		await service.start();
+ 		for (const record of service.listRecords<RuleConfig>("rule")) {
+@@ -142,11 +146,7 @@ async function runSkillsConfigCommand(
+ 			path: string;
+ 		}
+ 	>();
+-	const service = createUserInstructionConfigService({
+-		skills: { workspacePath: cwd },
+-		rules: { workspacePath: cwd },
+-		workflows: { workspacePath: cwd },
+-	});
++	const service = createConfigUserInstructionService(cwd);
+ 	try {
+ 		await service.start();
+ 		for (const record of service.listRecords<SkillConfig>("skill")) {
+@@ -420,11 +420,7 @@ async function runToolsConfigCommand(
+ async function loadInteractiveConfigDataForCommand(
+ 	cwd: string,
+ ): Promise<Awaited<ReturnType<typeof loadInteractiveConfigData>>> {
+-	const userInstructionService = createUserInstructionConfigService({
+-		skills: { workspacePath: cwd },
+-		rules: { workspacePath: cwd },
+-		workflows: { workspacePath: cwd },
+-	});
++	const userInstructionService = createConfigUserInstructionService(cwd);
+ 	try {
+ 		await userInstructionService.start();
+ 		return await loadInteractiveConfigData({
+diff --git a/sdk/apps/cli/src/main.ts b/sdk/apps/cli/src/main.ts
+index 30e918a..eb857de 100644
+--- a/sdk/apps/cli/src/main.ts
++++ b/sdk/apps/cli/src/main.ts
+@@ -788,7 +788,11 @@ export async function runCli(): Promise<void> {
+ 	} = await loadCliRuntimeModules();
+ 
+ 	const userInstructionService = createUserInstructionConfigService({
+-		skills: { workspacePath: workspaceRoot },
++		skills: {
++			workspacePath: workspaceRoot,
++			includePluginSkills: true,
++			cwd,
++		},
+ 		rules: { workspacePath: workspaceRoot },
+ 		workflows: { workspacePath: workspaceRoot },
+ 	});
+diff --git a/sdk/apps/cli/src/runtime/interactive/session-runtime.ts b/sdk/apps/cli/src/runtime/interactive/session-runtime.ts
+index 89f738e..7dc869d 100644
+--- a/sdk/apps/cli/src/runtime/interactive/session-runtime.ts
++++ b/sdk/apps/cli/src/runtime/interactive/session-runtime.ts
+@@ -173,7 +173,6 @@ export function createInteractiveSessionRuntime(input: {
+ 			initialMessages: initial,
+ 			...(sessionMetadata ? { sessionMetadata } : {}),
+ 			localRuntime: {
+-				userInstructionService: input.userInstructionService,
+ 				onTeamRestored: () => {},
+ 			},
+ 		});
+@@ -200,7 +199,6 @@ export function createInteractiveSessionRuntime(input: {
+ 			interactive: true,
+ 			initialMessages: initial,
+ 			localRuntime: {
+-				userInstructionService: input.userInstructionService,
+ 				onTeamRestored: () => {},
+ 			},
+ 		});
+@@ -497,7 +495,6 @@ export function createInteractiveSessionRuntime(input: {
+ 				toolPolicies: input.config.toolPolicies,
+ 				interactive: true,
+ 				localRuntime: {
+-					userInstructionService: input.userInstructionService,
+ 					onTeamRestored: () => {},
+ 				},
+ 			},
+diff --git a/sdk/apps/cli/src/runtime/run-agent.test.ts b/sdk/apps/cli/src/runtime/run-agent.test.ts
+index 3f6aeef..f6758be 100644
+--- a/sdk/apps/cli/src/runtime/run-agent.test.ts
++++ b/sdk/apps/cli/src/runtime/run-agent.test.ts
+@@ -174,6 +174,17 @@ describe("runAgent", () => {
+ 				prompt: "prompt",
+ 			}),
+ 		);
++		const startInput = sessionManagerMocks.start.mock.calls[0]?.[0] as
++			| { localRuntime?: Record<string, unknown> }
++			| undefined;
++		expect(startInput?.localRuntime).toEqual(
++			expect.objectContaining({
++				onTeamRestored: expect.any(Function),
++			}),
++		);
++		expect(startInput?.localRuntime).not.toHaveProperty(
++			"userInstructionService",
++		);
+ 	});
+ 
+ 	it("registers CLI capability factory through the CLI core facade", async () => {
+diff --git a/sdk/apps/cli/src/runtime/run-agent.ts b/sdk/apps/cli/src/runtime/run-agent.ts
+index c7cdec2..8970b2f 100644
+--- a/sdk/apps/cli/src/runtime/run-agent.ts
++++ b/sdk/apps/cli/src/runtime/run-agent.ts
+@@ -288,7 +288,6 @@ export async function runAgent(
+ 			userFiles: userFiles.length > 0 ? userFiles : undefined,
+ 			interactive: false,
+ 			localRuntime: {
+-				userInstructionService,
+ 				onTeamRestored: () => emitTeamRestored(config),
+ 			},
+ 		});
+diff --git a/sdk/packages/core/src/extensions/config/user-instruction-config-loader.ts b/sdk/packages/core/src/extensions/config/user-instruction-config-loader.ts
+index adf417c..96258e8 100644
+--- a/sdk/packages/core/src/extensions/config/user-instruction-config-loader.ts
++++ b/sdk/packages/core/src/extensions/config/user-instruction-config-loader.ts
+@@ -11,6 +11,7 @@ import {
+ 	WORKFLOWS_CONFIG_DIRECTORY_NAME,
+ } from "@cline/shared/storage";
+ import YAML from "yaml";
++import { resolveAgentPluginSkillDirectories } from "../plugin/plugin-config-loader";
+ import {
+ 	type UnifiedConfigDefinition,
+ 	type UnifiedConfigFileCandidate,
+@@ -82,6 +83,10 @@ export interface CreateInstructionWatcherOptions {
+ export interface CreateSkillsConfigDefinitionOptions {
+ 	directories?: ReadonlyArray<string>;
+ 	workspacePath?: string;
++	includePluginSkills?: boolean;
++	pluginSkillDirectories?: ReadonlyArray<string>;
++	pluginPaths?: ReadonlyArray<string>;
++	cwd?: string;
+ }
+ 
+ export interface CreateRulesConfigDefinitionOptions {
+@@ -112,6 +117,41 @@ function isMarkdownFile(fileName: string): boolean {
+ 	return MARKDOWN_EXTENSIONS.has(extname(fileName).toLowerCase());
+ }
+ 
++function dedupeDirectoryPaths(directories: ReadonlyArray<string>): string[] {
++	const deduped: string[] = [];
++	const seen = new Set<string>();
++	for (const directory of directories) {
++		const normalized = resolve(directory);
++		if (seen.has(normalized)) {
++			continue;
++		}
++		seen.add(normalized);
++		deduped.push(directory);
++	}
++	return deduped;
++}
++
++function resolveSkillDirectories(
++	options?: CreateSkillsConfigDefinitionOptions,
++): string[] {
++	const directories = [
++		...(options?.directories ??
++			resolveSkillsConfigSearchPaths(options?.workspacePath)),
++	];
++	if (options?.pluginSkillDirectories) {
++		directories.push(...options.pluginSkillDirectories);
++	} else if (options?.includePluginSkills) {
++		directories.push(
++			...resolveAgentPluginSkillDirectories({
++				pluginPaths: options.pluginPaths,
++				workspacePath: options.workspacePath,
++				cwd: options.cwd ?? options.workspacePath,
++			}),
++		);
++	}
++	return dedupeDirectoryPaths(directories);
++}
++
+ async function discoverManagedPluginRoots(
+ 	clineDirectoryPath: string,
+ ): Promise<string[]> {
+@@ -480,16 +520,16 @@ async function discoverManagedWorkflowFiles(
+ export function createSkillsConfigDefinition(
+ 	options?: CreateSkillsConfigDefinitionOptions,
+ ): UnifiedConfigDefinition<"skill", SkillConfig> {
+-	const directories =
+-		options?.directories ??
+-		resolveSkillsConfigSearchPaths(options?.workspacePath);
++	const directories = resolveSkillDirectories(options);
+ 	const managedRoot = options?.workspacePath
+ 		? join(options.workspacePath, ".cline")
+ 		: undefined;
+ 
+ 	return {
+ 		type: "skill",
+-		directories: managedRoot ? [...directories, managedRoot] : directories,
++		directories: managedRoot
++			? dedupeDirectoryPaths([...directories, managedRoot])
++			: directories,
+ 		discoverFiles: discoverSkillFiles,
+ 		includeFile: (fileName) => fileName === SKILL_FILE_NAME,
+ 		parseFile: (context) =>
+diff --git a/sdk/packages/core/src/extensions/plugin/plugin-config-loader.test.ts b/sdk/packages/core/src/extensions/plugin/plugin-config-loader.test.ts
+index 567fe6d..d8504b2 100644
+--- a/sdk/packages/core/src/extensions/plugin/plugin-config-loader.test.ts
++++ b/sdk/packages/core/src/extensions/plugin/plugin-config-loader.test.ts
+@@ -6,8 +6,10 @@ import { afterEach, describe, expect, it } from "vitest";
+ import {
+ 	discoverPluginModulePaths,
+ 	resolveAgentPluginPaths,
++	resolveAgentPluginSkillDirectories,
+ 	resolveAndLoadAgentPlugins,
+ 	resolvePluginConfigSearchPaths,
++	resolvePluginSkillDirectoriesFromPaths,
+ } from "./plugin-config-loader";
+ 
+ describe("plugin-config-loader", () => {
+@@ -110,6 +112,215 @@ describe("plugin-config-loader", () => {
+ 		}
+ 	});
+ 
++	it("resolves bundled skill directories from configured plugin packages", async () => {
++		const root = await mkdtemp(join(tmpdir(), "core-plugin-config-loader-"));
++		try {
++			process.env.HOME = root;
++			setHomeDir(root);
++			const pluginDir = join(root, "plugin-package");
++			const srcDir = join(pluginDir, "src");
++			const skillDir = join(pluginDir, "skills", "review");
++			await mkdir(srcDir, { recursive: true });
++			await mkdir(skillDir, { recursive: true });
++			await writeFile(
++				join(pluginDir, "package.json"),
++				JSON.stringify({
++					name: "plugin-package",
++					private: true,
++					cline: {
++						plugins: [
++							{
++								paths: ["./src/index.ts"],
++								capabilities: ["tools"],
++							},
++						],
++					},
++				}),
++				"utf8",
++			);
++			await writeFile(join(srcDir, "index.ts"), "export default {}", "utf8");
++			await writeFile(
++				join(skillDir, "SKILL.md"),
++				"---\nname: review\n---\nReview skill.",
++				"utf8",
++			);
++
++			const resolved = resolveAgentPluginSkillDirectories({
++				pluginPaths: ["./plugin-package"],
++				cwd: root,
++				workspacePath: join(root, "workspace"),
++			});
++
++			expect(resolved).toEqual([join(pluginDir, "skills")]);
++		} finally {
++			await rm(root, { recursive: true, force: true });
++		}
++	});
++
++	it("skips missing configured plugin paths while resolving bundled skill directories", async () => {
++		const root = await mkdtemp(join(tmpdir(), "core-plugin-config-loader-"));
++		try {
++			process.env.HOME = root;
++			setHomeDir(root);
++			const pluginDir = join(root, "plugin-package");
++			const srcDir = join(pluginDir, "src");
++			const skillDir = join(pluginDir, "skills", "review");
++			await mkdir(srcDir, { recursive: true });
++			await mkdir(skillDir, { recursive: true });
++			await writeFile(
++				join(pluginDir, "package.json"),
++				JSON.stringify({
++					name: "plugin-package",
++					private: true,
++					cline: {
++						plugins: [
++							{
++								paths: ["./src/index.ts"],
++								capabilities: ["tools"],
++							},
++						],
++					},
++				}),
++				"utf8",
++			);
++			await writeFile(join(srcDir, "index.ts"), "export default {}", "utf8");
++			await writeFile(
++				join(skillDir, "SKILL.md"),
++				"---\nname: review\n---\nReview skill.",
++				"utf8",
++			);
++
++			const resolved = resolveAgentPluginSkillDirectories({
++				pluginPaths: ["./missing-plugin", "./plugin-package"],
++				cwd: root,
++				workspacePath: join(root, "workspace"),
++			});
++
++			expect(resolved).toEqual([join(pluginDir, "skills")]);
++		} finally {
++			await rm(root, { recursive: true, force: true });
++		}
++	});
++
++	it("resolves bundled skill directories from active plugin paths", async () => {
++		const root = await mkdtemp(join(tmpdir(), "core-plugin-config-loader-"));
++		try {
++			const pluginDir = join(root, "plugin-package");
++			const srcDir = join(pluginDir, "src");
++			const skillDir = join(pluginDir, "skills", "review");
++			await mkdir(srcDir, { recursive: true });
++			await mkdir(skillDir, { recursive: true });
++			await writeFile(
++				join(pluginDir, "package.json"),
++				JSON.stringify({
++					name: "plugin-package",
++					private: true,
++					cline: {
++						plugins: [{ paths: ["./src/index.ts"] }],
++					},
++				}),
++				"utf8",
++			);
++			const pluginPath = join(srcDir, "index.ts");
++			await writeFile(pluginPath, "export default {}", "utf8");
++			await writeFile(
++				join(skillDir, "SKILL.md"),
++				"---\nname: review\n---\nReview skill.",
++				"utf8",
++			);
++
++			expect(resolvePluginSkillDirectoriesFromPaths([pluginPath])).toEqual([
++				join(pluginDir, "skills"),
++			]);
++		} finally {
++			await rm(root, { recursive: true, force: true });
++		}
++	});
++
++	it("does not resolve ancestor skills from unrelated package roots", async () => {
++		const root = await mkdtemp(join(tmpdir(), "core-plugin-config-loader-"));
++		try {
++			const pluginSrcDir = join(root, "packages", "myplugin", "src");
++			const rootSkillDir = join(root, "skills", "private-root-skill");
++			await mkdir(pluginSrcDir, { recursive: true });
++			await mkdir(rootSkillDir, { recursive: true });
++			await writeFile(
++				join(root, "package.json"),
++				JSON.stringify({
++					name: "monorepo-root",
++					private: true,
++				}),
++				"utf8",
++			);
++			const pluginPath = join(pluginSrcDir, "index.ts");
++			await writeFile(pluginPath, "export default {}", "utf8");
++			await writeFile(
++				join(rootSkillDir, "SKILL.md"),
++				"---\nname: private-root-skill\n---\nPrivate root skill.",
++				"utf8",
++			);
++
++			expect(resolvePluginSkillDirectoriesFromPaths([pluginPath])).toEqual([]);
++		} finally {
++			await rm(root, { recursive: true, force: true });
++		}
++	});
++
++	it("resolves bundled skill directories from installed plugin wrappers", async () => {
++		const home = await mkdtemp(
++			join(tmpdir(), "core-plugin-config-loader-home-"),
++		);
++		const workspace = await mkdtemp(
++			join(tmpdir(), "core-plugin-config-loader-workspace-"),
++		);
++		try {
++			process.env.HOME = home;
++			setHomeDir(home);
++			const installRoot = join(
++				workspace,
++				".cline",
++				"plugins",
++				"_installed",
++				"local",
++				"demo",
++			);
++			const packageRoot = join(installRoot, "package");
++			const skillDir = join(packageRoot, "skills", "review");
++			await mkdir(skillDir, { recursive: true });
++			await writeFile(
++				join(installRoot, "package.json"),
++				JSON.stringify({
++					name: "cline-installed-plugin-demo",
++					private: true,
++					cline: {
++						plugins: [{ paths: ["./package/index.ts"] }],
++					},
++				}),
++				"utf8",
++			);
++			await writeFile(
++				join(packageRoot, "index.ts"),
++				"export default {}",
++				"utf8",
++			);
++			await writeFile(
++				join(skillDir, "SKILL.md"),
++				"---\nname: review\n---\nReview skill.",
++				"utf8",
++			);
++
++			const resolved = resolveAgentPluginSkillDirectories({
++				workspacePath: workspace,
++				cwd: workspace,
++			});
++
++			expect(resolved).toEqual([join(packageRoot, "skills")]);
++		} finally {
++			await rm(home, { recursive: true, force: true });
++			await rm(workspace, { recursive: true, force: true });
++		}
++	});
++
+ 	it("includes shared search-path plugins", async () => {
+ 		const home = await mkdtemp(
+ 			join(tmpdir(), "core-plugin-config-loader-home-"),
+@@ -209,6 +420,7 @@ describe("plugin-config-loader", () => {
+ 			);
+ 			expect(testPlugins).toHaveLength(1);
+ 			expect(testPlugins[0]?.manifest.capabilities).toEqual(["commands"]);
++			expect(loaded.pluginPaths).toEqual([second]);
+ 			expect(loaded.failures).toHaveLength(1);
+ 			expect(loaded.warnings).toHaveLength(1);
+ 			expect(loaded.warnings[0]?.overriddenPluginPath).toBe(first);
+@@ -216,4 +428,53 @@ describe("plugin-config-loader", () => {
+ 			await rm(root, { recursive: true, force: true });
+ 		}
+ 	});
++
++	it("reports only provider and model compatible active plugin paths", async () => {
++		const root = await mkdtemp(join(tmpdir(), "core-plugin-config-loader-"));
++		try {
++			process.env.HOME = root;
++			setHomeDir(root);
++			const compatible = join(root, "compatible.js");
++			const incompatible = join(root, "incompatible.js");
++			await writeFile(
++				compatible,
++				`export default {
++	name: 'compatible-plugin',
++	manifest: {
++		capabilities: ['tools'],
++		providerIds: ['cline'],
++		modelIds: ['anthropic/claude-haiku-4.5']
++	}
++};`,
++				"utf8",
++			);
++			await writeFile(
++				incompatible,
++				`export default {
++	name: 'incompatible-plugin',
++	manifest: {
++		capabilities: ['tools'],
++		providerIds: ['openai'],
++		modelIds: ['gpt-5.4']
++	}
++};`,
++				"utf8",
++			);
++
++			const loaded = await resolveAndLoadAgentPlugins({
++				mode: "in_process",
++				pluginPaths: [compatible, incompatible],
++				cwd: root,
++				providerId: "cline",
++				modelId: "anthropic/claude-haiku-4.5",
++			});
++
++			expect(loaded.extensions.map((plugin) => plugin.name)).toEqual([
++				"compatible-plugin",
++			]);
++			expect(loaded.pluginPaths).toEqual([compatible]);
++		} finally {
++			await rm(root, { recursive: true, force: true });
++		}
++	});
+ });
+diff --git a/sdk/packages/core/src/extensions/plugin/plugin-config-loader.ts b/sdk/packages/core/src/extensions/plugin/plugin-config-loader.ts
+index d3ce9ec..447cd8a 100644
+--- a/sdk/packages/core/src/extensions/plugin/plugin-config-loader.ts
++++ b/sdk/packages/core/src/extensions/plugin/plugin-config-loader.ts
+@@ -1,4 +1,5 @@
+-import { existsSync } from "node:fs";
++import { existsSync, readFileSync, statSync } from "node:fs";
++import { basename, dirname, join, resolve } from "node:path";
+ import type {
+ 	AgentConfig,
+ 	PluginSetupContext,
+@@ -8,6 +9,7 @@ import {
+ 	discoverPluginModulePaths as discoverPluginModulePathsFromShared,
+ 	resolveConfiguredPluginModulePaths,
+ 	resolvePluginConfigSearchPaths as resolvePluginConfigSearchPathsFromShared,
++	SKILLS_CONFIG_DIRECTORY_NAME,
+ } from "@cline/shared/storage";
+ import { filterDisabledPluginPaths } from "../../services/global-settings";
+ import type { PluginLoadDiagnostics } from "./plugin-load-report";
+@@ -17,6 +19,9 @@ import type { PluginTargeting } from "./plugin-targeting";
+ 
+ type AgentPlugin = NonNullable<AgentConfig["extensions"]>[number];
+ 
++const PACKAGE_JSON_FILE_NAME = "package.json";
++const INSTALLED_PACKAGE_DIRECTORY_NAME = "package";
++
+ export function resolvePluginConfigSearchPaths(
+ 	workspacePath?: string,
+ ): string[] {
+@@ -33,30 +38,194 @@ export interface ResolveAgentPluginPathsOptions {
+ 	cwd?: string;
+ }
+ 
++function isDirectory(path: string): boolean {
++	try {
++		return existsSync(path) && statSync(path).isDirectory();
++	} catch {
++		return false;
++	}
++}
++
++function dedupePaths(paths: Iterable<string>): string[] {
++	const deduped: string[] = [];
++	const seen = new Set<string>();
++	for (const path of paths) {
++		const normalizedPath = resolve(path);
++		if (seen.has(normalizedPath)) {
++			continue;
++		}
++		seen.add(normalizedPath);
++		deduped.push(normalizedPath);
++	}
++	return deduped;
++}
++
++function mergePluginPaths(paths: Iterable<string>): string[] {
++	const deduped = dedupePaths(paths);
++	return filterDisabledPluginPaths(deduped);
++}
++
++function resolveDiscoveredPluginPaths(
++	workspacePath: string | undefined,
++): string[] {
++	return resolvePluginConfigSearchPaths(workspacePath)
++		.flatMap((directoryPath) => discoverPluginModulePaths(directoryPath))
++		.filter((path) => existsSync(path));
++}
++
++function resolveConfiguredPluginModulePathsBestEffort(
++	pluginPaths: ReadonlyArray<string>,
++	cwd: string,
++): string[] {
++	const resolvedPaths: string[] = [];
++	for (const pluginPath of pluginPaths) {
++		try {
++			resolvedPaths.push(
++				...resolveConfiguredPluginModulePaths([pluginPath], cwd),
++			);
++		} catch {}
++	}
++	return resolvedPaths;
++}
++
++function isRecord(value: unknown): value is Record<string, unknown> {
++	return typeof value === "object" && value !== null;
++}
++
++function readDeclaredPluginEntryPaths(packageRoot: string): string[] {
++	try {
++		const parsed = JSON.parse(
++			readFileSync(join(packageRoot, PACKAGE_JSON_FILE_NAME), "utf8"),
++		) as unknown;
++		if (!isRecord(parsed) || !isRecord(parsed.cline)) {
++			return [];
++		}
++		const entries = parsed.cline.plugins;
++		if (!Array.isArray(entries)) {
++			return [];
++		}
++		const paths: string[] = [];
++		for (const entry of entries) {
++			if (typeof entry === "string") {
++				paths.push(entry);
++				continue;
++			}
++			if (!isRecord(entry) || !Array.isArray(entry.paths)) {
++				continue;
++			}
++			for (const path of entry.paths) {
++				if (typeof path === "string") {
++					paths.push(path);
++				}
++			}
++		}
++		return paths;
++	} catch {
++		return [];
++	}
++}
++
++function packageDeclaresPluginEntry(
++	packageRoot: string,
++	entryPath: string,
++): boolean {
++	const normalizedEntryPath = resolve(entryPath);
++	return readDeclaredPluginEntryPaths(packageRoot).some(
++		(declaredPath) =>
++			resolve(packageRoot, declaredPath) === normalizedEntryPath,
++	);
++}
++
++function isInstalledPackageDirectory(path: string, entryPath: string): boolean {
++	return (
++		basename(path) === INSTALLED_PACKAGE_DIRECTORY_NAME &&
++		existsSync(join(dirname(path), PACKAGE_JSON_FILE_NAME)) &&
++		packageDeclaresPluginEntry(dirname(path), entryPath)
++	);
++}
++
++function collectPluginSkillRootCandidates(entryPath: string): string[] {
++	const normalizedEntryPath = resolve(entryPath);
++	const candidates: string[] = [];
++	let current = dirname(normalizedEntryPath);
++
++	while (true) {
++		if (isInstalledPackageDirectory(current, normalizedEntryPath)) {
++			candidates.push(current);
++			break;
++		}
++		if (existsSync(join(current, PACKAGE_JSON_FILE_NAME))) {
++			// Do not keep walking after the first package boundary. A monorepo
++			// plugin entry can live under packages/foo/src/index.ts with no local
++			// package.json; climbing to the workspace root would expose unrelated
++			// root skills/. Only package manifests that declare this entry own skills.
++			if (packageDeclaresPluginEntry(current, normalizedEntryPath)) {
++				candidates.push(current);
++			}
++			break;
++		}
++
++		const parent = dirname(current);
++		if (parent === current) {
++			break;
++		}
++		current = parent;
++	}
++
++	return dedupePaths(candidates);
++}
++
+ export function resolveAgentPluginPaths(
+ 	options: ResolveAgentPluginPathsOptions = {},
+ ): string[] {
+ 	const cwd = options.cwd ?? process.cwd();
+-	const discoveredFromSearchPaths = resolvePluginConfigSearchPaths(
++	const discoveredFromSearchPaths = resolveDiscoveredPluginPaths(
+ 		options.workspacePath,
+-	)
+-		.flatMap((directoryPath) => discoverPluginModulePaths(directoryPath))
+-		.filter((path) => existsSync(path));
++	);
+ 	const configuredPaths = resolveConfiguredPluginModulePaths(
+ 		options.pluginPaths ?? [],
+ 		cwd,
+ 	);
+ 
+-	const deduped: string[] = [];
+-	const seen = new Set<string>();
+-	for (const path of [...configuredPaths, ...discoveredFromSearchPaths]) {
+-		if (seen.has(path)) {
+-			continue;
++	return mergePluginPaths([...configuredPaths, ...discoveredFromSearchPaths]);
++}
++
++function resolveAgentPluginPathsBestEffort(
++	options: ResolveAgentPluginPathsOptions = {},
++): string[] {
++	const cwd = options.cwd ?? process.cwd();
++	const discoveredFromSearchPaths = resolveDiscoveredPluginPaths(
++		options.workspacePath,
++	);
++	const configuredPaths = resolveConfiguredPluginModulePathsBestEffort(
++		options.pluginPaths ?? [],
++		cwd,
++	);
++
++	return mergePluginPaths([...configuredPaths, ...discoveredFromSearchPaths]);
++}
++
++export function resolvePluginSkillDirectoriesFromPaths(
++	pluginPaths: ReadonlyArray<string>,
++): string[] {
++	const directories: string[] = [];
++	for (const pluginPath of pluginPaths) {
++		for (const root of collectPluginSkillRootCandidates(pluginPath)) {
++			const skillDirectory = join(root, SKILLS_CONFIG_DIRECTORY_NAME);
++			if (isDirectory(skillDirectory)) {
++				directories.push(skillDirectory);
++			}
+ 		}
+-		seen.add(path);
+-		deduped.push(path);
+ 	}
+-	return filterDisabledPluginPaths(deduped);
++	return dedupePaths(directories);
++}
++
++export function resolveAgentPluginSkillDirectories(
++	options: ResolveAgentPluginPathsOptions = {},
++): string[] {
++	return resolvePluginSkillDirectoriesFromPaths(
++		resolveAgentPluginPathsBestEffort(options),
++	);
+ }
+ 
+ export interface ResolveAndLoadAgentPluginsOptions
+@@ -87,12 +256,13 @@ export async function resolveAndLoadAgentPlugins(
+ ): Promise<
+ 	{
+ 		extensions: AgentPlugin[];
++		pluginPaths: string[];
+ 		shutdown?: () => Promise<void>;
+ 	} & PluginLoadDiagnostics
+ > {
+ 	const paths = resolveAgentPluginPaths(options);
+ 	if (paths.length === 0) {
+-		return { extensions: [], failures: [], warnings: [] };
++		return { extensions: [], failures: [], warnings: [], pluginPaths: [] };
+ 	}
+ 
+ 	if (options.mode === "in_process") {
+@@ -112,6 +282,7 @@ export async function resolveAndLoadAgentPlugins(
+ 		return {
+ 			extensions: report.plugins,
+ 			failures: report.failures,
++			pluginPaths: report.pluginPaths,
+ 			warnings: report.warnings,
+ 		};
+ 	}
+@@ -136,6 +307,7 @@ export async function resolveAndLoadAgentPlugins(
+ 		extensions: sandboxed.extensions ?? [],
+ 		shutdown: sandboxed.shutdown,
+ 		failures: sandboxed.failures,
++		pluginPaths: sandboxed.pluginPaths,
+ 		warnings: sandboxed.warnings,
+ 	};
+ }
+diff --git a/sdk/packages/core/src/extensions/plugin/plugin-loader.ts b/sdk/packages/core/src/extensions/plugin/plugin-loader.ts
+index df9b564..9b2a261 100644
+--- a/sdk/packages/core/src/extensions/plugin/plugin-loader.ts
++++ b/sdk/packages/core/src/extensions/plugin/plugin-loader.ts
+@@ -162,6 +162,7 @@ export async function loadAgentPluginsFromPathsWithDiagnostics(
+ 	options: LoadAgentPluginFromPathOptions & PluginTargeting = {},
+ ): Promise<{
+ 	plugins: AgentExtension[];
++	pluginPaths: string[];
+ 	failures: PluginInitializationFailure[];
+ 	warnings: PluginInitializationWarning[];
+ }> {
+@@ -201,10 +202,12 @@ export async function loadAgentPluginsFromPathsWithDiagnostics(
+ 		}
+ 	}
+ 
++	const loadedEntries = [...loadedByName.values()].sort(
++		(left, right) => left.order - right.order,
++	);
+ 	return {
+-		plugins: [...loadedByName.values()]
+-			.sort((left, right) => left.order - right.order)
+-			.map((entry) => entry.plugin),
++		plugins: loadedEntries.map((entry) => entry.plugin),
++		pluginPaths: loadedEntries.map((entry) => entry.pluginPath),
+ 		failures,
+ 		warnings,
+ 	};
+diff --git a/sdk/packages/core/src/extensions/plugin/plugin-sandbox.ts b/sdk/packages/core/src/extensions/plugin/plugin-sandbox.ts
+index ca8f84c..24a834e 100644
+--- a/sdk/packages/core/src/extensions/plugin/plugin-sandbox.ts
++++ b/sdk/packages/core/src/extensions/plugin/plugin-sandbox.ts
+@@ -244,6 +244,7 @@ export async function loadSandboxedPlugins(
+ ): Promise<
+ 	{
+ 		extensions: AgentConfig["extensions"];
++		pluginPaths: string[];
+ 		shutdown: () => Promise<void>;
+ 	} & PluginLoadDiagnostics
+ > {
+@@ -357,6 +358,7 @@ export async function loadSandboxedPlugins(
+ 	return {
+ 		extensions,
+ 		failures: initialized.failures,
++		pluginPaths: descriptors.map((descriptor) => descriptor.pluginPath),
+ 		shutdown: async () => {
+ 			await sandbox.shutdown();
+ 		},
+diff --git a/sdk/packages/core/src/runtime/orchestration/runtime-builder.test.ts b/sdk/packages/core/src/runtime/orchestration/runtime-builder.test.ts
+index b5cd86c..68a0e44 100644
+--- a/sdk/packages/core/src/runtime/orchestration/runtime-builder.test.ts
++++ b/sdk/packages/core/src/runtime/orchestration/runtime-builder.test.ts
+@@ -7,6 +7,7 @@ import {
+ 	createContributionRegistry,
+ 	type Message,
+ } from "@cline/shared";
++import { setHomeDir } from "@cline/shared/storage";
+ import { afterEach, describe, expect, it } from "vitest";
+ import { createUserInstructionConfigService } from "../../extensions/config";
+ import { TelemetryService } from "../../services/telemetry/TelemetryService";
+@@ -53,9 +54,12 @@ async function collectExtensionTools(
+ }
+ 
+ describe("DefaultRuntimeBuilder", () => {
++	const previousHome = process.env.HOME;
+ 	const previousGlobalSettingsPath = process.env.CLINE_GLOBAL_SETTINGS_PATH;
+ 
+ 	afterEach(() => {
++		process.env.HOME = previousHome;
++		setHomeDir(previousHome ?? "~");
+ 		process.env.CLINE_GLOBAL_SETTINGS_PATH = previousGlobalSettingsPath;
+ 	});
+ 
+@@ -545,6 +549,162 @@ Use conventional commits.`,
+ 		await runtime.shutdown("test");
+ 	});
+ 
++	it("includes skills bundled in discovered plugin packages", async () => {
++		const cwd = mkdtempSync(join(tmpdir(), "runtime-builder-plugin-skills-"));
++		process.env.HOME = cwd;
++		setHomeDir(cwd);
++		const pluginDir = join(cwd, ".cline", "plugins", "review-plugin");
++		const skillDir = join(pluginDir, "skills", "review");
++		mkdirSync(skillDir, { recursive: true });
++		writeFileSync(
++			join(pluginDir, "package.json"),
++			JSON.stringify(
++				{
++					name: "review-plugin",
++					private: true,
++					cline: {
++						plugins: [{ paths: ["./index.ts"] }],
++					},
++				},
++				null,
++				2,
++			),
++			"utf8",
++		);
++		writeFileSync(join(pluginDir, "index.ts"), "export default {}", "utf8");
++		writeFileSync(
++			join(skillDir, "SKILL.md"),
++			`---
++name: review
++description: Review code
++---
++Use the review plugin guidance.`,
++			"utf8",
++		);
++
++		const runtime = await new DefaultRuntimeBuilder().build({
++			config: makeBaseConfig({ cwd }),
++		});
++		const extensionTools = await collectExtensionTools(runtime.extensions);
++		const skillsTool = extensionTools.find((tool) => tool.name === "skills");
++		expect(skillsTool).toBeDefined();
++		if (!skillsTool) {
++			throw new Error("Expected skills tool.");
++		}
++
++		const result = await skillsTool.execute(
++			{ skill: "review" },
++			{
++				agentId: "agent-1",
++				conversationId: "conv-1",
++				iteration: 1,
++			},
++		);
++		expect(result).toContain("<command-name>review</command-name>");
++		expect(result).toContain("Use the review plugin guidance.");
++
++		await runtime.shutdown("test");
++	});
++
++	it("uses explicit plugin skill directories instead of rediscovering plugins", async () => {
++		const cwd = mkdtempSync(
++			join(tmpdir(), "runtime-builder-active-plugin-skills-"),
++		);
++		process.env.HOME = cwd;
++		setHomeDir(cwd);
++		const pluginDir = join(cwd, ".cline", "plugins", "review-plugin");
++		const skillRoot = join(pluginDir, "skills");
++		const skillDir = join(skillRoot, "review");
++		mkdirSync(skillDir, { recursive: true });
++		writeFileSync(
++			join(pluginDir, "package.json"),
++			JSON.stringify({
++				name: "review-plugin",
++				private: true,
++				cline: {
++					plugins: [{ paths: ["./index.ts"] }],
++				},
++			}),
++			"utf8",
++		);
++		writeFileSync(join(pluginDir, "index.ts"), "export default {}", "utf8");
++		writeFileSync(
++			join(skillDir, "SKILL.md"),
++			`---
++name: review
++description: Review code
++---
++Use the review plugin guidance.`,
++			"utf8",
++		);
++
++		const inactiveRuntime = await new DefaultRuntimeBuilder().build({
++			config: makeBaseConfig({ cwd }),
++			pluginSkillDirectories: [],
++		});
++		const inactiveExtensionTools = await collectExtensionTools(
++			inactiveRuntime.extensions,
++		);
++		expect(inactiveExtensionTools.map((tool) => tool.name)).not.toContain(
++			"skills",
++		);
++		await inactiveRuntime.shutdown("test");
++
++		const activeRuntime = await new DefaultRuntimeBuilder().build({
++			config: makeBaseConfig({ cwd }),
++			pluginSkillDirectories: [skillRoot],
++		});
++		const activeExtensionTools = await collectExtensionTools(
++			activeRuntime.extensions,
++		);
++		const skillsTool = activeExtensionTools.find(
++			(tool) => tool.name === "skills",
++		);
++		expect(skillsTool).toBeDefined();
++		await activeRuntime.shutdown("test");
++	});
++
++	it("does not include bundled plugin skills when plugins are disabled", async () => {
++		const cwd = mkdtempSync(
++			join(tmpdir(), "runtime-builder-plugin-skills-disabled-"),
++		);
++		process.env.HOME = cwd;
++		setHomeDir(cwd);
++		const pluginDir = join(cwd, ".cline", "plugins", "review-plugin");
++		const skillDir = join(pluginDir, "skills", "review");
++		mkdirSync(skillDir, { recursive: true });
++		writeFileSync(
++			join(pluginDir, "package.json"),
++			JSON.stringify({
++				name: "review-plugin",
++				private: true,
++				cline: {
++					plugins: [{ paths: ["./index.ts"] }],
++				},
++			}),
++			"utf8",
++		);
++		writeFileSync(join(pluginDir, "index.ts"), "export default {}", "utf8");
++		writeFileSync(
++			join(skillDir, "SKILL.md"),
++			`---
++name: review
++---
++Use the review plugin guidance.`,
++			"utf8",
++		);
++
++		const runtime = await new DefaultRuntimeBuilder().build({
++			config: makeBaseConfig({ cwd }),
++			configExtensions: ["skills"],
++		});
++		const extensionTools = await collectExtensionTools(runtime.extensions);
++
++		expect(extensionTools.map((tool) => tool.name)).not.toContain("skills");
++
++		await runtime.shutdown("test");
++	});
++
+ 	it("allows tool routing rules to disable skills even when skills exist", async () => {
+ 		const cwd = mkdtempSync(
+ 			join(tmpdir(), "runtime-builder-skills-routing-disabled-"),
+diff --git a/sdk/packages/core/src/runtime/orchestration/runtime-builder.ts b/sdk/packages/core/src/runtime/orchestration/runtime-builder.ts
+index b566f03..9a8a368 100644
+--- a/sdk/packages/core/src/runtime/orchestration/runtime-builder.ts
++++ b/sdk/packages/core/src/runtime/orchestration/runtime-builder.ts
+@@ -317,6 +317,7 @@ export class DefaultRuntimeBuilder implements RuntimeBuilder {
+ 		const rulesEnabled = hasConfigExtension(configExtensions, "rules");
+ 		const skillsEnabled = hasConfigExtension(configExtensions, "skills");
+ 		const workflowsEnabled = hasConfigExtension(configExtensions, "workflows");
++		const pluginsEnabled = hasConfigExtension(configExtensions, "plugins");
+ 		const userInstructionsEnabled =
+ 			rulesEnabled || skillsEnabled || workflowsEnabled;
+ 		let teamToolsRegistered = false;
+@@ -328,7 +329,17 @@ export class DefaultRuntimeBuilder implements RuntimeBuilder {
+ 
+ 		if (!userInstructionService && userInstructionsEnabled) {
+ 			userInstructionService = createUserInstructionConfigService({
+-				skills: { workspacePath: config.cwd },
++				skills: skillsEnabled
++					? {
++							workspacePath: config.cwd,
++							includePluginSkills: pluginsEnabled,
++							pluginSkillDirectories: pluginsEnabled
++								? input.pluginSkillDirectories
++								: undefined,
++							pluginPaths: config.pluginPaths,
++							cwd: config.cwd,
++						}
++					: { workspacePath: config.cwd },
+ 				rules: { workspacePath: config.cwd },
+ 				workflows: { workspacePath: config.cwd },
+ 			});
+diff --git a/sdk/packages/core/src/runtime/orchestration/session-runtime.ts b/sdk/packages/core/src/runtime/orchestration/session-runtime.ts
+index 990cf2f..af545a9 100644
+--- a/sdk/packages/core/src/runtime/orchestration/session-runtime.ts
++++ b/sdk/packages/core/src/runtime/orchestration/session-runtime.ts
+@@ -52,6 +52,7 @@ export interface RuntimeBuilderInput {
+ 	createSpawnTool?: () => AgentTool;
+ 	onTeamRestored?: () => void;
+ 	userInstructionService?: UserInstructionConfigService;
++	pluginSkillDirectories?: ReadonlyArray<string>;
+ 	configExtensions?: RuntimeConfigExtensionKind[];
+ 	toolExecutors?: Partial<ToolExecutors>;
+ 	workspaceManager?: WorkspaceManager;
+diff --git a/sdk/packages/core/src/services/local-runtime-bootstrap.test.ts b/sdk/packages/core/src/services/local-runtime-bootstrap.test.ts
+index 3b3cc14..69a10ce 100644
+--- a/sdk/packages/core/src/services/local-runtime-bootstrap.test.ts
++++ b/sdk/packages/core/src/services/local-runtime-bootstrap.test.ts
+@@ -143,8 +143,10 @@ describe("prepareLocalRuntimeBootstrap", () => {
+ 					},
+ 				],
+ 				failures: [],
++				pluginPaths: [],
+ 				warnings: [],
+ 			})),
++			resolvePluginSkillDirectoriesFromPaths: vi.fn(() => []),
+ 		}));
+ 
+ 		const { prepareLocalRuntimeBootstrap } = await import(
+@@ -228,9 +230,14 @@ describe("prepareLocalRuntimeBootstrap", () => {
+ 									},
+ 								],
+ 					failures: [],
++					pluginPaths:
++						providerId === "cline" && modelId === "anthropic/claude-haiku-4.5"
++							? ["/tmp/compatible-plugin.js"]
++							: [],
+ 					warnings: [],
+ 				}),
+ 			),
++			resolvePluginSkillDirectoriesFromPaths: vi.fn(() => []),
+ 		}));
+ 
+ 		const { prepareLocalRuntimeBootstrap } = await import(
+@@ -269,6 +276,51 @@ describe("prepareLocalRuntimeBootstrap", () => {
+ 		expect(registeredTools).toEqual(["compatible_tool"]);
+ 	});
+ 
++	it("threads active plugin skill directories into the runtime builder input", async () => {
++		vi.resetModules();
++		resetModulesAfterEach = true;
++		const activePluginPath = "/tmp/review-plugin/index.js";
++		const activeSkillDirectory = "/tmp/review-plugin/skills";
++		const resolvePluginSkillDirectoriesFromPaths = vi.fn(() => [
++			activeSkillDirectory,
++		]);
++		vi.doMock("../extensions/plugin/plugin-config-loader", () => ({
++			resolveAndLoadAgentPlugins: vi.fn(async () => ({
++				extensions: [],
++				failures: [],
++				pluginPaths: [activePluginPath],
++				warnings: [],
++			})),
++			resolvePluginSkillDirectoriesFromPaths,
++		}));
++
++		const { prepareLocalRuntimeBootstrap } = await import(
++			"./local-runtime-bootstrap"
++		);
++		const bootstrap = await prepareLocalRuntimeBootstrap({
++			input: createStartInput(),
++			localRuntime: {
++				configExtensions: ["plugins", "skills"],
++			},
++			sessionId: "sess-1",
++			providerSettingsManager: createProviderSettingsManager() as never,
++			defaultTelemetry: undefined,
++			defaultToolPolicies: undefined,
++			onPluginEvent: () => {},
++			onTeamEvent: () => {},
++			createSpawnTool,
++			readSessionMetadata: async () => undefined,
++			writeSessionMetadata: async () => {},
++		});
++
++		expect(resolvePluginSkillDirectoriesFromPaths).toHaveBeenCalledWith([
++			activePluginPath,
++		]);
++		expect(bootstrap.runtimeBuilderInput.pluginSkillDirectories).toEqual([
++			activeSkillDirectory,
++		]);
++	});
++
+ 	it("threads defaultFetch into providerConfig.fetch", async () => {
+ 		const { prepareLocalRuntimeBootstrap } = await import(
+ 			"./local-runtime-bootstrap"
+diff --git a/sdk/packages/core/src/services/local-runtime-bootstrap.ts b/sdk/packages/core/src/services/local-runtime-bootstrap.ts
+index fc88a5f..3dbb5e4 100644
+--- a/sdk/packages/core/src/services/local-runtime-bootstrap.ts
++++ b/sdk/packages/core/src/services/local-runtime-bootstrap.ts
+@@ -11,7 +11,10 @@ import type {
+ } from "@cline/shared";
+ import { hasRuntimeConfigExtension } from "@cline/shared";
+ import { decodeJwtPayload } from "../auth/utils";
+-import { resolveAndLoadAgentPlugins } from "../extensions/plugin/plugin-config-loader";
++import {
++	resolveAndLoadAgentPlugins,
++	resolvePluginSkillDirectoriesFromPaths,
++} from "../extensions/plugin/plugin-config-loader";
+ import type {
+ 	PluginInitializationFailure,
+ 	PluginInitializationWarning,
+@@ -383,6 +386,9 @@ export async function prepareLocalRuntimeBootstrap(
+ 			filterExtensionToolRegistrations(loadedPlugins?.extensions),
+ 		),
+ 	);
++	const pluginSkillDirectories = hasConfigExtension(configExtensions, "plugins")
++		? resolvePluginSkillDirectoriesFromPaths(loadedPlugins?.pluginPaths ?? [])
++		: undefined;
+ 	const baseConfig: CoreSessionConfig = {
+ 		...input.config,
+ 		...(localConfig ?? {}),
+@@ -453,6 +459,7 @@ export async function prepareLocalRuntimeBootstrap(
+ 			createSpawnTool,
+ 			onTeamRestored: onTeamRestored,
+ 			userInstructionService: userInstructionService,
++			pluginSkillDirectories,
+ 			configExtensions: configExtensions,
+ 			toolExecutors: effectiveToolExecutors,
+ 			workspaceManager,
+diff --git a/sdk/packages/core/src/settings/settings-service.ts b/sdk/packages/core/src/settings/settings-service.ts
+index ec26332..8e48479 100644
+--- a/sdk/packages/core/src/settings/settings-service.ts
++++ b/sdk/packages/core/src/settings/settings-service.ts
+@@ -76,8 +76,13 @@ async function withUserInstructionService<T>(
+ 	if (!workspaceRoot) {
+ 		return await run(undefined);
+ 	}
++	const cwd = input.cwd?.trim() || workspaceRoot;
+ 	const service = createUserInstructionConfigService({
+-		skills: { workspacePath: workspaceRoot },
++		skills: {
++			workspacePath: workspaceRoot,
++			includePluginSkills: true,
++			cwd,
++		},
+ 		rules: { workspacePath: workspaceRoot },
+ 		workflows: { workspacePath: workspaceRoot },
+ 	});
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `docs/sdk/guides/writing-plugins.mdx` (at f81ed6dfcfc3)
+```
+    1 | ---
+    2 | title: "Writing Plugins"
+    3 | sidebarTitle: "Writing Plugins"
+    4 | description: "Build plugins that add tools, observe execution, and modify agent behavior."
+    5 | ---
+    6 | 
+    7 | Plugins are the primary way to package reusable agent capabilities. This guide walks through building a production-quality plugin from scratch.
+    8 | 
+    9 | ## What You'll Build
+   10 | 
+   11 | A GitHub integration plugin that:
+   12 | - Registers tools for interacting with GitHub (list issues, create PRs, post comments)
+   13 | - Logs all tool calls for auditing
+   14 | - Tracks token usage per session
+   15 | 
+   16 | ## Step 1: Define the Plugin Structure
+   17 | 
+   18 | ```typescript
+   19 | // github-plugin.ts
+   20 | import { type AgentPlugin } from "@cline/sdk"
+   21 | import { createTool } from "@cline/sdk"
+   22 | 
+   23 | interface GitHubConfig {
+   24 |   token: string
+   25 |   owner: string
+   26 |   repo: string
+   27 | }
+   28 | 
+   29 | export function createGitHubPlugin(config: GitHubConfig): AgentPlugin {
+   30 |   let totalTokens = 0
+   31 | 
+   32 |   return {
+   33 |     name: "github-integration",
+   34 |     manifest: {
+   35 |       capabilities: ["tools", "hooks"],
+   36 |     },
+   37 | 
+   38 |     setup(api, ctx) {
+   39 |       // Register tools in the setup phase
+   40 |       api.registerTool(createListIssuesTool(config))
+   41 |       api.registerTool(createCreateIssueTool(config))
+   42 |       api.registerTool(createPostCommentTool(config))
+   43 |     },
+   44 | 
+   45 |     hooks: {
+   46 |       beforeRun() {
+   47 |         console.log(`[github] Run started`)
+   48 |       },
+   49 | 
+   50 |       beforeTool(context) {
+   51 |         console.log(`[github] Tool: ${context.toolCall.name}(${JSON.stringify(context.input).slice(0, 100)})`)
+   52 |       },
+   53 | 
+   54 |       afterRun(context) {
+   55 |         const usage = context.result.usage
+   56 |         totalTokens += (usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0)
+   57 |         console.log(`[github] Run complete. Session tokens so far: ${totalTokens}`)
+   58 |       },
+   59 |     },
+   60 |   }
+   61 | }
+   62 | ```
+   63 | 
+   64 | ## Step 2: Create the Tools
+   65 | 
+   66 | ```typescript
+   67 | function createListIssuesTool(config: GitHubConfig) {
+   68 |   return createTool({
+   69 |     name: "list_github_issues",
+   70 |     description: `List open issues in ${config.owner}/${config.repo}. Returns issue numbers, titles, labels, and assignees.`,
+   71 |     inputSchema: {
+   72 |       type: "object",
+   73 |       properties: {
+   74 |         state: {
+   75 |           type: "string",
+   76 |           enum: ["open", "closed", "all"],
+   77 |           description: "Issue state filter. Default: open.",
+   78 |         },
+   79 |         labels: {
+   80 |           type: "string",
+   81 |           description: "Comma-separated label names to filter by (e.g., 'bug,priority:high').",
+   82 |         },
+   83 |         limit: {
+   84 |           type: "number",
+   85 |           description: "Maximum issues to return. Default: 10, max: 100.",
+   86 |         },
+   87 |       },
+   88 |     },
+   89 |     execute: async (input) => {
+   90 |       const params = new URLSearchParams({
+   91 |         state: input.state ?? "open",
+   92 |         per_page: String(Math.min(input.limit ?? 10, 100)),
+   93 |       })
+   94 |       if (input.labels) params.set("labels", input.labels)
+   95 | 
+   96 |       const response = await fetch(
+   97 |         `https://api.github.com/repos/${config.owner}/${config.repo}/issues?${params}`,
+   98 |         { headers: { Authorization: `token ${config.token}` } }
+   99 |       )
+  100 | 
+  101 |       const issues = await response.json()
+  102 |       return {
+  103 |         issues: issues.map((i: Record<string, unknown>) => ({
+  104 |           number: i.number,
+  105 |           title: i.title,
+  106 |           state: i.state,
+  107 |           labels: (i.labels as Array<{ name: string }>).map((l) => l.name),
+  108 |           assignee: (i.assignee as { login: string } | null)?.login,
+  109 |           createdAt: i.created_at,
+  110 |         })),
+  111 |         total: issues.length,
+  112 |       }
+  113 |     },
+  114 |   })
+  115 | }
+  116 | 
+  117 | function createCreateIssueTool(config: GitHubConfig) {
+  118 |   return createTool({
+  119 |     name: "create_github_issue",
+  120 |     description: `Create a new issue in ${config.owner}/${config.repo}.`,
+  121 |     inputSchema: {
+  122 |       type: "object",
+  123 |       properties: {
+  124 |         title: { type: "string", description: "Issue title" },
+  125 |         body: { type: "string", description: "Issue body (Markdown supported)" },
+  126 |         labels: {
+  127 |           type: "array",
+  128 |           items: { type: "string" },
+  129 |           description: "Labels to apply",
+  130 |         },
+  131 |       },
+  132 |       required: ["title"],
+  133 |     },
+  134 |     execute: async (input) => {
+  135 |       const response = await fetch(
+  136 |         `https://api.github.com/repos/${config.owner}/${config.repo}/issues`,
+  137 |         {
+  138 |           method: "POST",
+  139 |           headers: {
+  140 |             Authorization: `token ${config.token}`,
+  141 |             "Content-Type": "application/json",
+  142 |           },
+  143 |           body: JSON.stringify({
+  144 |             title: input.title,
+  145 |             body: input.body,
+  146 |             labels: input.labels,
+  147 |           }),
+  148 |         }
+  149 |       )
+  150 | 
+  151 |       const issue = await response.json()
+  152 |       return { number: issue.number, url: issue.html_url }
+  153 |     },
+  154 |   })
+  155 | }
+  156 | 
+  157 | function createPostCommentTool(config: GitHubConfig) {
+  158 |   return createTool({
+  159 |     name: "post_github_comment",
+  160 |     description: `Post a comment on an issue or PR in ${config.owner}/${config.repo}.`,
+  161 |     inputSchema: {
+  162 |       type: "object",
+  163 |       properties: {
+  164 |         issueNumber: { type: "number", description: "Issue or PR number" },
+  165 |         body: { type: "string", description: "Comment body (Markdown supported)" },
+  166 |       },
+  167 |       required: ["issueNumber", "body"],
+  168 |     },
+  169 |     execute: async (input) => {
+  170 |       const response = await fetch(
+  171 |         `https://api.github.com/repos/${config.owner}/${config.repo}/issues/${input.issueNumber}/comments`,
+  172 |         {
+  173 |           method: "POST",
+  174 |           headers: {
+  175 |             Authorization: `token ${config.token}`,
+  176 |             "Content-Type": "application/json",
+  177 |           },
+  178 |           body: JSON.stringify({ body: input.body }),
+  179 |         }
+  180 |       )
+  181 | 
+  182 |       const comment = await response.json()
+  183 |       return { id: comment.id, url: comment.html_url }
+  184 |     },
+  185 |   })
+  186 | }
+  187 | ```
+  188 | 
+  189 | ## Step 3: Use the Plugin
+  190 | 
+  191 | ```typescript
+  192 | import { Agent } from "@cline/sdk"
+  193 | import { createGitHubPlugin } from "./github-plugin"
+  194 | 
+  195 | const agent = new Agent({
+  196 |   providerId: "anthropic",
+  197 |   modelId: "claude-sonnet-4-6",
+  198 |   apiKey: process.env.ANTHROPIC_API_KEY,
+  199 |   systemPrompt: "You are a project manager assistant with access to GitHub.",
+  200 |   plugins: [
+  201 |     createGitHubPlugin({
+  202 |       token: process.env.GITHUB_TOKEN,
+  203 |       owner: "my-org",
+  204 |       repo: "my-project",
+  205 |     }),
+  206 |   ],
+  207 | })
+  208 | 
+  209 | await agent.run("List all open bugs and create a summary issue with the count")
+  210 | ```
+  211 | 
+  212 | ## Distributing as a File Plugin
+  213 | 
+  214 | To load this plugin from a file in ClineCore, pass its path in `pluginPaths`:
+  215 | 
+  216 | ```typescript
+  217 | // /absolute/path/to/github.ts
+  218 | import { type AgentPlugin, createTool } from "@cline/sdk"
+  219 | 
+  220 | const plugin: AgentPlugin = {
+  221 |   name: "github",
+  222 |   manifest: { capabilities: ["tools"] },
+  223 |   setup(api, ctx) {
+  224 |     api.registerTool(
+  225 |       createTool({
+  226 |         name: "list_github_issues",
+  227 |         // ... tool definition
+  228 |       })
+  229 |     )
+  230 |   },
+  231 | }
+  232 | 
+  233 | export default plugin
+  234 | ```
+  235 | 
+  236 | Then include it in session config:
+  237 | 
+  238 | ```typescript
+  239 | import { ClineCore } from "@cline/sdk"
+  240 | 
+  241 | const cline = await ClineCore.create({ clientName: "my-app" })
+  242 | 
+  243 | await cline.start({
+  244 |   config: {
+  245 |     systemPrompt: "Use the GitHub plugin",
+  246 |     // ...model/runtime config
+  247 |     pluginPaths: ["/absolute/path/to/github.ts"],
+  248 |   },
+  249 | })
+  250 | ```
+  251 | 
+  252 | ## Distributing via CLI Install
+  253 | 
+  254 | Single-file plugins can be installed directly from a file URL:
+  255 | 
+  256 | ```bash
+  257 | cline plugin install https://github.com/your-org/your-repo/blob/main/plugins/github-plugin.ts
+  258 | ```
+  259 | 
+  260 | Single-file plugins can only import Node builtins and `@cline/*`. As soon as you need an npm dependency (`zod`, an HTTP client, etc.) you must ship as a package: a directory with a `package.json` that declares a `cline` field for entry points and your runtime `dependencies`. Dependencies under the `@cline/` scope are provided by the host runtime -- the installer strips these and runs `npm install` for the rest, so declare any `@cline/*` package you import as an optional peer dependency:
+  261 | 
+  262 | ```json
+  263 | {
+  264 |   "cline": {
+  265 |     "plugins": [{ "paths": ["./github-plugin.ts"], "capabilities": ["tools", "hooks"] }]
+  266 |   },
+  267 |   "dependencies": {
+  268 |     "@octokit/rest": "^21.0.0"
+  269 |   },
+  270 |   "peerDependencies": {
+  271 |     "@cline/sdk": "*"
+  272 |   },
+  273 |   "peerDependenciesMeta": {
+  274 |     "@cline/sdk": {
+  275 |       "optional": true
+  276 |     }
+  277 |   }
+  278 | }
+  279 | ```
+  280 | 
+  281 | Users can also install package plugins from git, npm, or a local path:
+  282 | 
+  283 | ```bash
+  284 | cline plugin install https://github.com/your-org/cline-github-plugin.git
+  285 | ```
+  286 | 
+  287 | ## Bundling Skills
+  288 | 
+  289 | Package plugins can include skills by adding a top-level `skills/` directory next to `package.json`:
+  290 | 
+  291 | ```txt
+  292 | cline-github-plugin/
+  293 |   package.json
+  294 |   github-plugin.ts
+  295 |   skills/
+  296 |     triage/
+  297 |       SKILL.md
+  298 | ```
+  299 | 
+  300 | Each bundled skill follows the same directory format as any other [Cline skill](/customization/skills). When the plugin is installed or loaded through `pluginPaths`, Cline discovers those skills automatically.
+  301 | 
+  302 | See [Plugins](/customization/plugins) for the full manifest format, directory layout, and the [typescript-lsp-plugin](https://github.com/cline/typescript-lsp-plugin) for a complete working example.
+  303 | 
+  304 | ## Plugin Design Guidelines
+  305 | 
+  306 | 1. Use factory functions (like `createGitHubPlugin`) when the plugin needs configuration. Export the plugin object directly when it doesn't.
+  307 | 
+  308 | 2. Keep `setup()` synchronous and fast. It runs before the first LLM call, so any async initialization delays the agent.
+  309 | 
+  310 | 3. Register all tools in `setup()`, not in lifecycle hooks. Tools must be available before the first iteration.
+  311 | 
+  312 | 4. Use lifecycle hooks for observation (logging, metrics, auditing), not for modifying agent behavior. If you need to modify behavior, consider using the `beforeRun` or `beforeModel` hooks to adjust the system prompt or context.
+  313 | 
+  314 | 5. Handle errors gracefully in hooks. A thrown error in `beforeTool` will count as a tool failure. If your hook is purely observational, catch errors internally.
+```
+
+### File: `sdk/apps/cli/src/commands/config.ts` (at f81ed6dfcfc3)
+```
+    1 | import { existsSync, readdirSync, readFileSync } from "node:fs";
+    2 | import { homedir } from "node:os";
+    3 | import { basename, extname, join } from "node:path";
+    4 | import {
+    5 | 	type BuiltinToolAvailabilityContext,
+    6 | 	createUserInstructionConfigService,
+    7 | 	discoverPluginModulePaths,
+    8 | 	hasMcpSettingsFile,
+    9 | 	listHookConfigFiles,
+   10 | 	listPluginTools,
+   11 | 	type RuleConfig,
+   12 | 	resolveDefaultMcpSettingsPath,
+   13 | 	resolveMcpServerRegistrations,
+   14 | 	resolvePluginConfigSearchPaths,
+   15 | 	type SkillConfig,
+   16 | 	type WorkflowConfig,
+   17 | } from "@cline/core";
+   18 | import { Command } from "commander";
+   19 | import { getToolCatalog } from "../runtime/tools";
+   20 | import { loadInteractiveConfigData } from "../tui/interactive-config";
+   21 | import type { CliOutputMode } from "../utils/types";
+   22 | 
+   23 | type ConfigIo = {
+   24 | 	writeln: (text?: string) => void;
+   25 | 	writeErr: (text: string) => void;
+   26 | };
+   27 | 
+   28 | function resolveCliAgentConfigSearchPaths(cwd: string): string[] {
+   29 | 	const clineDir = process.env.CLINE_DIR?.trim() || join(homedir(), ".cline");
+   30 | 	return [join(cwd, ".cline", "agents"), join(clineDir, "agents")];
+   31 | }
+   32 | 
+   33 | function createConfigUserInstructionService(cwd: string) {
+   34 | 	return createUserInstructionConfigService({
+   35 | 		skills: {
+   36 | 			workspacePath: cwd,
+   37 | 			includePluginSkills: true,
+   38 | 			cwd,
+   39 | 		},
+   40 | 		rules: { workspacePath: cwd },
+   41 | 		workflows: { workspacePath: cwd },
+   42 | 	});
+   43 | }
+   44 | 
+   45 | async function runWorkflowsConfigCommand(
+   46 | 	cwd: string,
+   47 | 	outputMode: CliOutputMode,
+   48 | 	io: ConfigIo,
+   49 | ): Promise<number> {
+   50 | 	const workflowsById = new Map<
+   51 | 		string,
+   52 | 		{ id: string; name: string; instructions: string; path: string }
+   53 | 	>();
+   54 | 	const service = createConfigUserInstructionService(cwd);
+   55 | 	try {
+   56 | 		await service.start();
+   57 | 		for (const record of service.listRecords<WorkflowConfig>("workflow")) {
+   58 | 			const workflow = record.item;
+   59 | 			if (workflow.disabled === true || workflowsById.has(record.id)) {
+   60 | 				continue;
+   61 | 			}
+   62 | 			workflowsById.set(record.id, {
+   63 | 				id: record.id,
+   64 | 				name: workflow.name,
+   65 | 				instructions: workflow.instructions,
+   66 | 				path: record.filePath,
+   67 | 			});
+   68 | 		}
+   69 | 	} catch {
+   70 | 		// Best-effort listing across config roots.
+   71 | 	} finally {
+   72 | 		service.stop();
+   73 | 	}
+   74 | 	const workflows = [...workflowsById.values()].sort((a, b) =>
+   75 | 		a.name.localeCompare(b.name),
+   76 | 	);
+   77 | 	if (outputMode === "json") {
+   78 | 		process.stdout.write(JSON.stringify(workflows));
+   79 | 		return 0;
+   80 | 	}
+   81 | 	if (workflows.length === 0) {
+   82 | 		io.writeln("No enabled workflows found.");
+   83 | 		return 0;
+   84 | 	}
+   85 | 	io.writeln("Available workflows:");
+   86 | 	for (const workflow of workflows) {
+   87 | 		io.writeln(`  /${workflow.name} (${workflow.path})`);
+   88 | 	}
+   89 | 	return 0;
+   90 | }
+   91 | 
+   92 | async function runRulesConfigCommand(
+   93 | 	cwd: string,
+   94 | 	outputMode: CliOutputMode,
+   95 | 	io: ConfigIo,
+   96 | ): Promise<number> {
+   97 | 	const rulesByName = new Map<
+   98 | 		string,
+   99 | 		{ name: string; instructions: string; path: string }
+  100 | 	>();
+  101 | 	const service = createConfigUserInstructionService(cwd);
+  102 | 	try {
+  103 | 		await service.start();
+  104 | 		for (const record of service.listRecords<RuleConfig>("rule")) {
+  105 | 			const rule = record.item;
+  106 | 			if (rule.disabled === true || rulesByName.has(rule.name)) {
+  107 | 				continue;
+  108 | 			}
+  109 | 			rulesByName.set(rule.name, {
+  110 | 				name: rule.name,
+  111 | 				instructions: rule.instructions,
+  112 | 				path: record.filePath,
+  113 | 			});
+  114 | 		}
+  115 | 	} catch {
+  116 | 		// Best-effort listing across config roots.
+  117 | 	} finally {
+  118 | 		service.stop();
+  119 | 	}
+  120 | 	const rules = [...rulesByName.values()].sort((a, b) =>
+  121 | 		a.name.localeCompare(b.name),
+  122 | 	);
+  123 | 	if (outputMode === "json") {
+  124 | 		process.stdout.write(JSON.stringify(rules));
+  125 | 		return 0;
+  126 | 	}
+  127 | 	if (rules.length === 0) {
+  128 | 		io.writeln("No enabled rules found.");
+  129 | 		return 0;
+  130 | 	}
+  131 | 	io.writeln("Enabled rules:");
+  132 | 	for (const rule of rules) {
+  133 | 		io.writeln(`  ${rule.name} (${rule.path})`);
+  134 | 	}
+  135 | 	return 0;
+  136 | }
+  137 | 
+  138 | async function runSkillsConfigCommand(
+  139 | 	cwd: string,
+  140 | 	outputMode: CliOutputMode,
+  141 | 	io: ConfigIo,
+  142 | ): Promise<number> {
+  143 | 	const skillsByName = new Map<
+  144 | 		string,
+  145 | 		SkillConfig & {
+  146 | 			path: string;
+  147 | 		}
+  148 | 	>();
+  149 | 	const service = createConfigUserInstructionService(cwd);
+  150 | 	try {
+  151 | 		await service.start();
+  152 | 		for (const record of service.listRecords<SkillConfig>("skill")) {
+  153 | 			const skill = record.item;
+  154 | 			if (skill.disabled === true || skillsByName.has(skill.name)) {
+  155 | 				continue;
+  156 | 			}
+  157 | 			skillsByName.set(skill.name, {
+  158 | 				...skill,
+  159 | 				path: record.filePath,
+  160 | 			});
+  161 | 		}
+  162 | 	} catch {
+  163 | 		// Best-effort listing across config roots.
+  164 | 	} finally {
+  165 | 		service.stop();
+  166 | 	}
+  167 | 	const skills = [...skillsByName.values()].sort((a, b) =>
+  168 | 		a.name.localeCompare(b.name),
+  169 | 	);
+  170 | 	if (outputMode === "json") {
+  171 | 		process.stdout.write(JSON.stringify(skills));
+  172 | 		return 0;
+  173 | 	

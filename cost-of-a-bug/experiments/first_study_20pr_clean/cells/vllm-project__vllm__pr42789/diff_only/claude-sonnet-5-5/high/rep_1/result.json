@@ -1,0 +1,53 @@
+{
+  "cost_usd_reported": 0.0804418,
+  "effort": "high",
+  "elapsed_seconds": 43.489,
+  "input_tokens": 24580,
+  "model": "claude-sonnet-5-5",
+  "num_turns": 1,
+  "output_tokens": 7057,
+  "reason": null,
+  "reasoning_text": "",
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 5696,
+  "recorded_at": "2026-11-30T05:48:54.009822Z",
+  "reported_model": "claude-sonnet-5-5",
+  "status": "DELIVERED",
+  "text": "{\"findings\": [{\"path\": \"vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a8_int8.py\", \"start_line\": 95, \"end_line\": 111, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"For channel-wise quantization (group_size == -1), the weight key built here is `ScaleDesc(torch.float32, static=True, GroupShape(-1, 1))`. `CPUExpertsInt4._supports_quant_scheme` only accepts bfloat16 keys with GroupShape (1,128), (1,64), (1,32) or (1,-1), so this key never matches. As a result, `select_w4a8_int8_moe_backend` raises for every channel-wise W4A8 model, even though the old code supported them. Group sizes other than 32, 64 and 128 (for example 256) are also rejected now: the 'generic' (1,-1) key does not match any real group size.\"}, {\"path\": \"vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py\", \"start_line\": 209, \"end_line\": 213, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"`group_size` comes from the quant config instead of the layer. For channel-wise, `get_fused_moe_quant_config` sets block_shape to (-1, 1), and `_a1` is given that same weight shape rather than a per-token shape, so `is_per_act_token` is not true. The else branch then sets `group_size = block_shape[1] = 1` instead of -1, and the kernel receives a group size of 1 for channel-wise packed weights, which gives wrong results. The `assert block_shape is not None` can also fail when the quant config does not treat (-1, 1) as a block shape. The old code passed `layer.group_size` directly.\"}, {\"path\": \"tests/kernels/moe/test_cpu_int4_moe.py\", \"start_line\": 270, \"end_line\": 270, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"The test calls the kernel with `activation_kind=1` (SWIGLUOAI / SwiGLU_Ug). The reference `_silu_and_mul` computes SiLU(first half) * second half, which is the plain SiLU-and-mul layout (kind 2 / SILU). SWIGLUOAI uses a different gate/up ordering and formula (interleaved, with alpha and clamp), so the kernel output and the reference will not match and the test will fail or check the wrong thing.\"}, {\"path\": \"tests/kernels/moe/test_cpu_int4_moe.py\", \"start_line\": 160, \"end_line\": 179, \"side\": \"right\", \"category\": \"Performance\", \"severity\": \"medium\", \"comment\": \"The reference weights are dequantized one element at a time in nested Python loops. For the (768, 2048, 16, 4, 64) config that is about 16*1536*2048 + 16*2048*768 \u2248 75M Python-level tensor operations per test case. It is repeated for every combination of 4 token counts and 2 seeds, so the test takes an impractically long time. Use a vectorized dequantization instead, for example `repeat_interleave` on the scales followed by an elementwise multiply.\"}, {\"path\": \"vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py\", \"start_line\": 104, \"end_line\": 108, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"The old path accepted any routing setup and used `layer.renormalize` and `layer.use_grouped_topk`. The new kernel only supports the Default, Renormalize and RenormalizeNaive routing methods, and it derives `renormalize` from routing_method and `use_grouped_topk` from `num_expert_group is not None`. Models with other routing methods (for example grouped top-k or DeepSeek-style routing) that worked before are now rejected at backend selection, and the renormalize behavior can differ from what the layer is configured to do.\"}]}",
+  "trace_visibility": "hidden_provider_reported",
+  "transport": "claude-isolated-cli-v1",
+  "usage_raw": {
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 1900,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "cache_creation_input_tokens": 1900,
+    "cache_read_input_tokens": 22678,
+    "fallback_credit": null,
+    "inference_geo": "global",
+    "input_tokens": 2,
+    "iterations": [
+      {
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 1900,
+          "ephemeral_5m_input_tokens": 0
+        },
+        "cache_creation_input_tokens": 1900,
+        "cache_read_input_tokens": 22678,
+        "input_tokens": 2,
+        "output_tokens": 7057,
+        "type": "message"
+      }
+    ],
+    "output_tokens": 7057,
+    "output_tokens_details": {
+      "thinking_tokens": 5696
+    },
+    "server_tool_use": {
+      "web_fetch_requests": 0,
+      "web_search_requests": 0
+    },
+    "service_tier": "standard",
+    "speed": "standard"
+  }
+}

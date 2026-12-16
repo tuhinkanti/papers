@@ -1,0 +1,53 @@
+{
+  "cost_usd_reported": 0.07181280000000001,
+  "effort": "high",
+  "elapsed_seconds": 43.125,
+  "input_tokens": 39390,
+  "model": "claude-sonnet-5-5",
+  "num_turns": 1,
+  "output_tokens": 6787,
+  "reason": null,
+  "reasoning_text": "",
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 5232,
+  "recorded_at": "2026-12-01T07:02:42.206549Z",
+  "reported_model": "claude-sonnet-5-5",
+  "status": "DELIVERED",
+  "text": "{\"findings\": [{\"path\": \"vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a8_int8.py\", \"start_line\": 95, \"end_line\": 111, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"This change breaks checkpoints that used to load. For channel-wise weights (group_size == -1), the weight key is built with a float32 scale and GroupShape(-1, 1). Group sizes other than 32, 64 or 128 (for example 256) get GroupShape(1, group_size). Neither key appears in `CPUExpertsInt4._supports_quant_scheme`: that list only has bfloat16 keys for GroupShape(1, 32), (1, 64), (1, 128) and the generic (1, -1). So `select_w4a8_int8_moe_backend` raises for those configurations. Before this PR, the old code handled any group size and channel-wise quantization.\"}, {\"path\": \"vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py\", \"start_line\": 88, \"end_line\": 95, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"The supported list matches exact QuantKeys, so it leaves out channel-wise and arbitrary group sizes. `kInt4W4A8StaticGroupSym` is described as a \\\"generic\\\" key, but it has GroupShape(1, -1). The oracle never builds that key: it uses (1, group_size) for group-wise and a float32 (-1, 1) key for channel-wise. So the generic entry matches nothing, and valid W4A8 configs are rejected.\"}, {\"path\": \"vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py\", \"start_line\": 209, \"end_line\": 213, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"The group size is worked out incorrectly for channel-wise weights. `make_w4a8_int8_moe_quant_config` sets the activation shape to the weight group shape, which is (-1, 1) for channel-wise. That shape is PER_CHANNEL, not PER_TOKEN, so `is_per_act_token` is False and `group_size = block_shape[1]` evaluates to 1 instead of -1. The kernel would get group_size=1 and read the packed channel-wise weights wrongly. Also, the `assert block_shape is not None` runs before the per-token branch, which makes that branch unreliable.\"}, {\"path\": \"vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a8_int8.py\", \"start_line\": 311, \"end_line\": 332, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"low\", \"comment\": \"The new non-monolithic `apply` calls `self.moe_kernel.apply(...)` with topk_weights and topk_ids. The kernel is always built with `CPUExpertsInt4`, a `FusedMoEExpertsMonolithic`, and `make_w4a8_int8_moe_kernel` rejects any experts class that is not monolithic. So this path cannot run correctly and will fail if it is ever called.\"}, {\"path\": \"tests/kernels/moe/test_cpu_int4_moe.py\", \"start_line\": 160, \"end_line\": 179, \"side\": \"right\", \"category\": \"Performance\", \"severity\": \"medium\", \"comment\": \"The reference dequantization loops over every weight element in Python, once per expert, row and column. For the (768, 2048, 16, 4, 64) config that is about 75M scalar tensor operations per test case, and it repeats for every M and seed value. The tests will be extremely slow or time out. This should be a vectorized repeat_interleave and multiply. Separately, the bias handling adds the bias to every weight element instead of to the output, which is wrong if has_bias is ever set to True.\"}, {\"path\": \"tests/kernels/moe/test_cpu_int4_moe.py\", \"start_line\": 268, \"end_line\": 271, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"The test calls the kernel with activation_kind=1 (SwiGLU_Ug, SiLU(u)*g, the OAI variant). The reference `_silu_and_mul` computes the standard SiLU(x[:d]) * x[d:], which corresponds to kind 0 (gate first) or kind 2 (SiLU). Because the reference and the kernel use different activations, the comparison is invalid. It will either fail or not test the intended activation path.\"}]}",
+  "trace_visibility": "hidden_provider_reported",
+  "transport": "claude-isolated-cli-v1",
+  "usage_raw": {
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 0,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 39388,
+    "fallback_credit": null,
+    "inference_geo": "global",
+    "input_tokens": 2,
+    "iterations": [
+      {
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 0,
+          "ephemeral_5m_input_tokens": 0
+        },
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 39388,
+        "input_tokens": 2,
+        "output_tokens": 6787,
+        "type": "message"
+      }
+    ],
+    "output_tokens": 6787,
+    "output_tokens_details": {
+      "thinking_tokens": 5232
+    },
+    "server_tool_use": {
+      "web_fetch_requests": 0,
+      "web_search_requests": 0
+    },
+    "service_tier": "standard",
+    "speed": "standard"
+  }
+}

@@ -1,0 +1,33 @@
+{
+ "model": "claude-sonnet-5-5",
+ "instance_id": "filamentphp__filament#pr15181",
+ "arm": "high",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "packages/actions/src/Exports/Jobs/PrepareCsvExport.php",
+   "start_line": 78,
+   "end_line": 83,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "On pgsql, `$originalOrders` is built with `reject()` and `unique()`, and both preserve the original collection keys. If the primary-key order sits before another order (for example `orderBy('id')->orderBy('name')`), the remaining collection is keyed `[1 => name]`. `$originalOrders[0]` then fails with an undefined array key error and the export job crashes. The same happens when the first remaining order is a raw order, which has `sql` but no `column` or `direction`. The old code guarded against that case with `blank()` checks, and the new code reads those keys before any check. Fix this by calling `->values()` after filtering and skipping or validating orders that lack a `column` or `direction` before using the first one. Taking the first item with `first()` and removing it by key would also work."
+  },
+  {
+   "path": "packages/actions/src/Exports/Jobs/PrepareCsvExport.php",
+   "start_line": 153,
+   "end_line": 155,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`distinct($qualifiedKeyName)` was previously applied unconditionally on all drivers. It is now applied only when the first order is the primary key. For queries with no ORDER BY (`orders` is null) or whose first order is another column, nothing deduplicates the rows any more. This affects every driver, not only pgsql. If the query has joins that multiply rows, the same record ID can be emitted several times and exported as duplicate rows. The `chunk()` path also now paginates on a non-unique ordering, because the key tiebreaker was dropped from the pgsql ordering, so rows can be skipped or repeated across pages. The distinct handling should be restricted to what pgsql's `DISTINCT ON` ordering requires, and not change behavior for other drivers or unordered queries."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 5211,
+ "output_tokens": 1572,
+ "reasoning_tokens": 0,
+ "cost_usd_reported": 0.03656,
+ "seconds": 13.6,
+ "missing_usage": false
+}

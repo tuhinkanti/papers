@@ -1,0 +1,96 @@
+# Pull Request Under Review
+- Repository: dbeaver/dbeaver
+- Language: Java
+- PR Number: #38239
+- Title: (unavailable)
+- Base Commit: 1df2fe97207fe1346ca92ea9c41dd3fd13303001
+- Review Commit: ed40132dcb3c6ab5502056b7de0e47c0858ec016
+
+## Unified Diff
+```diff
+diff --git a/plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/navigator/DBNDatabaseNode.java b/plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/navigator/DBNDatabaseNode.java
+index b9cd34c2..31e5741b 100644
+--- a/plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/navigator/DBNDatabaseNode.java
++++ b/plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/navigator/DBNDatabaseNode.java
+@@ -723,9 +723,20 @@ public abstract class DBNDatabaseNode extends DBNNode implements DBNLazyNode, DB
+                 // Skip schemas in merge entities mode
+                 continue;
+             }
+-            if (filter != null && !filter.matches(((DBSObject) childItem).getName())) {
+-                // Doesn't match filter
+-                continue;
++            if (filter != null) {
++                String objectName = ((DBSObject) childItem).getName();
++                boolean isMatchingFilter;
++                if (childItem instanceof DBPOverloadedObject overloadedObject) {
++                    isMatchingFilter = filter.matches(
++                        objectName,
++                        overloadedObject.getOverloadedName()
++                    );
++                } else {
++                    isMatchingFilter = filter.matches(objectName);
++                }
++                if (!isMatchingFilter) {
++                    continue;
++                }
+             }
+             DBSObject object = (DBSObject) childItem;
+             boolean added = false;
+diff --git a/plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/struct/DBSObjectFilter.java b/plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/struct/DBSObjectFilter.java
+index ae97f23e..39223e9a 100644
+--- a/plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/struct/DBSObjectFilter.java
++++ b/plugins/org.jkiss.dbeaver.model/src/org/jkiss/dbeaver/model/struct/DBSObjectFilter.java
+@@ -22,6 +22,7 @@ import org.jkiss.dbeaver.model.sql.SQLUtils;
+ import org.jkiss.utils.CommonUtils;
+ 
+ import java.util.ArrayList;
++import java.util.Arrays;
+ import java.util.List;
+ import java.util.regex.Pattern;
+ 
+@@ -149,7 +150,7 @@ public class DBSObjectFilter {
+         return !CommonUtils.isEmpty(include) ? include.get(0) : null;
+     }
+ 
+-    public synchronized boolean matches(String name) {
++    public synchronized boolean matches(String... names) {
+         if (includePatterns == null && !CommonUtils.isEmpty(include)) {
+             includePatterns = new ArrayList<>(include.size());
+             for (String inc : include) {
+@@ -159,10 +160,9 @@ public class DBSObjectFilter {
+             }
+         }
+         if (includePatterns != null) {
+-            // Match includes (at least one should match)
+             boolean matched = false;
+             for (Object pattern : includePatterns) {
+-                if (matchesPattern(pattern, name)) {
++                if (atLeastOneNameMatchesPattern(pattern, names)) {
+                     matched = true;
+                     break;
+                 }
+@@ -181,9 +181,8 @@ public class DBSObjectFilter {
+             }
+         }
+         if (excludePatterns != null) {
+-            // Match excludes
+             for (Object pattern : excludePatterns) {
+-                if (matchesPattern(pattern, name)) {
++                if (atLeastOneNameMatchesPattern(pattern, names)) {
+                     return false;
+                 }
+             }
+@@ -192,6 +191,11 @@ public class DBSObjectFilter {
+         return true;
+     }
+ 
++    private static boolean atLeastOneNameMatchesPattern(Object pattern, String[] names) {
++        return Arrays.stream(names)
++            .anyMatch(name -> matchesPattern(pattern, name));
++    }
++
+     private static boolean matchesPattern(Object pattern, String name) {
+         if (pattern instanceof Pattern) {
+             return ((Pattern) pattern).matcher(name).matches();
+
+```

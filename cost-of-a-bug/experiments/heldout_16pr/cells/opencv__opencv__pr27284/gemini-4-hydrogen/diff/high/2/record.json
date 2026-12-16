@@ -1,0 +1,86 @@
+{
+ "context": "diff",
+ "effort": "high",
+ "model": "gemini-4-hydrogen",
+ "pr": "opencv__opencv#pr27284",
+ "rep": 2,
+ "status": "DELIVERED",
+ "reported_model": "gemini-4-hydrogen-high",
+ "steps": [
+  "agent_response",
+  "user_input"
+ ],
+ "num_turns": 1,
+ "advertised_tools": 60,
+ "text": "{\"findings\": [{\"path\": \"modules/videoio/misc/java/src/cpp/videoio_converters.cpp\", \"start_line\": 43, \"end_line\": 44, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"env->FindClass(\\\"java/lang/Integer\\\") returns a JNI local reference, which is stored in a static variable (jInteger). Local references are invalidated once the native call returns, so subsequent calls to vector_VideoCaptureAPIs_to_List will use a dangling reference and crash the JVM or cause undefined behavior. It must be promoted via env->NewGlobalRef (or not cached as static). Additionally, vs.size() (size_t) is passed to variadic env->NewObject on line 46 where ArrayList(int) expects jint.\"}, {\"path\": \"modules/videoio/misc/java/src/cpp/videoio_converters.cpp\", \"start_line\": 3, \"end_line\": 34, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"JavaStreamReader caches the thread-local JNIEnv* pointer from the constructor and reuses it in read(), seek(), and ~JavaStreamReader(). In JNI, JNIEnv* is only valid on the thread that obtained it; if VideoCapture backends invoke read/seek from a worker thread or destroy the Ptr<IStreamReader> on another thread (e.g., GC/Cleaner), using the cached JNIEnv* causes undefined behavior or a JVM crash. It should store a JavaVM* and attach/retrieve the current thread's JNIEnv*. Also, the constructor does not guard against a null _obj before calling GetObjectClass and leaks the local reference cls without DeleteLocalRef.\"}, {\"path\": \"modules/videoio/misc/java/src/cpp/videoio_converters.cpp\", \"start_line\": 20, \"end_line\": 26, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"In JavaStreamReader::read, size (long long) is cast directly to jsize (32-bit signed) without checking for negative values or overflow (> INT_MAX). After env->CallLongMethod(obj, m_read, jBuffer, size), there is no ExceptionCheck() before calling env->GetByteArrayRegion (calling GetByteArrayRegion with a pending Java exception is invalid in JNI), and GetByteArrayRegion unconditionally copies size bytes instead of checking res and copying min(res, size) bytes only when res > 0.\"}, {\"path\": \"modules/java/generator/gen_java.py\", \"start_line\": 93, \"end_line\": 99, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"The new \\\"byte[]\\\" entry in type_dict calls env->GetByteArrayElements(%(n)s, NULL) in jni_var without any corresponding ReleaseByteArrayElements call. When a native method writes into the buffer (such as IStreamReader::read), omitting ReleaseByteArrayElements(..., 0) leaks/pins the array and prevents changes from being copied back to the Java byte[] if the JVM returned a copy.\"}, {\"path\": \"modules/videoio/misc/java/gen_dict.json\", \"start_line\": 6, \"end_line\": 12, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"Ptr_IStreamReader hardcodes the parameter name \\\"source\\\" in jni_var (\\\"auto n_%(n)s = makePtr<JavaStreamReader>(env, source)\\\") instead of using \\\"%(n)s\\\". Any wrapped method whose Ptr<IStreamReader> parameter is not named \\\"source\\\" will fail to compile.\"}, {\"path\": \"modules/videoio/misc/java/test/VideoCaptureTest.java\", \"start_line\": 34, \"end_line\": 38, \"side\": \"right\", \"category\": \"Maintainability and Readability\", \"severity\": \"medium\", \"comment\": \"setUp() now throws an Exception if OPENCV_TEST_DATA_PATH is not set, which breaks all tests in VideoCaptureTest (including existing tests like testGrab that do not use testDataPath) instead of skipping or checking the environment variable only in tests that require test data.\"}]}\n",
+ "input_tokens": 16173,
+ "reasoning_tokens": 9777,
+ "output_tokens": 10749,
+ "usage_raw": {
+  "input_tokens": 16173,
+  "output_tokens": 10749,
+  "thinking_tokens": 9777,
+  "cache_read_tokens": 0,
+  "total_tokens": 26922
+ },
+ "reason": null,
+ "findings": [
+  {
+   "path": "modules/videoio/misc/java/src/cpp/videoio_converters.cpp",
+   "start_line": 43,
+   "end_line": 44,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "env->FindClass(\"java/lang/Integer\") returns a JNI local reference, which is stored in a static variable (jInteger). Local references are invalidated once the native call returns, so subsequent calls to vector_VideoCaptureAPIs_to_List will use a dangling reference and crash the JVM or cause undefined behavior. It must be promoted via env->NewGlobalRef (or not cached as static). Additionally, vs.size() (size_t) is passed to variadic env->NewObject on line 46 where ArrayList(int) expects jint."
+  },
+  {
+   "path": "modules/videoio/misc/java/src/cpp/videoio_converters.cpp",
+   "start_line": 3,
+   "end_line": 34,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "JavaStreamReader caches the thread-local JNIEnv* pointer from the constructor and reuses it in read(), seek(), and ~JavaStreamReader(). In JNI, JNIEnv* is only valid on the thread that obtained it; if VideoCapture backends invoke read/seek from a worker thread or destroy the Ptr<IStreamReader> on another thread (e.g., GC/Cleaner), using the cached JNIEnv* causes undefined behavior or a JVM crash. It should store a JavaVM* and attach/retrieve the current thread's JNIEnv*. Also, the constructor does not guard against a null _obj before calling GetObjectClass and leaks the local reference cls without DeleteLocalRef."
+  },
+  {
+   "path": "modules/videoio/misc/java/src/cpp/videoio_converters.cpp",
+   "start_line": 20,
+   "end_line": 26,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "In JavaStreamReader::read, size (long long) is cast directly to jsize (32-bit signed) without checking for negative values or overflow (> INT_MAX). After env->CallLongMethod(obj, m_read, jBuffer, size), there is no ExceptionCheck() before calling env->GetByteArrayRegion (calling GetByteArrayRegion with a pending Java exception is invalid in JNI), and GetByteArrayRegion unconditionally copies size bytes instead of checking res and copying min(res, size) bytes only when res > 0."
+  },
+  {
+   "path": "modules/java/generator/gen_java.py",
+   "start_line": 93,
+   "end_line": 99,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The new \"byte[]\" entry in type_dict calls env->GetByteArrayElements(%(n)s, NULL) in jni_var without any corresponding ReleaseByteArrayElements call. When a native method writes into the buffer (such as IStreamReader::read), omitting ReleaseByteArrayElements(..., 0) leaks/pins the array and prevents changes from being copied back to the Java byte[] if the JVM returned a copy."
+  },
+  {
+   "path": "modules/videoio/misc/java/gen_dict.json",
+   "start_line": 6,
+   "end_line": 12,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "Ptr_IStreamReader hardcodes the parameter name \"source\" in jni_var (\"auto n_%(n)s = makePtr<JavaStreamReader>(env, source)\") instead of using \"%(n)s\". Any wrapped method whose Ptr<IStreamReader> parameter is not named \"source\" will fail to compile."
+  },
+  {
+   "path": "modules/videoio/misc/java/test/VideoCaptureTest.java",
+   "start_line": 34,
+   "end_line": 38,
+   "side": "right",
+   "category": "Maintainability and Readability",
+   "severity": "medium",
+   "comment": "setUp() now throws an Exception if OPENCV_TEST_DATA_PATH is not set, which breaks all tests in VideoCaptureTest (including existing tests like testGrab that do not use testDataPath) instead of skipping or checking the environment variable only in tests that require test data."
+  }
+ ],
+ "parse_error": null,
+ "wall_seconds": 50.64466190338135,
+ "packet_sha256": "58088e953248c56f9ebe56d8cc41c9436cfe0d29471c0297772411c3c7c8087c"
+}

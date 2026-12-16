@@ -1,0 +1,45 @@
+{
+ "status": "DELIVERED",
+ "reason": null,
+ "model": "glm-5.3",
+ "reported_model": "glm-5.3",
+ "effort": "low",
+ "transport": "opencode-go-http",
+ "trace_visibility": "exposed",
+ "elapsed_seconds": 16.407,
+ "http_status": 200,
+ "finish_reason": "stop",
+ "input_tokens": 3374,
+ "output_tokens": 1622,
+ "reasoning_tokens": 1095,
+ "cost_usd_reported": 0.01178744,
+ "reasoning_text_chars": 4547,
+ "text": "{\"items\":[{\"id\":\"c0a37aaa793c2b04c\",\"verdict\":\"contradicted\",\"priority\":null,\"quote\":\"// A disabled flag resolves to the caller's default, whatever its type.\\n\\tif detail.Reason == openfeature.DisabledReason || isObject(resolveFlag) {\",\"same\":[\"c0a37aaa793c2b04c\",\"c318033d3cb75159f\",\"cfe5b4476d549a8da\"]},{\"id\":\"c318033d3cb75159f\",\"verdict\":\"contradicted\",\"priority\":null,\"quote\":\"\\\"A\\\": map[string]any{\\\"result\\\": \\\"SomeResult\\\"},\",\"same\":[\"c0a37aaa793c2b04c\",\"c318033d3cb75159f\",\"cfe5b4476d549a8da\"]},{\"id\":\"cfe5b4476d549a8da\",\"verdict\":\"contradicted\",\"priority\":null,\"quote\":\"\\\"variant_1\\\": map[string]any{\\\"name\\\": \\\"obj\\\"},\",\"same\":[\"c0a37aaa793c2b04c\",\"c318033d3cb75159f\",\"cfe5b4476d549a8da\"]},{\"id\":\"c369a90edf0722652\",\"verdict\":\"insufficient\",\"priority\":null,\"quote\":\"if detail.Reason == openfeature.DisabledReason || isObject(resolveFlag) {\",\"same\":[\"c369a90edf0722652\"]},{\"id\":\"c72e043bb6aac3260\",\"verdict\":\"suggestion\",\"priority\":null,\"quote\":\"switch reflect.TypeOf(value).Kind() {\",\"same\":[\"c72e043bb6aac3260\"]},{\"id\":\"cbc87a86f4e6b1d1e\",\"verdict\":\"suggestion\",\"priority\":null,\"quote\":\"default:\\n\\t\\treturn true\",\"same\":[\"cc75c9148d7730eb6\",\"cbc87a86f4e6b1d1e\"]},{\"id\":\"cc75c9148d7730eb6\",\"verdict\":\"supported\",\"priority\":\"P3\",\"quote\":\"default:\\n\\t\\treturn true\",\"same\":[\"cc75c9148d7730eb6\",\"cbc87a86f4e6b1d1e\"]}]}",
+ "reasoning_text": "Assess comments.\n\nThe change: ObjectEvaluation now rejects scalar variants. Comments c0a37aaa793c2b04c, c318033d3cb75159f, cfe5b4476d549a8da describe the same defect: breaking behavior change \u2014 scalar variants now return defaults (type mismatch). Is it a defect? It's intentional with new tests; the diff updates tests to map variants, confirming behavior change. Whether \"supported\" \u2014 the behavior change is real and introduced: previously scalar returned, now returns default. This is a deliberate change though; auditors often grade as \"supported\" as breaking change? The question is defensive correctness. Intentional behavior change with updated tests \u2014 it's the purpose of the diff. Typically these would be \"contradicted\" or \"insufficient\"? The comments claim breaking change without migration. The change is intentional (comment in code, tests). I'd say contradicted as a defect since it's intentional, not an unintended bug. But the audit criterion: \"concrete introduced defect\". A deliberate, tested behavior change is not a defect. So verdict contradicted for those three? Or \"insufficient\". The test updates clearly show intent; comments asserting missing changelog are not defects in code. I'll mark them contradicted/insufficient. Say \"contradicted\" for c318033d3cb75159f and cfe5b4476d549a8da and c0a37aaa793c2b04c \u2014 hmm c0a37aaa also claims detail.Reason/error code not set by this branch \u2014 depends on Resolve not shown. Actually detail comes from Resolve; the diff doesn't show Resolve setting ErrorReason/TypeMismatchCode for scalars... but the tests in the diff assert them, implying Resolve handles it. Not shown though. That part is insufficient. Main claim (breaking change) contradicted by intent. I'll grade c0a37aaa793c2b04c as insufficient (mixed claims) \u2014 hmm verdict must be one. Its core claim is the scalar rejection is a defect; contradicted by the deliberate design and tests. I'll say contradicted, same group all three.\n\nc369a90edf0722652: claims disabled flag with nil resolveFlag returns nil. Condition: `detail.Reason == DisabledReason || isObject(resolveFlag)` \u2014 if disabled and resolveFlag nil, result = resolveFlag = nil, then what? After that code not shown fully, but likely genericResolve[T any](result, defaultValue, &detail)? Actually ObjectEvaluation: result set, then presumably returns result. If resolveFlag is nil and disabled, result=nil returned instead of defaultValue. But comment in code says \"A disabled flag resolves to the caller's default\" \u2014 wait the added comment says \"A disabled flag resolves to the caller's default, whatever its type.\" If Resolve for disabled returns defaultValue already (typical memprovider: disabled returns defaultValue with DisabledReason), then resolveFlag = defaultValue, fine. Diff doesn't show Resolve. Also note: nil disabled case\u2014the new test \"disabled flag returns any default\" uses scalar default \"unknown\" and expects \"unknown\", implying Resolve returns defaultValue for disabled. So if Resolve returns default, no defect. But does Resolve return nil for disabled? Unknown; insufficient. Verdict: insufficient.\n\nc72e043bb6aac3260: pointer-to-scalar (*string) accepted as object \u2014 reflect.Kind of *string is Ptr \u2192 default true. Inconsistent classification. Is this a defect? It's the added code; accepting pointers is arguably intended (struct pointer in test accepted). Pointer to scalar inconsistent \u2014 minor. The comment category is Maintainability. It's a real behavior: *string accepted while string rejected. Severity low; could be \"supported\" P3? It's a maintainability observation about inconsistency, not clearly a defect. I'd say suggestion. cbc87a86f4e6b1d1e: reflection denylist, Func/Chan accepted \u2014 suggestion. cc75c9148d7730eb6: default branch accepts Func/Chan as objects \u2014 defect claim. isObject returns true for funcs/chans, so ObjectEvaluation returns them. Is that a defect? Arguably yes, func isn't valid object data. But is it \"introduced\"? New function yes. P3, supported? The claim: those values passed through instead of type mismatch. Quote: \"default:\\n\\t\\treturn true\". I'd grade supported P3. Same underlying as cbc87a86f4e6b1d1e and c72e043bb6aac3260 partially (pointer inconsistency is different defect). cc75c9148d7730eb6 and cbc87a86f4e6b1d1e describe Func/Chan acceptance \u2014 same defect. c72e043bb6aac3260 mentions pointer-to-scalar inconsistency plus implicit default \u2014 related to same denylist design. I'll group cc75c9148d7730eb6 and cbc87a86f4e6b1d1e as same; c72e043bb6aac3260 as suggestion (broader maintainability).",
+ "usage_raw": {
+  "prompt_tokens": 3374,
+  "completion_tokens": 1622,
+  "total_tokens": 4996,
+  "prompt_tokens_details": {
+   "cached_tokens": 64
+  },
+  "completion_tokens_details": {
+   "reasoning_tokens": 1095
+  },
+  "cost": 0,
+  "opencode": {
+   "billing_source": "go",
+   "list_cost": 0.01178744,
+   "allowance": 0.00353623,
+   "tokens": {
+    "input": 3310,
+    "output": 1622,
+    "reasoning": 1095,
+    "cache_read": 64,
+    "cache_write_5m": 0,
+    "cache_write_1h": 0
+   }
+  }
+ },
+ "recorded_at": "2026-12-15T17:48:07.816856Z"
+}

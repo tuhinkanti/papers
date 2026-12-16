@@ -1,0 +1,28 @@
+{
+ "status": "DELIVERED",
+ "findings": [
+  {
+   "path": "enterprise/backend/src/metabase_enterprise/data_testing/fixture.clj",
+   "start_line": 71,
+   "end_line": 81,
+   "side": "right",
+   "category": "Security Vulnerability",
+   "severity": "medium",
+   "comment": "The permission check on fixture reads was moved out of `resolve-inputs` into a separate `check-readable`. `resolve-inputs` is still a public `mu/defn` that returns fixture rows, but it no longer enforces that the current user may read test fixtures. Any caller that invokes it without first calling `check-readable` will return fixture data to a user who lacks permission. In the visible packet, `validated-plan` calls `check-fixtures` before `resolve-inputs` on the run path, so this is safe today. The guarantee now depends on every caller remembering the ordering, and `validate-test-for-no-user` deliberately replaces the check with a no-op while still reading fixture rows. Consider keeping the authorization check inside `resolve-inputs`, or making the no-user path explicitly documented and scoped so it cannot leak rows."
+  },
+  {
+   "path": "enterprise/backend/src/metabase_enterprise/data_testing/analysis.clj",
+   "start_line": 83,
+   "end_line": 96,
+   "side": "right",
+   "category": "Performance",
+   "severity": "low",
+   "comment": "`with-subjects` batches the subject lookups for all saved tests, but `analysis` runs the full validation once per saved test. Validation includes `resolve-inputs`, which calls `data-testing.db/test-fixtures-by-entity-ids` separately for every test that names fixtures. The analysis job therefore issues a per-test database query for fixtures, which is an N+1 pattern across all saved tests. Fixture rows could be prefetched in batch alongside the subjects, similar to the existing `with-subjects` approach."
+  }
+ ],
+ "attempts": 1,
+ "in": 10213,
+ "out": 8255,
+ "usd": 0.0051488,
+ "reported_usd": 0.0061699
+}

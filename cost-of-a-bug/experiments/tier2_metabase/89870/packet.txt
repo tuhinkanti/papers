@@ -1,0 +1,470 @@
+diff --git a/enterprise/backend/src/metabase_enterprise/serialization/api.clj b/enterprise/backend/src/metabase_enterprise/serialization/api.clj
+index 4abf7521af6f..f6f12e49bd2f 100644
+--- a/enterprise/backend/src/metabase_enterprise/serialization/api.clj
++++ b/enterprise/backend/src/metabase_enterprise/serialization/api.clj
+@@ -1,10 +1,12 @@
+ (ns metabase-enterprise.serialization.api
+   (:require
+    [clojure.java.io :as io]
++   [clojure.set :as set]
+    [clojure.string :as str]
+    [java-time.api :as t]
+    [metabase-enterprise.serialization.v2.extract :as extract]
+    [metabase-enterprise.serialization.v2.ingest :as v2.ingest]
++   [metabase-enterprise.serialization.v2.lint :as v2.lint]
+    [metabase-enterprise.serialization.v2.load :as v2.load]
+    [metabase-enterprise.serialization.v2.protocols :as v2.protocols]
+    [metabase-enterprise.serialization.v2.storage :as v2.storage]
+@@ -23,10 +25,12 @@
+    [metabase.util.i18n :refer [deferred-tru]]
+    [metabase.util.log :as log]
+    [metabase.util.malli :as mu]
++   [metabase.util.malli.registry :as mr]
+    [metabase.util.malli.schema :as ms]
+    [metabase.util.random :as u.random]
+    [ring.core.protocols :as ring.protocols])
+   (:import
++   (clojure.lang ExceptionInfo)
+    (java.io ByteArrayOutputStream File)))
+ 
+ (set! *warn-on-reflection* true)
+@@ -141,6 +145,23 @@
+       (->> (.listFiles parent)
+            (u/seek check-dir)))))
+ 
++(defn- unpack!
++  "Unpacks the archive `file` into the directory `dst` and returns the directory of serialization data in it, throwing
++  with the HTTP `:status` of the client error when the archive does not unpack or holds no such directory."
++  ^File [file ^File dst]
++  (let [cnt  (try (u.compress/untgz file dst)
++                  (catch Exception e
++                    (throw (ex-info "Cannot unpack archive" {:status 422} e))))
++        path (find-serialization-dir dst)]
++    (when-not path
++      (throw (ex-info "No source dir detected. Please make sure the serialization files are in the top level dir."
++                      {:status 400
++                       :dst    (.getPath dst)
++                       :count  cnt
++                       :files  (.listFiles dst)})))
++    (log/infof "In total %s entries unpacked, source dir detected" cnt)
++    path))
++
+ (defn- unpack&import [^File file & [{:keys [size
+                                             continue-on-error
+                                             full-stacktrace
+@@ -153,20 +174,9 @@
+                                                     {:additive *additive-logging*})]
+                    (try                 ; try/catch inside logging to log errors
+                      (log/infof "Serdes import, size %s" size)
+-                     (let [cnt  (try (u.compress/untgz file dst)
+-                                     (catch Exception e
+-                                       (throw (ex-info "Cannot unpack archive" {:status 422} e))))
+-                           path (find-serialization-dir dst)]
+-                       (when-not path
+-                         (throw (ex-info "No source dir detected. Please make sure the serialization files are in the top level dir."
+-                                         {:status 400
+-                                          :dst    (.getPath dst)
+-                                          :count  cnt
+-                                          :files  (.listFiles dst)})))
+-                       (log/infof "In total %s entries unpacked, source dir detected" cnt)
+-                       (v2.load/load-metabase! (v2.ingest/ingest-yaml (.getPath path))
+-                                               {:continue-on-error continue-on-error
+-                                                :reindex?          reindex?}))
++                     (v2.load/load-metabase! (v2.ingest/ingest-yaml (.getPath (unpack! file dst)))
++                                             {:continue-on-error continue-on-error
++                                              :reindex?          reindex?})
+                      (catch Exception e
+                        (reset! err e)
+                        (if full-stacktrace
+@@ -337,6 +347,73 @@
+     (finally
+       (io/delete-file (:tempfile file)))))
+ 
++(def ^:private lint-rules
++  "One rule per error type of [[v2.lint/lint-dir]]."
++  {:unreadable-entity {:severity    :error
++                       :description "The file does not read as an entity."}
++   :invalid-entity    {:severity    :error
++                       :description "The entity is not of a serialized model, or does not match the schema of its model."}})
++
++(mr/def ::lint-rule-id
++  (into [:enum] (keys lint-rules)))
++
++(mr/def ::lint-result
++  "One error; `file` is the path of the entity file in the serialization directory of the archive."
++  [:map {:closed true}
++   [:rule_id ::lint-rule-id]
++   [:file    :string]
++   [:message :string]
++   [:detail  [:maybe :string]]])
++
++(mr/def ::lint-report
++  [:map {:closed true}
++   [:status  [:enum :passed :failed]]
++   [:summary [:map {:closed true}
++              [:errors   nat-int?]
++              [:warnings nat-int?]
++              [:files    nat-int?]]]
++   [:rules   [:map-of ::lint-rule-id [:map {:closed true}
++                                      [:severity    [:enum :error :warning]]
++                                      [:description :string]]]]
++   [:results [:sequential ::lint-result]]])
++
++(mu/defn- lint-report :- ::lint-report
++  "The report of what [[v2.lint/lint-dir]] returns."
++  [{:keys [files errors]} :- [:map {:closed true}
++                              [:files  nat-int?]
++                              [:errors [:sequential ::v2.lint/error]]]]
++  (let [results (mapv #(set/rename-keys % {:type :rule_id}) errors)]
++    {:status  (if (seq results) :failed :passed)
++     :summary {:errors   (count results)
++               :warnings 0
++               :files    files}
++     :rules   (select-keys lint-rules (map :rule_id results))
++     :results results}))
++
+
+[... file diff clipped ...]
+diff --git a/enterprise/backend/src/metabase_enterprise/serialization/v2/ingest.clj b/enterprise/backend/src/metabase_enterprise/serialization/v2/ingest.clj
+index d95e79477c2c..b706c5fc403f 100644
+--- a/enterprise/backend/src/metabase_enterprise/serialization/v2/ingest.clj
++++ b/enterprise/backend/src/metabase_enterprise/serialization/v2/ingest.clj
+@@ -34,12 +34,23 @@
+   [file]
+   (serialization/parse-entity-yaml (slurp file)))
+ 
+-(defn- ingestible-file?
+-  "Whether `file` is a regular file that [[serialization/entity-file-path?]] accepts. Dotfiles are excluded (editor temp files, see
+-  #41567)."
+-  [^File root-dir ^File file]
+-  (and (.isFile file)
+-       (serialization/entity-file-path? (str/replace (str (.relativize (.toPath root-dir) (.toPath file))) "\\" "/"))))
++(defn read-entity
++  "The entity of the YAML file `file` with its resources, as an import loads it."
++  [^File file]
++  (serialization/read-resources (ingest-file file)
++                                (fn [path]
++                                  (let [^File resource (apply io/file (.getParentFile file) (serialization/resource-path-segments path))]
++                                    (when (.isFile resource)
++                                      (slurp resource))))))
++
++(defn entity-files
++  "The `[path file]` of each regular file under `root-dir` that [[serialization/entity-file-path?]] accepts, with its
++  `/`-separated `path` relative to `root-dir`."
++  [^File root-dir]
++  (for [^File file (file-seq root-dir)
++        :let       [path (str/replace (str (.relativize (.toPath root-dir) (.toPath file))) "\\" "/")]
++        :when      (and (.isFile file) (serialization/entity-file-path? path))]
++    [path file]))
+ 
+ (defn- file-key!
+   "Parses `file` and returns the `[model ref]` key of its entity, or nil on parse failure, recording the exception in
+@@ -60,8 +71,7 @@
+   Non-dotfile YAML parse failures are collected in :errors."
+   [^File root-dir]
+   (let [errors (atom [])]
+-    {:entities (into {} (for [^File file (file-seq root-dir)
+-                              :when (ingestible-file? root-dir file)
++    {:entities (into {} (for [[_path file] (entity-files root-dir)
+                               :let  [k (file-key! file errors)]
+                               :when k]
+                           [k file]))
+@@ -90,11 +100,7 @@
+                   {:serdes/meta [{:model "Setting"}] :key id :value (get settings kw-id)}))
+               (when-let [file (get @cache k)]
+                 (try
+-                  (serialization/read-resources (ingest-file file)
+-                                                (fn [path]
+-                                                  (let [^File resource (apply io/file (.getParentFile ^File file) (serialization/resource-path-segments path))]
+-                                                    (when (.isFile resource)
+-                                                      (slurp resource)))))
++                  (read-entity file)
+                   (catch Exception e
+                     (throw (ex-info "Unable to ingest file" {:file (.getName ^File file) :key k} e)))))))
+           ks))
+diff --git a/enterprise/backend/src/metabase_enterprise/serialization/v2/lint.clj b/enterprise/backend/src/metabase_enterprise/serialization/v2/lint.clj
+new file mode 100644
+index 000000000000..5fa47d4803a9
+--- /dev/null
++++ b/enterprise/backend/src/metabase_enterprise/serialization/v2/lint.clj
+@@ -0,0 +1,45 @@
++(ns metabase-enterprise.serialization.v2.lint
++  "Lint of an export directory: the errors an import raises reading each entity file and checking its entity against
++  the schema of its model, by file, without loading anything."
++  (:require
++   [clojure.java.io :as io]
++   [metabase-enterprise.serialization.v2.ingest :as v2.ingest]
++   [metabase.serialization.core :as serialization]
++   [metabase.util.json :as json]
++   [metabase.util.malli :as mu]
++   [metabase.util.malli.registry :as mr]
++   [metabase.util.malli.schema :as ms])
++  (:import
++   (java.io File)))
++
++(set! *warn-on-reflection* true)
++
++(mr/def ::error
++  "The error of one entity file, at its `/`-separated `file` path relative to the export directory."
++  [:map {:closed true}
++   [:file    :string]
++   [:type    [:enum :unreadable-entity :invalid-entity]]
++   [:message :string]
++   [:detail  [:maybe :string]]])
++
++(mu/defn- file-error :- ::error
++  [{path :key, :keys [type error]} :- [:map {:closed true}
++                                       [:key   :string]
++                                       [:type  [:enum :unreadable-entity :invalid-entity]]
++                                       [:error (ms/InstanceOfClass Throwable)]]]
++  {:file    path
++   :type    type
++   :message (or (ex-message error) (.getName (class error)))
++   :detail  (some-> (:error (ex-data error)) json/encode)})
++
++(mu/defn lint-dir :- [:map {:closed true}
++                      [:files  nat-int?]
++                      [:errors [:sequential ::error]]]
++  "The number of entity `:files` under the export directory `root-dir`, and their `:errors` by
++  [[serialization/lint-all]], at most one a file, sorted by file."
++  [root-dir :- (ms/InstanceOfClass File)]
++  (let [paths (sort (map first (v2.ingest/entity-files root-dir)))]
++    {:files  (count paths)
++     :errors (mapv file-error
++                   (serialization/lint-all paths (fn [batch]
++                                                   (mapv #(v2.ingest/read-entity (io/file root-dir %)) batch))))}))
+diff --git a/enterprise/backend/test/metabase_enterprise/serialization/api_test.clj b/enterprise/backend/test/metabase_enterprise/serialization/api_test.clj
+index 4c3767ad4e82..48c81c1fde47 100644
+--- a/enterprise/backend/test/metabase_enterprise/serialization/api_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/serialization/api_test.clj
+@@ -535,6 +535,11 @@
+       (testing "Non-admin cannot import"
+         (is (= "You don't have permissions to do that."
+                (mt/user-http-request :rasta :post 403 "ee/serialization/import"
++                                     {:request-options {:headers {"content-type" "multipart/form-data"}}}
++                                     {:file (byte-array 0)}))))
++      (testing "Non-admin cannot lint"
++        (is (= "You don't have permissions to do that."
++               (mt/user-http-request :rasta :post 403 "ee/serialization/lint"
+                                      {:request-options {:headers {"content-type" "multipart/form-data"}}}
+                                      {:file (byte-array 0)})))))))
+ 
+@@ -570,28 +575,34 @@
+              (.getName ^File (#'api.serialization/find-serialization-dir dst))))
+       (run! io/delete-file (reverse (file-seq dst))))))
+ 
+-(defn- database-archive!
+-  "Byte array of an import archive holding a single hand-written Database YAML."
+-  [db-name engine extra]
+-  (let [dir    (io/file (System/getProperty "java.io.tmpdir") (str "serdes-db-import-" (u.random/random-name)))
+-        db-dir (io/file dir "serdes" "databases" db-name)]
++(defn- archive!
++  "Byte array of an archive whose `serdes` directory holds `files`, a map from a path in it to the file's content."
++  [files]
++  (let [dir (io/file (System/getProperty "java.io.tmpdir") (str "serdes-archive-" (u.random/random-name)))]
+     (try
+-      (.mkdirs db-dir)
+-      (spit (io/file db-dir (str db-name ".yaml"))
+-            (u.yaml/generate-string
+-             (merge {"name"                        db-name
+-                     "engine"                      (name engine)
+-                     "created_at"                  "2025-01-01T00:00:00.000000Z"
+-                     "metadata_sync_schedule"      "0 0 0 1 1 ? 2099"
+-                     "cache_field_values_schedule" "0 0 0 1 1 ? 2099"
+-                     "serdes/meta"                 [{"id" db-name "model" "Database"}]}
+-                    extra)))
++      (doseq [[path content] files]
++        (let [file (io/file dir "serdes" path)]
++          (io/make-parents file)
++          (spit file content)))
+       (let [tgz (io/file dir "payload.tar.gz")]
+         (u.compress/tgz (io/file dir "serdes") tgz)
+         (#'api.serialization/ba-copy (io/input-stream tgz)))
+       (finally
+         (run! io/delete-file (reverse (file-seq dir)))))))
+ 
++(defn- database-archive!
++  "Byte array of an import archive holding a single hand-written Database YAML."
++  [db-name engine extra]
++  (archive! {(str "databases/" db-name "/" db-name ".yaml")
++             (u.yaml/generate-string
++              (merge {"name"                        db-name
++                      "engine"                      (name engine)
++                      "created_at"                  "2025-01-01T00:00:00.000000Z"
++                      "metadata_sync_schedule"      "0 0 0 1 1 ? 2099"
++                      "cache_field_values_schedule" "0 0 0 1 1 ? 2099"
++                      "serdes/meta"                 [{"id" db-name "model" "Database"}]}
++                     extra))}))
++
+ (defn- import-archive!
+   "Import `ba` with continue_on_error, returning the import log as a string."
+   [ba]
+@@ -646,3 +657,55 @@
+                   (str k " should keep none of the low-level keys"))))
+           (finally
+             (t2/delete! :model/Database :name db-name)))))))
++
++(defn- lint!
++  "The lint report of the archive `ba`, expecting the HTTP `status`."
++  [status ba]
++  (mt/user-http-request :crowberto :post status "ee/serialization/lint"
++                        {:request-options {:headers {"content-type" "multipart/form-data"}}}
++                        {:file ba}))
++
++(deftest lint-export-test
++  (testing "an export lints clean without importing anything or leaving files behind"
++    (with-serialization-test-data! [coll dash _card]
++      (let [ba          (do-export (:id coll))
++            known-files (set (.list (io/file api.serialization/parent-dir)))]
++        (t2/update! :model/Dashboard :id (:id dash) {:name "urquan"})
++        (let [report (lint! 200 ba)]
++          (is (= {:status "passed" :summary {:errors 0 :warnings 0} :rules {} :results []}
++                 (update report :summary dissoc :files)))
++          (is (pos-int? (get-in report [:summary :files]))))
++        (is (= "urquan" (t2/select-one-fn :name :model/Dashboard :id (:id dash))))
++        (is (= known-files (set (.list (io/file api.serialization/parent-dir)))))))))
++
++(deftest lint-reports-errors-by-file-test
++  (testing "each file an import cannot read, or whose entity does not match the schema of its model, has one error"
++    (mt/with-premium-features #{:serialization}
++      (let [card (slurp (io/resource "instance_analytics/collections/main/usage_analytics/metabase_metrics/most_viewed_cards.yaml"))]
++        (is (=? {:status  "failed"
++                 :summary {:errors 3 :warnings 0 :files 4}
++                 :rules   {:unreadable-entity {:severity "error"}
++                           :invalid-entity    {:severity "error"}}
++                 :results [{:rule_id "unreadable-entity"
++                            :file    "collections/broken.yaml"
++                            :message #"(?s)while parsing a flow sequence.*"
++                            :detail  nil}
++                           {:rule_id "invalid-entity"
++                            :file    "collections/card.yaml"
++                            :message "Invalid Card \"T1vsVJUAfg30Fqiw4Dywa\": {:display \"should be a keyword\"}"
+
+[... file diff clipped ...]
+diff --git a/src/metabase/serialization/core.clj b/src/metabase/serialization/core.clj
+index 0ce3aea3fea7..8f9f766bdb18 100644
+--- a/src/metabase/serialization/core.clj
++++ b/src/metabase/serialization/core.clj
+@@ -69,6 +69,7 @@
+   after-load
+   before-load
+   import
++  lint-all
+   load
+   load-all
+   load-error
+diff --git a/src/metabase/serialization/entity.clj b/src/metabase/serialization/entity.clj
+index 1eea3dfaf0f2..23f429cbf57e 100644
+--- a/src/metabase/serialization/entity.clj
++++ b/src/metabase/serialization/entity.clj
+@@ -72,6 +72,19 @@
+                            {:model model :error error}
+                            e))))))))
+ 
++(defn- query-keys
++  "The keys of the columns of `model` whose transform validates the query it imports."
++  [model]
++  (into #{} (keep (fn [[k transform]] (when (:validates-query? transform) (:as transform k))))
++        (serialization.spec/transforms model)))
++
++(defn check-import
++  "`entity`, an entity of `model`, as [[check-entity]] returns its [[external-entity]] without the query keys, which
++  an import validates later."
++  [model entity]
++  (let [query-keys (query-keys model)]
++    (check-entity model (apply dissoc (external-entity model entity) query-keys) query-keys)))
++
+ (defn validate-export
+   "In dev and test, throws when `entity`, exported from a row of `model`, does not match the schema of its spec."
+   [model entity]
+@@ -143,12 +156,10 @@
+   (let [defaults   (serialization.spec/defaults model)
+         transforms (serialization.spec/transforms model)
+         raw-keys   (into [] (keep (fn [[k transform]] (when (:import transform) (:as transform k)))) transforms)
+-        query-keys (into #{} (keep (fn [[k transform]] (when (:validates-query? transform) (:as transform k)))) transforms)
+         check    (fn [entity]
+-                   (let [entity (external-entity model entity)]
+-                     (if (or (:nested? opts) (:skip-schema-validation? opts))
+-                       (lib/normalize (serialization.spec/schema model) (apply dissoc entity raw-keys))
+-                       (apply dissoc (check-entity model (apply dissoc entity query-keys) query-keys) raw-keys))))
++                   (if (or (:nested? opts) (:skip-schema-validation? opts))
++                     (lib/normalize (serialization.spec/schema model) (apply dissoc (external-entity model entity) raw-keys))
++                     (apply dissoc (check-import model entity) raw-keys)))
+         entities (mapv #(merge (check %) (select-keys % raw-keys)) entities)
+         columns  (concat (for [k (serialization.spec/copy-columns model)]
+                            [k true (mapv #(get % k) entities)])
+diff --git a/src/metabase/serialization/load.clj b/src/metabase/serialization/load.clj
+index 480f8fa7f68c..4a1e24195108 100644
+--- a/src/metabase/serialization/load.clj
++++ b/src/metabase/serialization/load.clj
+@@ -320,6 +320,45 @@
+   [& body]
+   `(do-with-import-transaction (fn [] ~@body)))
+ 
++(defn- check-error
++  "The error an import raises checking `entity` against the schema of its model, or nil."
++  [entity]
++  (try
++    (let [model (serialization.entity/model-of entity)]
++      (run! #(serialization.entity/check-import model %) (loaded-entities model [entity])))
++    nil
++    (catch Exception e
++      e)))
++
++(defn- read-each
++  "The `[k entity]` of each of the keys `batch`, read by `read-batch` at once, or one key at a time when that fails,
++  with `[k nil error]` for a key that fails to read."
++  [batch read-batch]
++  (try
++    (mapv vector batch (read-batch batch))
++    (catch Exception _
++      (mapv (fn [k]
++              (try
++                [k (first (read-batch [k]))]
++                (catch Exception e
++                  [k nil e])))
++            batch))))
++
++(defn lint-all
++  "The `{:key k :type type :error e}` of each of the keys `ks` whose entity `read-batch`, a fn of a batch of keys
++  returning their entities called a batch at a time, fails to read (`:unreadable-entity`), or whose entity does not
++  match the schema of its model (`:invalid-entity`)."
++  [ks read-batch]
++  (into []
++        (comp (partition-all serialization.util/batch-size)
++              (mapcat #(read-each (vec %) read-batch))
++              (keep (fn [[k entity read-error]]
++                      (if read-error
++                        {:key k :type :unreadable-entity :error read-error}
++                        (when-let [e (some-> entity check-error)]
++                          {:key k :type :invalid-entity :error e})))))
++        ks))
++
+ (defn load-all
+   "Loads the entities with the `[model ref]` keys `ks` into the app DB in one transaction, every entity after what it
+   depends on. `read-batch` is a fn of a batch of keys returning their entities, called a batch at a
+diff --git a/test/metabase/serialization/load_test.clj b/test/metabase/serialization/load_test.clj
+index 0592cc07d78c..d05e0e59ea93 100644
+--- a/test/metabase/serialization/load_test.clj
++++ b/test/metabase/serialization/load_test.clj
+@@ -109,6 +109,18 @@
+             (finally
+               (t2/delete! :model/Dashboard :entity_id [:in [(eid \v) (eid \w)]]))))))))
+ 
++(deftest lint-all-test
++  (testing "returns the error of each key whose entity fails to read or does not match the schema of its model"
++    (let [entities   {:valid   {:serdes/meta [{:model "Collection"}] :entity_id (eid \a) :name "coll"}
++                      :invalid {:serdes/meta [{:model "Collection"}] :entity_id (eid \b) :name 42}
++                      :http    {:serdes/meta [{:model "Action"}] :entity_id (eid \c) :type "http" :name 42}}
++          read-batch (fn [ks]
++                       (mapv #(if (= :unreadable %) (throw (ex-info "unreadable" {})) (entities %)) ks))]
++      (is (=? [{:key :invalid :type :invalid-entity :error #(= {:name ["should be a string" "non-blank string"]}
++                                                               (:error (ex-data %)))}
++               {:key :unreadable :type :unreadable-entity :error #(= "unreadable" (ex-message %))}]
++              (serialization/lint-all [:valid :invalid :http :unreadable] read-batch))))))
++
+ (deftest local-rows-test
+
+[... file diff clipped ...]
+
+[Bounded packet: showing portions of 8 of 8 changed files.]

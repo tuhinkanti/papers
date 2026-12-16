@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: symfony__symfony#pr60956\n\n=== REFERENCE COMMENTS (2) ===\n[REF 0] path=src/Symfony/Component/TypeInfo/TypeFactoryTrait.php lines=415-415 cat=Performance note=Potential performance impact from `is_subclass_of` call in enum detection, which must execute for every object and cannot be moved lower without breaking enum handling logic.\n[REF 1] path=src/Symfony/Component/TypeInfo/TypeFactoryTrait.php lines=415-415 cat=Maintainability and Readability note=Since `BackedEnum` extends `UnitEnum` in PHP, `is_subclass_of($value::class, \\UnitEnum::class)` will return true for both UnitEnum and BackedEnum instances. This means BackedEnum values are also caught by this condition. While `Type::enum()` correctly handles both cases internally, it's better to explicitly exclude BackedEnum to make the intent clearer and avoid potential confusion.\n\n```suggestion\n            \\is_object($value) && is_subclass_of($value::class, \\UnitEnum::class) && !is_subclass_of($value::class, \\BackedEnum::class) => Type::enum($value::class),\n```\n\n=== CANDIDATE FINDINGS (1) ===\n[FINDING 0] path=src/Symfony/Component/TypeInfo/TypeFactoryTrait.php lines=415-415 cat=Maintainability and Readability comment=The new enum check uses `is_subclass_of($value::class, \\UnitEnum::class)`, which resolves the class name as a string and performs a class-hierarchy lookup on every call. For an object value, `$value instanceof \\UnitEnum` is the idiomatic and cheaper equivalent, and it reads more directly. Since this branch runs on every `fromValue()` call for objects, the string-based form adds avoidable overhead and inconsistency with the `\\is_object()` guard immediately before it.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "7a630bacae18b1aa08b7b19e119621e2c25d04d86278403e8fe1539b1f61c900",
+  "transport": "opencode-go-http"
+}

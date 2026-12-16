@@ -1,0 +1,350 @@
+=== CANDIDATE FINDING ===
+path: common/src/main/java/org/keycloak/common/crypto/CryptoProvider.java
+lines: 39-44
+category: Code Defect
+severity: medium
+comment: Adding an abstract method to this service interface breaks existing provider implementations: they no longer compile unchanged, and an already compiled provider can throw AbstractMethodError when compared during discovery. Give order() a default priority above the authz fallback so existing providers can still be selected without recompilation.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: keycloak/keycloak
+- Language: Java
+- PR Number: #33832
+- Title: Add AuthzClientCryptoProvider to authz-client in keycloak main reposi…
+- Base Commit: 10aca5552314d6e5c9226f3c6d0107861c38c693
+- Review Commit: 79d11c4890cc4792e3dc3535af59e4e5f7a2739d
+
+
+=== TARGET FILE DIFF (common/src/main/java/org/keycloak/common/crypto/CryptoProvider.java) ===
+diff --git a/authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java b/authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java
+new file mode 100644
+index 00000000..90c9c813
+--- /dev/null
++++ b/authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java
+@@ -0,0 +1,226 @@
++/*
++ * Copyright 2024 Red Hat, Inc. and/or its affiliates
++ *  and other contributors as indicated by the @author tags.
++ *
++ *  Licensed under the Apache License, Version 2.0 (the "License");
++ *  you may not use this file except in compliance with the License.
++ *  You may obtain a copy of the License at
++ *
++ *  http://www.apache.org/licenses/LICENSE-2.0
++ *
++ *  Unless required by applicable law or agreed to in writing, software
++ *  distributed under the License is distributed on an "AS IS" BASIS,
++ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ *
++ *  See the License for the specific language governing permissions and
++ *  limitations under the License.
++ *
++ */
++
++package org.keycloak.authorization.client.util.crypto;
++
++import java.io.IOException;
++import java.math.BigInteger;
++import java.security.InvalidAlgorithmParameterException;
++import java.security.KeyFactory;
++import java.security.KeyPairGenerator;
++import java.security.KeyStore;
++import java.security.KeyStoreException;
++import java.security.NoSuchAlgorithmException;
++import java.security.NoSuchProviderException;
++import java.security.Provider;
++import java.security.Signature;
++import java.security.cert.CertPathBuilder;
++import java.security.cert.CertStore;
++import java.security.cert.CertificateException;
++import java.security.cert.CertificateFactory;
++import java.security.cert.CollectionCertStoreParameters;
++import java.security.interfaces.ECPrivateKey;
++import java.security.interfaces.ECPublicKey;
++import java.security.spec.ECParameterSpec;
++import java.util.List;
++import javax.crypto.Cipher;
++import javax.crypto.NoSuchPaddingException;
++import javax.crypto.SecretKeyFactory;
++import javax.net.ssl.SSLSocketFactory;
++import org.keycloak.common.crypto.CertificateUtilsProvider;
++import org.keycloak.common.crypto.CryptoProvider;
++import org.keycloak.common.crypto.ECDSACryptoProvider;
++import org.keycloak.common.crypto.PemUtilsProvider;
++import org.keycloak.common.crypto.UserIdentityExtractorProvider;
++import org.keycloak.common.util.KeystoreUtil;
++
++/**
++ * <p>Simple crypto provider to be used with the authz-client.</p>
++ *
++ * @author rmartinc
++ */
++public class AuthzClientCryptoProvider implements CryptoProvider {
++
++    @Override
++    public Provider getBouncyCastleProvider() {
++        try {
++            return KeyStore.getInstance(KeyStore.getDefaultType()).getProvider();
++        } catch (KeyStoreException e) {
++            throw new IllegalStateException(e);
++        }
++    }
++
++    @Override
++    public int order() {
++        return 100;
++    }
++
++    @Override
++    public <T> T getAlgorithmProvider(Class<T> clazz, String algorithm) {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public CertificateUtilsProvider getCertificateUtils() {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public PemUtilsProvider getPemUtils() {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public <T> T getOCSPProver(Class<T> clazz) {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public UserIdentityExtractorProvider getIdentityExtractorProvider() {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public ECDSACryptoProvider getEcdsaCryptoProvider() {
++        return new ECDSACryptoProvider() {
++            @Override
++            public byte[] concatenatedRSToASN1DER(byte[] signature, int signLength) throws IOException {
++                int len = signLength / 2;
++                int arraySize = len + 1;
++
++                byte[] r = new byte[arraySize];
++                byte[] s = new byte[arraySize];
++                System.arraycopy(signature, 0, r, 1, len);
++                System.arraycopy(signature, len, s, 1, len);
++                BigInteger rBigInteger = new BigInteger(r);
++                BigInteger sBigInteger = new BigInteger(s);
++
++                ASN1Encoder.create().write(rBigInteger);
++                ASN1Encoder.create().write(sBigInteger);
++
++                return ASN1Encoder.create()
++                        .writeDerSeq(
++                                ASN1Encoder.create().write(rBigInteger),
++                                ASN1Encoder.create().write(sBigInteger))
++                        .toByteArray();
++            }
++
++            @Override
++            public byte[] asn1derToConcatenatedRS(byte[] derEncodedSignatureValue, int signLength) throws IOException {
++                int len = signLength / 2;
++
++                List<byte[]> seq = ASN1Decoder.create(derEncodedSignatureValue).readSequence();
++                if (seq.size() != 2) {
++                    throw new IOException("Invalid sequence with size different to 2");
++                }
++
++                BigInteger rBigInteger = ASN1Decoder.create(seq.get(0)).readInteger();
++                BigInteger sBigInteger = ASN1Decoder.create(seq.get(1)).readInteger();
++
++                byte[] r = integerToBytes(rBigInteger, len);
++                byte[] s = integerToBytes(sBigInteger, len);
++
++                byte[] concatenatedSignatureValue = new byte[signLength];
++                System.arraycopy(r, 0, concatenatedSignatureValue, 0, len);
++                System.arraycopy(s, 0, concatenatedSignatureValue, len, len);
++
++                return concatenatedSignatureValue;
++            }
++
++            @Override
++            public ECPublicKey getPublicFromPrivate(ECPrivateKey ecPrivateKey) {
++                throw new UnsupportedOperationException("Not supported yet.");
++            }
++
++            private byte[] integerToBytes(BigInteger s, int qLength) {
++                byte[] bytes = s.toByteArray();
++                if (qLength < bytes.length) {
++                    byte[] tmp = new byte[qLength];
++                    System.arraycopy(bytes, bytes.length - tmp.length, tmp, 0, tmp.length);
++                    return tmp;
++                } else if (qLength > bytes.length) {
++                    byte[] tmp = new byte[qLength];
++                    System.arraycopy(bytes, 0, tmp, tmp.length - bytes.length, bytes.length);
++                    return tmp;
++                }
++                return bytes;
++            }
++        };
++    }
++
++    @Override
++    public ECParameterSpec createECParams(String curveName) {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public KeyPairGenerator getKeyPairGen(String algorithm) throws NoSuchAlgorithmException, NoSuchProviderException {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public KeyFactory getKeyFactory(String algorithm) throws NoSuchAlgorithmException, NoSuchProviderException {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public Cipher getAesCbcCipher() throws NoSuchAlgorithmException, NoSuchProviderException, NoSuchPaddingException {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public Cipher getAesGcmCipher() throws NoSuchAlgorithmException, NoSuchProviderException, NoSuchPaddingException {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public SecretKeyFactory getSecretKeyFact(String keyAlgorithm) throws NoSuchAlgorithmException, NoSuchProviderException {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public KeyStore getKeyStore(KeystoreUtil.KeystoreFormat format) throws KeyStoreException, NoSuchProviderException {
++        return KeyStore.getInstance(format.name());
++    }
++
++    @Override
++    public CertificateFactory getX509CertFactory() throws CertificateException, NoSuchProviderException {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public CertStore getCertStore(CollectionCertStoreParameters collectionCertStoreParameters) throws InvalidAlgorithmParameterException, NoSuchAlgorithmException, NoSuchProviderException {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public CertPathBuilder getCertPathBuilder() throws NoSuchAlgorithmException, NoSuchProviderException {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public Signature getSignature(String sigAlgName) throws NoS
+
+=== SURROUNDING CODE WINDOW (common/src/main/java/org/keycloak/common/crypto/CryptoProvider.java, lines 1-104) ===
+    1 |     1 | package org.keycloak.common.crypto;
+    2 |     2 | 
+    3 |     3 | import java.security.InvalidAlgorithmParameterException;
+    4 |     4 | import java.security.KeyFactory;
+    5 |     5 | import java.security.KeyPairGenerator;
+    6 |     6 | import java.security.KeyStore;
+    7 |     7 | import java.security.KeyStoreException;
+    8 |     8 | import java.security.NoSuchAlgorithmException;
+    9 |     9 | import java.security.NoSuchProviderException;
+   10 |    10 | import java.security.Provider;
+   11 |    11 | import java.security.Signature;
+   12 |    12 | import java.security.cert.CertPathBuilder;
+   13 |    13 | import java.security.cert.CertStore;
+   14 |    14 | import java.security.cert.CertificateException;
+   15 |    15 | import java.security.cert.CertificateFactory;
+   16 |    16 | import java.security.cert.CollectionCertStoreParameters;
+   17 |    17 | import java.security.spec.ECParameterSpec;
+   18 |    18 | import java.util.stream.Stream;
+   19 |    19 | 
+   20 |    20 | import javax.crypto.Cipher;
+   21 |    21 | import javax.crypto.NoSuchPaddingException;
+   22 |    22 | import javax.crypto.SecretKeyFactory;
+   23 |    23 | import javax.net.ssl.SSLSocketFactory;
+   24 |    24 | 
+   25 |    25 | import org.keycloak.common.util.KeystoreUtil.KeystoreFormat;
+   26 |    26 | 
+   27 |    27 | /**
+   28 |    28 |  * Abstraction to handle differences between the APIs for non-fips and fips mode
+   29 |    29 |  *
+   30 |    30 |  * @author <a href="mailto:mposolda@redhat.com">Marek Posolda</a>
+   31 |    31 |  */
+   32 |    32 | public interface CryptoProvider {
+   33 |    33 | 
+   34 |    34 |     /**
+   35 |    35 |      * @return BouncyCastle security provider. Can be either non-FIPS or FIPS based provider
+   36 |    36 |      */
+   37 |    37 |     Provider getBouncyCastleProvider();
+   38 |    38 | 
+   39 |    39 |     /**
+   40 |    40 |      * Order of this provider. This allows to specify which CryptoProvider will have preference in case that more of them are on the classpath.
+   41 |    41 |      *
+   42 |    42 |      * The higher number has preference over the lower number
+   43 |    43 |      */
+   44 |    44 |     int order();
+   45 |    45 | 
+   46 |    46 |     /**
+   47 |    47 |      * Get some algorithm provider implementation. Returned implementation can be dependent according to if we have
+   48 |    48 |      * non-fips bouncycastle or fips bouncycastle on the classpath.
+   49 |    49 |      *
+   50 |    50 |      * @param clazz Returned class.
+   51 |    51 |      * @param algorithm Type of the algorithm, which we want to return
+   52 |    52 |      * @return
+   53 |    53 |      */
+   54 |    54 |     <T> T getAlgorithmProvider(Class<T> clazz, String algorithm);
+   55 |    55 | 
+   56 |    56 |     /**
+   57 |    57 |      * Get CertificateUtils implementation. Returned implementation can be dependent according to if we have
+   58 |    58 |      * non-fips bouncycastle or fips bouncycastle on the classpath.
+   59 |    59 |      *
+   60 |    60 |      * @return
+   61 |    61 |      */
+   62 |    62 |     CertificateUtilsProvider getCertificateUtils();
+   63 |    63 | 
+   64 |    64 | 
+   65 |    65 |     /**
+   66 |    66 |      * Get PEMUtils implementation. Returned implementation can be dependent according to if we have
+   67 |    67 |      * non-fips bouncycastle or fips bouncycastle on the classpath.
+   68 |    68 |      *
+   69 |    69 |      * @return
+   70 |    70 |      */
+   71 |    71 |     PemUtilsProvider getPemUtils();
+   72 |    72 | 
+   73 |    73 |     <T> T getOCSPProver(Class<T> clazz);
+   74 |    74 | 
+   75 |    75 | 
+   76 |    76 |     public UserIdentityExtractorProvider getIdentityExtractorProvider();
+   77 |    77 | 
+   78 |    78 |     public ECDSACryptoProvider getEcdsaCryptoProvider();
+   79 |    79 | 
+   80 |    80 | 
+   81 |    81 |     /**
+   82 |    82 |      * Create the param spec for the EC curve
+   83 |    83 |      *
+   84 |    84 |      * @param curveName
+   85 |    85 |      * @return
+   86 |    86 |      */
+   87 |    87 |     ECParameterSpec createECParams(String curveName);
+   88 |    88 | 
+   89 |    89 |     KeyPairGenerator getKeyPairGen(String algorithm) throws NoSuchAlgorithmException, NoSuchProviderException;
+   90 |    90 | 
+   91 |    91 |     KeyFactory getKeyFactory(String algorithm) throws NoSuchAlgorithmException, NoSuchProviderException;
+   92 |    92 | 
+   93 |    93 |     Cipher getAesCbcCipher() throws NoSuchAlgorithmException, NoSuchProviderException, NoSuchPaddingException;
+   94 |    94 | 
+   95 |    95 |     Cipher getAesGcmCipher() throws NoSuchAlgorithmException, NoSuchProviderException, NoSuchPaddingException;
+   96 |    96 | 
+   97 |    97 |     SecretKeyFactory getSecretKeyFact(String keyAlgorithm) throws NoSuchAlgorithmException, NoSuchProviderException;
+   98 |    98 | 
+   99 |    99 |     KeyStore getKeyStore(KeystoreFormat format) throws KeyStoreException, NoSuchProviderException;
+  100 |   100 | 
+  101 |   101 |     /**
+  102 |   102 |      * @return Keystore types/algorithms supported by this CryptoProvider
+  103 |   103 |      */
+  104 |   104 |     default Stream<KeystoreFormat> getSupportedKeyStoreTypes() {
+
+Return ONLY the JSON verdict object (KEEP or DROP).

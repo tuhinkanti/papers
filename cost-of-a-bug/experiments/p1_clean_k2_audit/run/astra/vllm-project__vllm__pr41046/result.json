@@ -1,0 +1,38 @@
+{
+ "auditor": "astra",
+ "pr": "vllm-project__vllm#pr41046",
+ "status": "OK",
+ "error": null,
+ "ratings": {
+  "F0": {
+   "classification": "FALSE_POSITIVE",
+   "priority": "N/A",
+   "reason": "Both determine_expert_map() and _init_round_robin_expert_routing_tables() allocate tensors under the same ambient PyTorch device context during construction, so omitting explicit device arguments does not inherently place routing tables on CPU while the expert map is on GPU."
+  },
+  "F1": {
+   "classification": "TRUE_DEFECT",
+   "priority": "P2",
+   "reason": "Although repeated register_buffer calls are supported and the CPU allocation claim is unfounded, update_expert_map_info() leaves previously registered routing tables intact when the manager returns None, and _expert_routing_tables() subsequently returns those stale buffers."
+  },
+  "F2": {
+   "classification": "TRUE_DEFECT",
+   "priority": "P2",
+   "reason": "When a configuration update disables needs_round_robin_routing_tables, _init_routing_tables() returns None but update_expert_map_info() does not clear existing buffers, allowing _expert_routing_tables() to return obsolete mappings."
+  },
+  "F3": {
+   "classification": "TRUE_DEFECT",
+   "priority": "P2",
+   "reason": "The conditional buffer registration in update_expert_map_info() has no clearing branch, and the replacement accessor checks only hasattr rather than the current routing requirements, so a reconfiguration can expose stale routing tables."
+  },
+  "F4": {
+   "classification": "TRUE_DEFECT",
+   "priority": "P2",
+   "reason": "ExpertMapManager retains ordinary tensor references that Module.to() does not update when replacing registered layer buffers, and update() subsequently selects the stale manager tensor's device when rebuilding mappings."
+  },
+  "F5": {
+   "classification": "INSUFFICIENT_EVIDENCE",
+   "priority": "N/A",
+   "reason": "The diff changes AITER buffer sizing from dp_size_ to moe_parallel_config.dp_size but does not establish that these values differ in a supported configuration, while the duplicated placement checks and use_ep annotation are maintainability concerns rather than demonstrated functional regressions."
+  }
+ }
+}

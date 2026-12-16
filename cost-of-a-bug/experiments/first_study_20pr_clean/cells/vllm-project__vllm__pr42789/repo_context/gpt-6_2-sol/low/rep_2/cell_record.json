@@ -1,0 +1,68 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": null,
+  "effort": "low",
+  "elapsed_seconds": 22.129098892211914,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "The new backend selector rejects channel-wise checkpoints before packing. The compressed-tensors method constructs a key with FP32 scales and GroupShape(-1, 1), but every key in this list uses BF16 scales and a different shape. QuantKey and ScaleDesc compare by value, so none matches. Add the channel-wise key and cover it through backend selection; the raw kernel test bypasses this check.",
+      "end_line": 96,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 89
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The generic group key is not a wildcard: GroupShape(1, -1) does not compare equal to GroupShape(1, 256). Because the caller puts the concrete size in the key, this check rejects every positive group size other than 32, 64, and 128. The old path passed the configured size directly to the packer. If the intended constraint is a multiple of 32, validate the concrete size against that rule instead of relying on equality with a generic key.",
+      "end_line": 96,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 89
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The error message advertises 'cpu' as a valid explicit backend, but KernelConfig.moe_backend uses the MoEBackend literal, which does not include 'cpu'. Public configuration validation rejects it before this mapping can run, and every currently valid non-auto value is rejected by the mapping. Register and document 'cpu' in KernelConfig or make this backend auto-only.",
+      "end_line": 69,
+      "path": "vllm/model_executor/layers/fused_moe/oracle/w4a8_int8.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 60
+    },
+    {
+      "category": "Performance",
+      "comment": "Reference dequantization runs several PyTorch operations per scalar in Python. The largest configuration alone visits about 75 million elements per case and repeats that work for eight token-count/seed combinations. Vectorize the scale multiplication with broadcasting or a grouped reshape so this suite can run in CPU CI.",
+      "end_line": 179,
+      "path": "tests/kernels/moe/test_cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 156
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The test divides activations by sqrt(K), caps weight scales at 0.01, then applies two projections with a SwiGLU product between them and router weighting afterward. That produces reference outputs small relative to the 0.02 absolute tolerance, so even a zero-output kernel can pass. Use inputs and tolerances that make a zero-output baseline fail.",
+      "end_line": 291,
+      "path": "tests/kernels/moe/test_cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 245
+    }
+  ],
+  "input_tokens": 64362,
+  "instance_id": "vllm-project__vllm#pr42789",
+  "language": "Python",
+  "model": "gpt-6.2-sol",
+  "n_findings": 5,
+  "output_tokens": 857,
+  "pack_sha256": "db10a109196d0ecf1cb8be7d0ae712f2cc2ad77b9d7022618067b6a65ae8c074",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 101,
+  "recorded_at": "2026-12-01T07:17:56.841588Z",
+  "replicate": 2,
+  "status": "DELIVERED"
+}

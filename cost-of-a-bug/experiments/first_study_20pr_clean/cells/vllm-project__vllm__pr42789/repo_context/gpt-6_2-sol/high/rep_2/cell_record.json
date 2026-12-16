@@ -1,0 +1,86 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": null,
+  "effort": "high",
+  "elapsed_seconds": 83.77284097671509,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "The new backend selector rejects channel-wise W4A8 checkpoints before weight loading. The compressed-tensors method constructs a key with FP32 scales and `GroupShape(-1, 1)`, but every accepted key uses BF16 scales. The purported generic key is an exact dataclass match for `GroupShape(1, -1)`, not a wildcard. Accept the actual channel-wise key and add a regression test that goes through backend selection; the current channel-wise test calls the native op directly.",
+      "end_line": 96,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 89
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The forward path derives a weight packing parameter from activation granularity. Channel-wise weights are represented by `(-1, 1)`, which is not the per-token shape `(1, -1)`. Once backend selection accepts channel-wise weights, reading the second element would pass `1` to the native op instead of the required `-1`. Carry the weight group size through explicitly or decode the channel-wise weight shape here.",
+      "end_line": 214,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 210
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The oracle advertises `moe_backend='cpu'` as its only explicit override, but `KernelConfig.moe_backend` is validated against a `MoEBackend` literal that does not include `cpu`. Users cannot select the advertised backend through the public config. Add `cpu` to the public type and documentation, or remove the explicit override and use `auto`.",
+      "end_line": 69,
+      "path": "vllm/model_executor/layers/fused_moe/oracle/w4a8_int8.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 60
+    },
+    {
+      "category": "Code Defect",
+      "comment": "This capability check accepts any CPU build without verifying that the required operators are registered. On a CPU build missing `_C.dynamic_4bit_int_moe`, selection can succeed and inference then fails on the missing op. The test already guards for both the fused op and the packing op; check those requirements in backend selection too.",
+      "end_line": 53,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 51
+    },
+    {
+      "category": "Performance",
+      "comment": "Reference dequantization performs multiple Python-dispatched scalar tensor operations per weight. The largest shape alone has about 75 million weights, and it is regenerated for four token counts and two seeds, for over 600 million scalar iterations. Vectorize dequantization by reshaping weights into groups and broadcasting the scales, so the CPU test suite can run in a practical amount of time.",
+      "end_line": 179,
+      "path": "tests/kernels/moe/test_cpu_int4_moe.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 156
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The absolute tolerance of `0.02` is much larger than the typical output of this fixture. With activations divided by `sqrt(K)`, weight scales capped at `0.01`, and a product of two small projections at the SwiGLU stage, expected outputs are typically on the order of `1e-4`. Even an all-zero result can pass. Use inputs that produce a meaningful output magnitude and calibrate the tolerance to quantization error, or check normalized error against the reference.",
+      "end_line": 292,
+      "path": "tests/kernels/moe/test_cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 287
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The bias-enabled reference adds each bias to every coefficient in a weight row. The resulting matmul adds `bias * sum(input)` rather than adding the bias once per output. Keep dequantized weights bias-free and pass the biases to the two reference linear projections. The current test always uses `has_bias=False`, so add a nonzero-bias case to exercise this path.",
+      "end_line": 179,
+      "path": "tests/kernels/moe/test_cpu_int4_moe.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 168
+    }
+  ],
+  "input_tokens": 64362,
+  "instance_id": "vllm-project__vllm#pr42789",
+  "language": "Python",
+  "model": "gpt-6.2-sol",
+  "n_findings": 7,
+  "output_tokens": 2896,
+  "pack_sha256": "db10a109196d0ecf1cb8be7d0ae712f2cc2ad77b9d7022618067b6a65ae8c074",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 1804,
+  "recorded_at": "2026-12-01T07:20:23.846349Z",
+  "replicate": 2,
+  "status": "DELIVERED"
+}

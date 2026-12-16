@@ -1,0 +1,158 @@
+{
+  "context": "diff_only",
+  "cost_usd_reported": 0.00298147,
+  "effort": "none",
+  "elapsed_seconds": 26.288,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "piPackageInfo indexes lines[i+1:] assuming the matched source line is not the last line. If the `pi list` output ends with the source line (no following lines), lines[i+1:] is empty (safe), but if there is exactly no trailing content this is fine\u2014however the real concern: piWebSearchUpdateAvailable returns (false, err) on err != nil, and the caller treats err != nil as skip update. That's acceptable. But more importantly, `piPackageListInstalledPath` walks subsequent lines and treats the first non-empty line as the installed path; if the path is a relative-style or contains spaces it may be misparsed. Minor.",
+      "end_line": 392,
+      "path": "cmd/launch/pi.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 382
+    },
+    {
+      "category": "Code Defect",
+      "comment": "In the `pi` not-on-PATH branch, if installedPiPackageInfo reports the official package already installed (pkgErr == nil && install.packageName == piNpmPackage), the code calls installPiPackageWithPrefix(install.npmPrefix) to reinstall it. But this path is reached only when `pi` is NOT on PATH (LookPath failed), yet npm ls -g reports it installed. The reinstall may not fix a missing PATH entry, and the subsequent requirePiOnPath will fail even after a successful reinstall\u2014so the user is told it's installed but they must restart their shell, which may not help if the bin dir is permanently off PATH. Also this branch ignores the `ok` confirm prompt entirely, unexpectedly reinstalling without consent.",
+      "end_line": 114,
+      "path": "cmd/launch/pi.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 98
+    },
+    {
+      "category": "Code Defect",
+      "comment": "piWebSearchUpdateAvailable returns (false, err). The caller: `updateAvailable, err := piWebSearchUpdateAvailable(...); if err != nil || !updateAvailable { return }`. This silently swallows errors. Worse, the function returns (false, err) rather than (false, nil) in the error case\u2014combined with the caller that's fine\u2014but returning the error with false while the caller also checks err is redundant/confusing and risks an eventual caller treating err as authoritative false-negative. Also if installedVersion equals latestVersion by coincidence across different registry (npmRegistryBaseURL) versions... minor.",
+      "end_line": 392,
+      "path": "cmd/launch/pi.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 388
+    },
+    {
+      "category": "Code Defect",
+      "comment": "npmPackageInstalledWithPrefix uses cmd.Output() (not CombinedOutput). On exit error, the code reads exitErr.Stderr, but cmd.Output() only captures Stderr into ExitError.Stderr if... actually with Output(), Stderr is not populated unless specified; ExitError.Stderr is set only when cmd.Stderr is nil and Output is used\u2014which is the case, so it's populated. However, the payload parse: if `npm ls` returns valid JSON with dependencies and exit code non-zero (partial), it returns true correctly. But if `npm ls` returns JSON without the dependency and a non-zero exit, `parseErr == nil` and payload.Dependencies is nil \u2192 returns false, nil, ignoring the error which might indicate npm failure. Minor.",
+      "end_line": 320,
+      "path": "cmd/launch/pi.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 288
+    },
+    {
+      "category": "Code Defect",
+      "comment": "npmPrefixForPackageRootForGOOS has logic bug: on Windows for the direct `<prefix>\\node_modules\\...` layout, rootDir is returned as prefix\u2014correct. But for the `lib` case on Windows, it returns pathDirForSeparator(rootDir) which strips `lib` \u2014 correct. However for non-Windows direct node_modules layout (e.g., /home/parth/.npm-global/node_modules/...) it returns \"\" \u2014 meaning migration on such a layout uses the default prefix, not the resolved one. If npm is configured with a custom prefix whose node_modules sits directly under it (not under lib), migration will install into the wrong location. Medium.",
+      "end_line": 267,
+      "path": "cmd/launch/pi.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 265
+    },
+    {
+      "category": "Code Defect",
+      "comment": "piPackageInstallFromBinary walks up from the binary path looking for package.json with a matching name. If it finds a matching ancestor but npmPrefixForPackageRoot returns \"\" (layout unrecognized), it returns piPackageInstall with the packageName and empty prefix\u2014then migrateLegacyPiPackage(install.npmPrefix) uses the default global prefix, potentially migrating the wrong installation. This silent fallback to default prefix for an unrecognized custom layout could install/uninstall in the wrong global prefix.",
+      "end_line": 316,
+      "path": "cmd/launch/pi.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 297
+    },
+    {
+      "category": "Code Defect",
+      "comment": "migrateLegacyPiPackage installs the official package with --force while the legacy package is still installed (both provide a `pi` binary), then verifies, then uninstalls legacy, then reinstalls. If the forced official install succeeds and the legacy uninstall succeeds but the final repair install fails (e.g., transient network), the function returns error and leaves the user with the official package in a partially-forced state and no fallback. Also the two-step (force install, then uninstall, then reinstall) is fragile and the forced install of two packages providing the same binary may overwrite `pi` symlink nondeterministically.",
+      "end_line": 210,
+      "path": "cmd/launch/pi.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 208
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The migration path in `ensurePiInstalled` when `pi` is on PATH does not handle the case where migration succeeds but `pi` on PATH is still the old binary (e.g., shim in PATH pointing to legacy bin that was removed). requirePiOnPath only checks presence, not that it points to the new package. A shim left by npm pointing to a removed legacy path could pass requirePiOnPath yet fail to run. Consider verifying the actual resolved binary's package name post-migration.",
+      "end_line": 170,
+      "path": "cmd/launch/pi.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 160
+    },
+    {
+      "category": "Code Defect",
+      "comment": "piPackageListInstalledPath does not handle paths with trailing whitespace properly (it does TrimSpace\u2014ok) or Windows paths with drive letters (filepath.IsAbs on non-Windows treats `C:\\...` as not absolute). Also on the line loop, the first non-empty line after the source is assumed to be the installed path; but pi list output format could have additional fields (version, etc.) before the path. Fragile string parsing.",
+      "end_line": 418,
+      "path": "cmd/launch/pi.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 397
+    },
+    {
+      "category": "Security Vulnerability",
+      "comment": "npmLatestPackageVersion fetches from npmRegistryBaseURL which is a mutable package-level var, and piWebSearch source is `npm:@ollama/pi-web-search`. The URL construction uses url.PathEscape(pkg) but pkg is a constant\u2014fine. However the 10s HTTP timeout is fixed with no retry/cancellation via context, so a slow registry blocks launch up to 10s each invocation.",
+      "end_line": 437,
+      "path": "cmd/launch/pi.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 435
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "Large inline shell script strings with positional argument conditions (`if [ \"$1\" = \"install\" ] && [ \"$2\" = \"-g\" ] && [ \"$3\" = %q ]`) are brittle: they don't handle the `--prefix` variant, so migration tests with prefix would not match these scripts. Hard to maintain; consider a helper that matches argv semantically.",
+      "end_line": 200,
+      "path": "cmd/launch/pi_test.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 190
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "There are several stray blank lines added before 'Add a configuration block'\u2014minor formatting noise.",
+      "end_line": 85,
+      "path": "docs/integrations/pi.mdx",
+      "severity": "low",
+      "side": "right",
+      "start_line": 78
+    },
+    {
+      "category": "Code Defect",
+      "comment": "npmArgs prepends `--prefix <prefix>` before the npm subcommand. For `npm install -g` with `--prefix`, npm treats `--prefix` as a global flag\u2014OK. But for `npm ls -g pkg --depth=0 --json`, adding `--prefix` is fine. However npm supports `--prefix` only for certain commands; `npm uninstall -g --prefix` may not honor the same prefix semantics as install on some npm versions, potentially not uninstalling from the intended location. Worth verifying.",
+      "end_line": 320,
+      "path": "cmd/launch/pi.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 302
+    },
+    {
+      "category": "Code Defect",
+      "comment": "runQuietCommand captures all output via CombinedOutput and only surfaces it on failure. For npm install failures, npm often writes the useful error to stdout; CombinedOutput captures both, so OK. But if out is empty (e.g., signal kill), the raw err is returned with no context\u2014acceptable but less clear.",
+      "end_line": 248,
+      "path": "cmd/launch/pi.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 240
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The 'pi not on PATH but official/legacy package info found' branches bypass the user confirmation. Especially the `piNpmPackage` branch, which reinstalls the official package with no prompt\u2014if the user has a broken/incomplete install they didn't ask to fix, this modifies their global environment silently. Should require confirmation for install actions.",
+      "end_line": 104,
+      "path": "cmd/launch/pi.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 88
+    }
+  ],
+  "input_tokens": 13420,
+  "instance_id": "ollama__ollama#pr16213",
+  "language": "Go",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 15,
+  "output_tokens": 2391,
+  "pack_sha256": "57e7b862fc4ad1532981f58e98717913cf538e4eac248e31631c810b5a39c6ad",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-12-01T08:52:54.949081Z",
+  "replicate": 3,
+  "status": "DELIVERED"
+}

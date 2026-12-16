@@ -1,0 +1,26 @@
+{
+  "effort": "high",
+  "elapsed_seconds": 83.77284097671509,
+  "http_status": 200,
+  "input_tokens": 64362,
+  "model": "gpt-6.2-sol",
+  "output_tokens": 2896,
+  "reason": null,
+  "reasoning_text": "",
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 1804,
+  "recorded_at": "2026-12-01T07:20:23.845980Z",
+  "reported_model": "gpt-6.2-sol",
+  "response_id": "resp_0db96dd3dc5a13b2016b0e74e763c887d0a54aea1779efa82f",
+  "status": "DELIVERED",
+  "text": "{\n  \"findings\": [\n    {\n      \"path\": \"vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py\",\n      \"start_line\": 89,\n      \"end_line\": 96,\n      \"side\": \"right\",\n      \"category\": \"Code Defect\",\n      \"severity\": \"high\",\n      \"comment\": \"The new backend selector rejects channel-wise W4A8 checkpoints before weight loading. The compressed-tensors method constructs a key with FP32 scales and `GroupShape(-1, 1)`, but every accepted key uses BF16 scales. The purported generic key is an exact dataclass match for `GroupShape(1, -1)`, not a wildcard. Accept the actual channel-wise key and add a regression test that goes through backend selection; the current channel-wise test calls the native op directly.\"\n    },\n    {\n      \"path\": \"vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py\",\n      \"start_line\": 210,\n      \"end_line\": 214,\n      \"side\": \"right\",\n      \"category\": \"Code Defect\",\n      \"severity\": \"medium\",\n      \"comment\": \"The forward path derives a weight packing parameter from activation granularity. Channel-wise weights are represented by `(-1, 1)`, which is not the per-token shape `(1, -1)`. Once backend selection accepts channel-wise weights, reading the second element would pass `1` to the native op instead of the required `-1`. Carry the weight group size through explicitly or decode the channel-wise weight shape here.\"\n    },\n    {\n      \"path\": \"vllm/model_executor/layers/fused_moe/oracle/w4a8_int8.py\",\n      \"start_line\": 60,\n      \"end_line\": 69,\n      \"side\": \"right\",\n      \"category\": \"Code Defect\",\n      \"severity\": \"medium\",\n      \"comment\": \"The oracle advertises `moe_backend='cpu'` as its only explicit override, but `KernelConfig.moe_backend` is validated against a `MoEBackend` literal that does not include `cpu`. Users cannot select the advertised backend through the public config. Add `cpu` to the public type and documentation, or remove the explicit override and use `auto`.\"\n    },\n    {\n      \"path\": \"vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py\",\n      \"start_line\": 51,\n      \"end_line\": 53,\n      \"side\": \"right\",\n      \"category\": \"Code Defect\",\n      \"severity\": \"medium\",\n      \"comment\": \"This capability check accepts any CPU build without verifying that the required operators are registered. On a CPU build missing `_C.dynamic_4bit_int_moe`, selection can succeed and inference then fails on the missing op. The test already guards for both the fused op and the packing op; check those requirements in backend selection too.\"\n    },\n    {\n      \"path\": \"tests/kernels/moe/test_cpu_int4_moe.py\",\n      \"start_line\": 156,\n      \"end_line\": 179,\n      \"side\": \"right\",\n      \"category\": \"Performance\",\n      \"severity\": \"high\",\n      \"comment\": \"Reference dequantization performs multiple Python-dispatched scalar tensor operations per weight. The largest shape alone has about 75 million weights, and it is regenerated for four token counts and two seeds, for over 600 million scalar iterations. Vectorize dequantization by reshaping weights into groups and broadcasting the scales, so the CPU test suite can run in a practical amount of time.\"\n    },\n    {\n      \"path\": \"tests/kernels/moe/test_cpu_int4_moe.py\",\n      \"start_line\": 287,\n      \"end_line\": 292,\n      \"side\": \"right\",\n      \"category\": \"Code Defect\",\n      \"severity\": \"medium\",\n      \"comment\": \"The absolute tolerance of `0.02` is much larger than the typical output of this fixture. With activations divided by `sqrt(K)`, weight scales capped at `0.01`, and a product of two small projections at the SwiGLU stage, expected outputs are typically on the order of `1e-4`. Even an all-zero result can pass. Use inputs that produce a meaningful output magnitude and calibrate the tolerance to quantization error, or check normalized error against the reference.\"\n    },\n    {\n      \"path\": \"tests/kernels/moe/test_cpu_int4_moe.py\",\n      \"start_line\": 168,\n      \"end_line\": 179,\n      \"side\": \"right\",\n      \"category\": \"Code Defect\",\n      \"severity\": \"low\",\n      \"comment\": \"The bias-enabled reference adds each bias to every coefficient in a weight row. The resulting matmul adds `bias * sum(input)` rather than adding the bias once per output. Keep dequantized weights bias-free and pass the biases to the two reference linear projections. The current test always uses `has_bias=False`, so add a nonzero-bias case to exercise this path.\"\n    }\n  ]\n}",
+  "trace_visibility": "hidden_provider_reported",
+  "transport": "siwc_responses",
+  "usage_raw": {
+    "cached_tokens": 0,
+    "input_tokens": 64362,
+    "output_tokens": 2896,
+    "reasoning_tokens": 1804,
+    "total_tokens": 67258
+  }
+}

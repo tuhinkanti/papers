@@ -1,0 +1,288 @@
+=== CANDIDATE FINDING ===
+path: rag/utils/infinity_conn.py
+lines: 72-84
+category: Code Defect
+severity: high
+comment: Replacing equality with `filter_fulltext` changes the semantics of the conjunctive exact filters expected by `DocStoreConnection`. If an analyzer splits an entity name or the full-text parser interprets its punctuation, a predicate can match a different entity sharing a term. `set_graph` uses these predicates for destructive node and edge deletes, so preserve exact keyword membership rather than relying on text-query semantics.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: infiniflow/ragflow
+- Language: Python
+- PR Number: #7151
+- Title: Fix: whole knowledge graph lost after removing any document in the knowledge base
+- Base Commit: 8362ab405c35d260dd2328dc207aefcf30778f66
+- Review Commit: f189316eae1c199a5891f7a8bc47d53bb1b5c818
+
+
+=== TARGET FILE DIFF (rag/utils/infinity_conn.py) ===
+diff --git a/rag/utils/infinity_conn.py b/rag/utils/infinity_conn.py
+index 0abc190..cdecb77 100644
+--- a/rag/utils/infinity_conn.py
++++ b/rag/utils/infinity_conn.py
+@@ -42,6 +42,11 @@ from rag.utils.doc_store_conn import (
+ 
+ logger = logging.getLogger('ragflow.infinity_conn')
+ 
++def field_keyword(field_name: str):
++        # The "docnm_kwd" field is always a string, not list.
++        if field_name == "source_id" or (field_name.endswith("_kwd") and field_name != "docnm_kwd" and field_name != "knowledge_graph_kwd"):
++            return True
++        return False
+ 
+ def equivalent_condition_to_str(condition: dict, table_instance=None) -> str | None:
+     assert "_id" not in condition
+@@ -64,7 +69,20 @@ def equivalent_condition_to_str(condition: dict, table_instance=None) -> str | N
+     for k, v in condition.items():
+         if not isinstance(k, str) or k in ["kb_id"] or not v:
+             continue
+-        if isinstance(v, list):
++        if field_keyword(k):
++            if isinstance(v, list):
++                inCond = list()
++                for item in v:
++                    if isinstance(item, str):
++                        item = item.replace("'","''")
++                    inCond.append(f"filter_fulltext('{k}', '{item}')")
++                if inCond:
++                    strInCond = " or ".join(inCond)
++                    strInCond = f"({strInCond})"
++                    cond.append(strInCond)
++            else:
++                cond.append(f"filter_fulltext('{k}', '{v}')")
++        elif isinstance(v, list):
+             inCond = list()
+             for item in v:
+                 if isinstance(item, str):
+@@ -173,12 +191,6 @@ class InfinityConnection(DocStoreConnection):
+                     ConflictType.Ignore,
+                 )
+ 
+-    def field_keyword(self, field_name: str):
+-        # The "docnm_kwd" field is always a string, not list.
+-        if field_name == "source_id" or (field_name.endswith("_kwd") and field_name != "docnm_kwd" and field_name != "knowledge_graph_kwd"):
+-            return True
+-        return False
+-
+     """
+     Database operations
+     """
+@@ -487,7 +499,7 @@ class InfinityConnection(DocStoreConnection):
+             assert "_id" not in d
+             assert "id" in d
+             for k, v in d.items():
+-                if self.field_keyword(k):
++                if field_keyword(k):
+                     if isinstance(v, list):
+                         d[k] = "###".join(v)
+                     else:
+@@ -534,9 +546,15 @@ class InfinityConnection(DocStoreConnection):
+         table_instance = db_instance.get_table(table_name)
+         #if "exists" in condition:
+         #    del condition["exists"]
++        
++        clmns = {}
++        if table_instance:
++            for n, ty, de, _ in table_instance.show_columns().rows():
++                clmns[n] = (ty, de)
+         filter = equivalent_condition_to_str(condition, table_instance)
++        removeValue = {}
+         for k, v in list(newValue.items()):
+-            if self.field_keyword(k):
++            if field_keyword(k):
+                 if isinstance(v, list):
+                     newValue[k] = "###".join(v)
+                 else:
+@@ -554,13 +572,40 @@ class InfinityConnection(DocStoreConnection):
+                 assert isinstance(v, list)
+                 newValue[k] = "_".join(f"{num:08x}" for num in v)
+             elif k == "remove":
+-                del newValue[k]
+-                if v in [PAGERANK_FLD]:
+-                    newValue[v] = 0
++                if isinstance(v, str):
++                    ty, de = clmns[v]
++                    if ty.lower().find("cha"):
++                        if not de:
++                            de = ""
++                    newValue[v] = de
++                else:
++                    for kk, vv in v.items():
++                        removeValue[kk] = vv
++                    del newValue[k]
+             else:
+                 newValue[k] = v
++                
++        remove_opt = {}     # "[k,new_value]": [id_to_update, ...]
++        if removeValue:
++            col_to_remove = list(removeValue.keys())
++            row_to_opt = table_instance.output(col_to_remove + ['id']).filter(filter).to_df()
++            row_to_opt = self.getFields(row_to_opt, col_to_remove)
++            for id, old_v in row_to_opt.items():
++                for k, remove_v in removeValue.items():
++                    if remove_v in old_v[k]:
++                        new_v = old_v[k].copy()
++                        new_v.remove(remove_v)
++                        kv_key = json.dumps([k, new_v])
++                        if not kv_key in remove_opt:
++                            remove_opt[kv_key] = [id]
++                        else:
++                            remove_opt[kv_key].append(id)
+ 
+         logger.debug(f"INFINITY update table {table_name}, filter {filter}, newValue {newValue}.")
++        for update_kv, ids in remove_opt.items():
++            k, v = json.loads(update_kv)
++            table_instance.update(filter + " AND id in ({0})".format(",".join([f"'{id}'" for id in ids])), {k:"###".join(v)})
++                
+         table_instance.update(filter, newValue)
+         self.connPool.release_conn(inf_conn)
+         return True
+@@ -613,7 +658,7 @@ class InfinityConnection(DocStoreConnection):
+ 
+         for column in res2.columns:
+             k = column.lower()
+-            if self.field_keyword(k):
++            if field_keyword(k):
+                 res2[column] = res2[column].apply(lambda v:[kwd for kwd in v.split("###") if kwd])
+             elif k == "position_int":
+                 def to_position_int(v):
+
+```
+
+
+=== SURROUNDING CODE WINDOW (rag/utils/infinity_conn.py, lines 12-144) ===
+   12 |    12 | #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   13 |    13 | #  See the License for the specific language governing permissions and
+   14 |    14 | #  limitations under the License.
+   15 |    15 | #
+   16 |    16 | 
+   17 |    17 | import logging
+   18 |    18 | import os
+   19 |    19 | import re
+   20 |    20 | import json
+   21 |    21 | import time
+   22 |    22 | import copy
+   23 |    23 | import infinity
+   24 |    24 | from infinity.common import ConflictType, InfinityException, SortType
+   25 |    25 | from infinity.index import IndexInfo, IndexType
+   26 |    26 | from infinity.connection_pool import ConnectionPool
+   27 |    27 | from infinity.errors import ErrorCode
+   28 |    28 | from rag import settings
+   29 |    29 | from rag.settings import PAGERANK_FLD
+   30 |    30 | from rag.utils import singleton
+   31 |    31 | import pandas as pd
+   32 |    32 | from api.utils.file_utils import get_project_base_directory
+   33 |    33 | 
+   34 |    34 | from rag.utils.doc_store_conn import (
+   35 |    35 |     DocStoreConnection,
+   36 |    36 |     MatchExpr,
+   37 |    37 |     MatchTextExpr,
+   38 |    38 |     MatchDenseExpr,
+   39 |    39 |     FusionExpr,
+   40 |    40 |     OrderByExpr,
+   41 |    41 | )
+   42 |    42 | 
+   43 |    43 | logger = logging.getLogger('ragflow.infinity_conn')
+   44 |    44 | 
+   45 |    45 | def field_keyword(field_name: str):
+   46 |    46 |         # The "docnm_kwd" field is always a string, not list.
+   47 |    47 |         if field_name == "source_id" or (field_name.endswith("_kwd") and field_name != "docnm_kwd" and field_name != "knowledge_graph_kwd"):
+   48 |    48 |             return True
+   49 |    49 |         return False
+   50 |    50 | 
+   51 |    51 | def equivalent_condition_to_str(condition: dict, table_instance=None) -> str | None:
+   52 |    52 |     assert "_id" not in condition
+   53 |    53 |     clmns = {}
+   54 |    54 |     if table_instance:
+   55 |    55 |         for n, ty, de, _ in table_instance.show_columns().rows():
+   56 |    56 |             clmns[n] = (ty, de)
+   57 |    57 | 
+   58 |    58 |     def exists(cln):
+   59 |    59 |         nonlocal clmns
+   60 |    60 |         assert cln in clmns, f"'{cln}' should be in '{clmns}'."
+   61 |    61 |         ty, de = clmns[cln]
+   62 |    62 |         if ty.lower().find("cha"):
+   63 |    63 |             if not de:
+   64 |    64 |                 de = ""
+   65 |    65 |             return f" {cln}!='{de}' "
+   66 |    66 |         return f"{cln}!={de}"
+   67 |    67 | 
+   68 |    68 |     cond = list()
+   69 |    69 |     for k, v in condition.items():
+   70 |    70 |         if not isinstance(k, str) or k in ["kb_id"] or not v:
+   71 |    71 |             continue
+   72 |    72 |         if field_keyword(k):
+   73 |    73 |             if isinstance(v, list):
+   74 |    74 |                 inCond = list()
+   75 |    75 |                 for item in v:
+   76 |    76 |                     if isinstance(item, str):
+   77 |    77 |                         item = item.replace("'","''")
+   78 |    78 |                     inCond.append(f"filter_fulltext('{k}', '{item}')")
+   79 |    79 |                 if inCond:
+   80 |    80 |                     strInCond = " or ".join(inCond)
+   81 |    81 |                     strInCond = f"({strInCond})"
+   82 |    82 |                     cond.append(strInCond)
+   83 |    83 |             else:
+   84 |    84 |                 cond.append(f"filter_fulltext('{k}', '{v}')")
+   85 |    85 |         elif isinstance(v, list):
+   86 |    86 |             inCond = list()
+   87 |    87 |             for item in v:
+   88 |    88 |                 if isinstance(item, str):
+   89 |    89 |                     item = item.replace("'","''")
+   90 |    90 |                     inCond.append(f"'{item}'")
+   91 |    91 |                 else:
+   92 |    92 |                     inCond.append(str(item))
+   93 |    93 |             if inCond:
+   94 |    94 |                 strInCond = ", ".join(inCond)
+   95 |    95 |                 strInCond = f"{k} IN ({strInCond})"
+   96 |    96 |                 cond.append(strInCond)
+   97 |    97 |         elif k == "must_not":
+   98 |    98 |             if isinstance(v, dict):
+   99 |    99 |                 for kk, vv in v.items():
+  100 |   100 |                     if kk == "exists":
+  101 |   101 |                         cond.append("NOT (%s)" % exists(vv))
+  102 |   102 |         elif isinstance(v, str):
+  103 |   103 |             cond.append(f"{k}='{v}'")
+  104 |   104 |         elif k == "exists":
+  105 |   105 |             cond.append(exists(v))
+  106 |   106 |         else:
+  107 |   107 |             cond.append(f"{k}={str(v)}")
+  108 |   108 |     return " AND ".join(cond) if cond else "1=1"
+  109 |   109 | 
+  110 |   110 | 
+  111 |   111 | def concat_dataframes(df_list: list[pd.DataFrame], selectFields: list[str]) -> pd.DataFrame:
+  112 |   112 |     df_list2 = [df for df in df_list if not df.empty]
+  113 |   113 |     if df_list2:
+  114 |   114 |         return pd.concat(df_list2, axis=0).reset_index(drop=True)
+  115 |   115 |     
+  116 |   116 |     schema = []
+  117 |   117 |     for field_name in selectFields:
+  118 |   118 |         if field_name == 'score()': # Workaround: fix schema is changed to score()
+  119 |   119 |             schema.append('SCORE')
+  120 |   120 |         elif field_name == 'similarity()': # Workaround: fix schema is changed to similarity()
+  121 |   121 |             schema.append('SIMILARITY')
+  122 |   122 |         else:
+  123 |   123 |             schema.append(field_name)
+  124 |   124 |     return pd.DataFrame(columns=schema)
+  125 |   125 | 
+  126 |   126 | 
+  127 |   127 | @singleton
+  128 |   128 | class InfinityConnection(DocStoreConnection):
+  129 |   129 |     def __init__(self):
+  130 |   130 |         self.dbName = settings.INFINITY.get("db_name", "default_db")
+  131 |   131 |         infinity_uri = settings.INFINITY["uri"]
+  132 |   132 |         if ":" in infinity_uri:
+  133 |   133 |             host, port = infinity_uri.split(":")
+  134 |   134 |             infinity_uri = infinity.common.NetworkAddress(host, int(port))
+  135 |   135 |         self.connPool = None
+  136 |   136 |         logger.info(f"Use Infinity {infinity_uri} as the doc engine.")
+  137 |   137 |         for _ in range(24):
+  138 |   138 |             try:
+  139 |   139 |                 connPool = ConnectionPool(infinity_uri)
+  140 |   140 |                 inf_conn = connPool.get_conn()
+  141 |   141 |                 res = inf_conn.show_current_node()
+  142 |   142 |                 if res.error_code == ErrorCode.OK and res.server_status in ["started", "alive"]:
+  143 |   143 |                     self._migrate_db(inf_conn)
+  144 |   144 |                     self.connPool = connPool
+
+Return ONLY the JSON verdict object (KEEP or DROP).

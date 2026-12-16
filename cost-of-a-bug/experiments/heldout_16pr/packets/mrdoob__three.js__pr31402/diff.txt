@@ -1,0 +1,206 @@
+# Pull Request Under Review
+- Repository: mrdoob/three.js
+- Language: JavaScript
+- PR Number: #31402
+- Title: (unavailable)
+- Base Commit: de413e2112ff1ae80599f145b101354a1476976c
+- Review Commit: b55b9e97f6d0f5829e4d8fc364949e72b0d9e98c
+
+## Unified Diff
+```diff
+diff --git a/src/nodes/gpgpu/ComputeNode.js b/src/nodes/gpgpu/ComputeNode.js
+index ec64913..0c51c0e 100644
+--- a/src/nodes/gpgpu/ComputeNode.js
++++ b/src/nodes/gpgpu/ComputeNode.js
+@@ -20,9 +20,9 @@ class ComputeNode extends Node {
+ 	 *
+ 	 * @param {Node} computeNode - TODO
+ 	 * @param {number} count - TODO.
+-	 * @param {Array<number>} [workgroupSize=[64]] - TODO.
++	 * @param {Array<number>} [workgroupSize = [ 64, 1, 1 ]]
+ 	 */
+-	constructor( computeNode, count, workgroupSize = [ 64 ] ) {
++	constructor( computeNode, count, workgroupSize = [ 64, 1, 1 ] ) {
+ 
+ 		super( 'void' );
+ 
+@@ -53,7 +53,7 @@ class ComputeNode extends Node {
+ 		 * TODO
+ 		 *
+ 		 * @type {Array<number>}
+-		 * @default [64]
++		 * @default [ 64, 1, 1 ]
+ 		 */
+ 		this.workgroupSize = workgroupSize;
+ 
+@@ -219,10 +219,23 @@ export default ComputeNode;
+  * @tsl
+  * @function
+  * @param {Node} node - TODO
+- * @param {number} count - TODO.
+- * @param {Array<number>} [workgroupSize=[64]] - TODO.
++ * @param {number} countOrWorkgroupSize - TODO.
++ * @param {Array<number>} [workgroupSize=[ 64, 1, 1 ]]
+  * @returns {AtomicFunctionNode}
+  */
+-export const compute = ( node, count, workgroupSize ) => nodeObject( new ComputeNode( nodeObject( node ), count, workgroupSize ) );
++export const compute = ( node, countOrWorkgroupSize, workgroupSize ) => {
++
++	let count = countOrWorkgroupSize;
++
++	if ( Array.isArray( countOrWorkgroupSize ) ) {
++
++		workgroupSize = countOrWorkgroupSize;
++		count = null;
++
++	}
++
++	return nodeObject( new ComputeNode( nodeObject( node ), count, workgroupSize ) );
++
++};
+ 
+ addMethodChaining( 'compute', compute );
+diff --git a/src/renderers/common/Renderer.js b/src/renderers/common/Renderer.js
+index c06fe9b..e96d416 100644
+--- a/src/renderers/common/Renderer.js
++++ b/src/renderers/common/Renderer.js
+@@ -2308,9 +2308,10 @@ class Renderer {
+ 	 * if the renderer has been initialized.
+ 	 *
+ 	 * @param {Node|Array<Node>} computeNodes - The compute node(s).
++	 * @param {Array<number>} dispatchSize - Array with [ x,y,z ] values for dispatch.
+ 	 * @return {Promise|undefined} A Promise that resolve when the compute has finished. Only returned when the renderer has not been initialized.
+ 	 */
+-	compute( computeNodes ) {
++	compute( computeNodes, dispatchSize = [ 0, 0, 0 ] ) {
+ 
+ 		if ( this._isDeviceLost === true ) return;
+ 
+@@ -2389,7 +2390,7 @@ class Renderer {
+ 			const computeBindings = bindings.getForCompute( computeNode );
+ 			const computePipeline = pipelines.getForCompute( computeNode, computeBindings );
+ 
+-			backend.compute( computeNodes, computeNode, computeBindings, computePipeline );
++			backend.compute( computeNodes, computeNode, computeBindings, computePipeline, dispatchSize );
+ 
+ 		}
+ 
+diff --git a/src/renderers/webgpu/WebGPUBackend.js b/src/renderers/webgpu/WebGPUBackend.js
+index 84ce1d8..700ea95 100644
+--- a/src/renderers/webgpu/WebGPUBackend.js
++++ b/src/renderers/webgpu/WebGPUBackend.js
+@@ -1318,10 +1318,15 @@ class WebGPUBackend extends Backend {
+ 	 * @param {Node} computeNode - The compute node.
+ 	 * @param {Array<BindGroup>} bindings - The bindings.
+ 	 * @param {ComputePipeline} pipeline - The compute pipeline.
++	 * @param {Array<number>} dispatchSize - Array with [x,y,z] values for dispatch.
+ 	 */
+-	compute( computeGroup, computeNode, bindings, pipeline ) {
++	compute( computeGroup, computeNode, bindings, pipeline, dispatchSize ) {
+ 
++		const computeNodeData = this.get( computeNode );
+ 		const { passEncoderGPU } = this.get( computeGroup );
++		const isValid = dispatchSize[ 0 ] > 0 && dispatchSize[ 1 ] > 0 && dispatchSize[ 2 ] > 0;
++
++		dispatchSize = isValid ? dispatchSize : computeNodeData;
+ 
+ 		// pipeline
+ 
+@@ -1340,30 +1345,38 @@ class WebGPUBackend extends Backend {
+ 
+ 		}
+ 
+-		const maxComputeWorkgroupsPerDimension = this.device.limits.maxComputeWorkgroupsPerDimension;
++		if ( isValid ) {
+ 
+-		const computeNodeData = this.get( computeNode );
++			passEncoderGPU.dispatchWorkgroups(
++				dispatchSize[ 0 ],
++				dispatchSize[ 1 ],
++				dispatchSize[ 2 ]
++			);
+ 
+-		if ( computeNodeData.dispatchSize === undefined ) computeNodeData.dispatchSize = { x: 0, y: 1, z: 1 };
++		} else {
+ 
+-		const { dispatchSize } = computeNodeData;
++			const maxComputeWorkgroupsPerDimension = this.device.limits.maxComputeWorkgroupsPerDimension;
+ 
+-		if ( computeNode.dispatchCount > maxComputeWorkgroupsPerDimension ) {
++			if ( computeNodeData.dispatchSize === undefined ) computeNodeData.dispatchSize = { x: 0, y: 1, z: 1 };
+ 
+-			dispatchSize.x = Math.min( computeNode.dispatchCount, maxComputeWorkgroupsPerDimension );
+-			dispatchSize.y = Math.ceil( computeNode.dispatchCount / maxComputeWorkgroupsPerDimension );
++			if ( computeNode.dispatchCount > maxComputeWorkgroupsPerDimension ) {
+ 
+-		} else {
++				dispatchSize.x = Math.min( computeNode.dispatchCount, maxComputeWorkgroupsPerDimension );
++				dispatchSize.y = Math.ceil( computeNode.dispatchCount / maxComputeWorkgroupsPerDimension );
++
++			} else {
+ 
+-			dispatchSize.x = computeNode.dispatchCount;
++				dispatchSize.x = computeNode.dispatchCount;
+ 
+-		}
++			}
+ 
+-		passEncoderGPU.dispatchWorkgroups(
+-			dispatchSize.x,
+-			dispatchSize.y,
+-			dispatchSize.z
+-		);
++			passEncoderGPU.dispatchWorkgroups(
++				dispatchSize.x,
++				dispatchSize.y,
++				dispatchSize.z
++			);
++
++		}
+ 
+ 	}
+ 
+diff --git a/src/renderers/webgpu/nodes/WGSLNodeBuilder.js b/src/renderers/webgpu/nodes/WGSLNodeBuilder.js
+index f67f828..b2a3dd5 100644
+--- a/src/renderers/webgpu/nodes/WGSLNodeBuilder.js
++++ b/src/renderers/webgpu/nodes/WGSLNodeBuilder.js
+@@ -1898,7 +1898,11 @@ ${ flowData.code }
+ 
+ 		} else {
+ 
+-			this.computeShader = this._getWGSLComputeCode( shadersData.compute, ( this.object.workgroupSize || [ 64 ] ).join( ', ' ) );
++			const workgroupSize = this.object.workgroupSize || [ 64, 1, 1 ];
++
++			if ( workgroupSize.length !== 3 ) throw new Error( 'workgroupSize must have 3 elements' );
++
++			this.computeShader = this._getWGSLComputeCode( shadersData.compute, workgroupSize );
+ 
+ 		}
+ 
+@@ -2103,6 +2107,8 @@ fn main( ${shaderData.varyings} ) -> ${shaderData.returnType} {
+ 	 */
+ 	_getWGSLComputeCode( shaderData, workgroupSize ) {
+ 
++		const [ workgroupSizeX, workgroupSizeY, workgroupSizeZ ] = workgroupSize;
++
+ 		return `${ this.getSignature() }
+ // directives
+ ${shaderData.directives}
+@@ -2122,11 +2128,13 @@ ${shaderData.uniforms}
+ // codes
+ ${shaderData.codes}
+ 
+-@compute @workgroup_size( ${workgroupSize} )
++@compute @workgroup_size( ${workgroupSizeX}, ${workgroupSizeY}, ${workgroupSizeZ} )
+ fn main( ${shaderData.attributes} ) {
+ 
+ 	// system
+-	instanceIndex = globalId.x + globalId.y * numWorkgroups.x * u32(${workgroupSize}) + globalId.z * numWorkgroups.x * numWorkgroups.y * u32(${workgroupSize});
++	instanceIndex = globalId.x
++    + globalId.y * (${workgroupSizeX} * numWorkgroups.x)
++    + globalId.z * (${workgroupSizeX} * numWorkgroups.x) * (${workgroupSizeY} * numWorkgroups.y);
+ 
+ 	// vars
+ 	${shaderData.vars}
+
+```

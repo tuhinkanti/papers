@@ -1,0 +1,95 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.0436683,
+  "effort": "high",
+  "elapsed_seconds": 21.783,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "The prompt text goes through `JSON.stringify` before it is submitted. That turns it into a JSON string literal: the whole text is wrapped in double quotes, newlines become literal `\\n`, and inner quotes become `\\\"`. The model receives this escaped literal instead of the prompt the server returned. Submit the text as-is. Also, only `messages[0]` is used, so any later messages in a multi-message prompt are silently dropped.",
+      "end_line": 147,
+      "path": "packages/cli/src/ui/commands/promptCommands.ts",
+      "severity": "high",
+      "side": "right",
+      "start_line": 144
+    },
+    {
+      "category": "Security Vulnerability",
+      "comment": "Each slash command is named with the bare MCP prompt name and marked `BUILT_IN`, with no server prefix and no check for collisions. Any configured MCP server (for example, one from a third-party extension) can expose a prompt named `help`, `clear`, `auth`, `mcp`, etc. Depending on how conflicts are resolved, it would shadow or clash with a real built-in command, and an unexpected `/clear` could send server-controlled text to the model. Two servers with the same prompt name also collide. Namespace the commands (e.g. `serverName:prompt`) or skip names that are already taken.",
+      "end_line": 32,
+      "path": "packages/cli/src/ui/commands/promptCommands.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 28
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`createPromptCommands` reads `getMCPServerPrompts` once, when the commands are loaded. Prompts are filled in asynchronously by `connectAndDiscover`/`discoverPrompts`. If commands load before MCP discovery finishes (which is typical at startup), no prompt commands get registered. Nothing re-triggers command loading after discovery or `/mcp refresh`, so prompts that show up in `/mcp` output may not be available as slash commands.",
+      "end_line": 70,
+      "path": "packages/cli/src/services/BuiltinCommandLoader.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 70
+    },
+    {
+      "category": "Code Defect",
+      "comment": "This is a regression in the OAuth hint. Before this change, a disconnected server with no tools showed `No tools available (type: \"/mcp auth <server>\" ...)`. Now, when there are no tools and no prompts, it takes the first branch and prints `No tools or prompts available` with no auth hint. That is the usual state for a server that needs authentication, especially since `onerror` clears that server's prompts. The hint now only appears in the rarer cases where prompts or tools exist.",
+      "end_line": 281,
+      "path": "packages/cli/src/ui/commands/mcpCommand.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 270
+    },
+    {
+      "category": "Performance",
+      "comment": "Every time a prompt is invoked, a brand-new MCP connection is opened with `connectToMcpServer` and then torn down. For stdio servers that means spawning a new process each time, and for HTTP servers it means a new handshake and auth. The connection already made during discovery is not reused. Also, `mcpClient?.close()` in `finally` is not awaited, so close errors become unhandled rejections.",
+      "end_line": 156,
+      "path": "packages/cli/src/ui/commands/promptCommands.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 113
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Argument parsing has three problems. Escape sequences in quoted values (e.g. `\\\"`) are captured but never unescaped, so backslashes reach the server. `if (value)` treats an explicit empty value (`--x=\"\"`) as missing, so a required argument given an empty string is rejected. And `[^=]+` lets keys contain spaces or other text, so input like `foo --a=1` can produce unexpected keys.",
+      "end_line": 94,
+      "path": "packages/cli/src/ui/commands/promptCommands.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 80
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "`${promptParams}` interpolates an object into the error message, which always prints `[object Object]`, so the log is useless. Use `JSON.stringify(promptParams)` or leave the parameters out.",
+      "end_line": 569,
+      "path": "packages/core/src/tools/mcp-client.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 565
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Removing the `No enabled tools found` throw changes behavior. Servers that expose no tools, or whose tools are all filtered out by `includeTools`/`excludeTools`, used to be marked disconnected. They now count as successfully connected. If that is intended, it needs a matching update to callers or status reporting that relied on the old behavior; the packet doesn't show that this was considered.",
+      "end_line": 490,
+      "path": "packages/core/src/tools/mcp-client.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 487
+    }
+  ],
+  "input_tokens": 55545,
+  "instance_id": "google-gemini__gemini-cli#pr4828",
+  "language": "TypeScript",
+  "model": "claude-sonnet-5-5",
+  "n_findings": 8,
+  "output_tokens": 3070,
+  "pack_sha256": "3f66237fc799d3377acda42ddb40327060e446dc9453f12b86b4892ed79d390d",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 1351,
+  "recorded_at": "2026-11-30T02:13:21.262963Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

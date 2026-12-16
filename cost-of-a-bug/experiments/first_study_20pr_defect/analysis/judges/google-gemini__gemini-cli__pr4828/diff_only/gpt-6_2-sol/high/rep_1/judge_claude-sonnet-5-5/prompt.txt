@@ -1,0 +1,81 @@
+Pull Request: google-gemini__gemini-cli#pr4828
+
+=== REFERENCE COMMENTS (25) ===
+[REF 0] path=packages/cli/src/ui/commands/mcpCommand.ts lines=106-106 cat=Code Defect note=`getMCPServerPrompts(serverName) || []` may hide a bug if the function can legitimately return `null/undefined` due to an error state. Consider returning a default empty array from `getMCPServerPrompts` itself (stronger API contract), or at least add a comment/guard if `undefined` indicates an exceptional condition.
+
+[REF 1] path=packages/cli/src/ui/commands/mcpCommand.ts lines=186-188 cat=Code Defect note=The DISCONNECTED status message only shows tools count but not prompts count, which is inconsistent with the CONNECTED status behavior. When the server is disconnected (cached state), both tools and prompts counts should be displayed.
+
+[REF 2] path=packages/cli/src/ui/commands/mcpCommand.ts lines=255-263 cat=Maintainability and Readability note=Consider extracting repeated pluralization logic into a helper function to reduce duplication.
+
+[REF 3] path=packages/cli/src/ui/commands/mcpCommand.ts lines=255-263 cat=Code Defect note=`if (descLines)` is always truthy because `split('\n')` always returns an array. This makes the `else` branch effectively unreachable. If the intent is to handle empty/whitespace-only descriptions, check `descLines.length` and/or filter out empty lines before printing.
+
+Also consider trimming and skipping empty lines to avoid printing blank green lines.
+
+[REF 4] path=packages/cli/src/ui/commands/mcpCommand.ts lines=272-281 cat=Code Defect note=Inconsistent auth hint logic: The authentication hint is only displayed when there are tools (line 278) but not when there are only prompts (line 271). This creates an inconsistency - users with only prompts won't see the auth hint. Consider showing the auth hint in both cases when the server is disconnected and needs authentication.
+
+[REF 5] path=packages/cli/src/ui/commands/promptCommands.ts lines=23-23 cat=Maintainability and Readability note=Unnecessary nesting in `createPromptCommands` should be reduced by returning early when `config` is falsy instead of initializing the array and nesting subsequent logic.
+[REF 6] path=packages/cli/src/ui/commands/promptCommands.ts lines=28-28 cat=Code Defect note=Potential command name collisions: using only `prompt.name` as the slash command name can conflict across multiple MCP servers or with existing built-ins. Consider namespacing (e.g., `${serverName}:${prompt.name}`) or adding a server-level parent command to avoid overriding/ambiguity in the CLI command registry.
+[REF 7] path=packages/cli/src/ui/commands/promptCommands.ts lines=72-72 cat=Maintainability and Readability note=Hardcoded error messages should be extracted to constants for better maintainability and internationalization.
+
+[REF 8] path=packages/cli/src/ui/commands/promptCommands.ts lines=80-80 cat=Code Defect note=The argument parser for prompt commands exclusively handles named arguments (e.g., `--key=value`) but lacks support for positional arguments, which may be expected by client implementations. Extend the parser to accommodate both argument types to align with standard CLI expectations.
+[REF 9] path=packages/cli/src/ui/commands/promptCommands.ts lines=80-80 cat=Code Defect note=Argument parsing regex may not handle all edge cases properly. Consider using a more robust argument parser or adding validation for malformed input.
+
+[REF 10] path=packages/cli/src/ui/commands/promptCommands.ts lines=91-94 cat=Code Defect note=The condition `if (value)` will fail for empty strings. If a user explicitly passes an empty string value (e.g., `--arg=""`), it should be preserved for optional arguments. Consider using `if (value !== undefined)` to distinguish between "not provided" and "provided as empty string".
+
+```suggestion
+                const value = argValues[arg.name];
+                                if (value !== undefined) {
+                                  promptInputs[arg.name] = value;
+                                } else if (arg.required) {
+```
+[REF 11] path=packages/cli/src/ui/commands/promptCommands.ts lines=113-113 cat=Maintainability and Readability note=The `mcpClient` variable is declared without an explicit type annotation. Since `connectToMcpServer` returns `Promise<Client>`, the variable should be explicitly typed as `Client | null` for better type safety and code clarity.
+
+```suggestion
+            let mcpClient: Client | null = null;
+```
+[REF 12] path=packages/cli/src/ui/commands/promptCommands.ts lines=135-147 cat=Code Defect note=The property access chain `result.messages[0].content.text` assumes a specific structure of the GetPromptResult. According to the MCP SDK specification, the `content` property in messages can be of different types (TextContent, ImageContent, etc.). The code should properly check if the content is of type 'text' before accessing the `text` property. Consider using optional chaining and type guards: `result.messages?.[0]?.content?.type === 'text' ? result.messages[0].content.text : undefined`
+
+```suggestion
+              const firstMessage = result.messages?.[0];
+                            if (!firstMessage?.content || firstMessage.content.type !== 'text') {
+                              return {
+                                type: 'message',
+                                messageType: 'error',
+                                content: 'Received an empty or invalid prompt response from the server.',
+                              };
+                            }
+              
+                            return {
+                              type: 'submit_prompt',
+                              content: JSON.stringify(firstMessage.content.text),
+                            };
+```
+[REF 13] path=packages/cli/src/ui/commands/promptCommands.ts lines=146-146 cat=Code Defect note=It appears that result.messages[0].content.text is already a string. Applying JSON.stringify() to it will unnecessarily wrap the text in quotes. Consider passing the text directly.
+
+[REF 14] path=packages/cli/src/ui/commands/promptCommands.ts lines=164-166 cat=Code Defect note=Completion function has potential regex issue - the substring(2) might not work correctly if there are multiple dashes. Also, the mapping logic could be simplified.
+
+[REF 15] path=packages/core/src/tools/mcp-client.ts lines=77-77 cat=Maintainability and Readability note=Variable names `mcpServerStatusesInternal` and `mcpServerPromptsInternal` are overly verbose; rename to `serverStatuses` and `prompts` respectively.
+[REF 16] path=packages/core/src/tools/mcp-client.ts lines=77-77 cat=Performance note=`mcpServerPromptsInternal` is a module-level map that can grow without bounds if many server names are used (e.g., dynamic names in CLI sessions). Consider clearing prompts on successful disconnect paths as well (not only `onerror`) and/or providing an explicit cleanup API or size limit/TTL to avoid memory leaks in long-lived processes.
+[REF 17] path=packages/core/src/tools/mcp-client.ts lines=145-145 cat=Maintainability and Readability note=The function naming convention doesn't align with existing mcp-client patterns. Rename `getMCPServerPrompts` to `getPrompts` for consistency with the client's established naming convention.
+[REF 18] path=packages/core/src/tools/mcp-client.ts lines=424-430 cat=Performance note=`discoverPrompts` and `discoverTools` are independent operations. Using `Promise.all` to execute them in parallel can improve the connection speed.
+
+[REF 19] path=packages/core/src/tools/mcp-client.ts lines=513-514 cat=Code Defect note=`discoverPrompts` stores `response.prompts` directly. Consider normalizing to an empty array when absent to avoid `undefined` being stored (depending on schema/SDK evolution), e.g., `const prompts = response.prompts ?? []` to keep map value type consistent.
+[REF 20] path=packages/core/src/tools/mcp-client.ts lines=519-528 cat=Maintainability and Readability note=This error handling logic for ignoring 'Method not found' errors is duplicated in `invokeMcpPrompt`. Consider creating a reusable helper function like `isUnexpectedMCPError(error)` to centralize this behavior.
+
+[REF 21] path=packages/core/src/tools/mcp-client.ts lines=519-522 cat=Code Defect note=Error handling relies on substring matching `'Method not found'`, which is brittle across SDK versions/locales. Prefer checking structured error codes (e.g., JSON-RPC error code -32601) if available from the SDK, or narrow to a specific error type. Otherwise you may suppress real errors that happen to include the same phrase.
+[REF 22] path=packages/core/src/tools/mcp-client.ts lines=541-546 cat=Maintainability and Readability note=In `invokeMcpPrompt`, `promptParams` is required but could reasonably be optional for prompts with no arguments. Consider defaulting it to `{}` to simplify callers and avoid sending `arguments: undefined` accidentally.
+[REF 23] path=packages/core/src/tools/mcp-client.ts lines=566-568 cat=Maintainability and Readability note=When logging an object (promptParams) directly in a template literal, it will be converted to '[object Object]', which is not useful for debugging. Consider using JSON.stringify() or logging the object separately.
+
+[REF 24] path=packages/cli/src/ui/commands/mcpCommand.ts lines=270-271 cat=Code Defect note=Inconsistent newline behavior: when there are no tools and no prompts, this line lacks a trailing `\n`, while other branches add it. This may cause the following server block to run together. Consider appending a newline for consistent formatting.
+
+
+=== CANDIDATE FINDINGS (7) ===
+[FINDING 0] path=packages/cli/src/ui/commands/promptCommands.ts lines=25-32 cat=Code Defect comment=Prompt names are scoped to an MCP server, but this factory registers them as unqualified top-level slash commands alongside built-ins. If two servers expose `review`, both commands are registered as `/review`, with no way for the user to select the server. A prompt named `help` also collides with the built-in `/help`. Use server-qualified names or define a collision policy that preserves access to each command.
+[FINDING 1] path=packages/cli/src/ui/commands/promptCommands.ts lines=90-98 cat=Code Defect comment=The truthiness check treats an explicitly supplied empty string as an omitted argument. With `--name=""`, a required argument is rejected as missing and an optional argument is silently dropped. Check whether the parsed argument is present rather than whether its value is truthy.
+[FINDING 2] path=packages/cli/src/ui/commands/promptCommands.ts lines=135-146 cat=Code Defect comment=MCP prompts can return multiple messages, but this action reads only `messages[0]`. It silently drops later messages and rejects a response that starts with non-text content even if later messages contain text. Process the full response in order and handle unsupported content explicitly.
+[FINDING 3] path=packages/cli/src/ui/commands/promptCommands.ts lines=144-146 cat=Code Defect comment=`content.text` is already a string. Applying `JSON.stringify` makes the submitted content a JSON string literal, adding surrounding quotes and turning actual newlines into literal `\n` sequences. This changes the server's prompt formatting; submit the text directly.
+[FINDING 4] path=packages/cli/src/ui/commands/promptCommands.ts lines=164-170 cat=Code Defect comment=Completion appends the next flag directly to the supplied text. For example, given `--first="one"` with no trailing space, it suggests `--first="one"--second=""` instead of inserting a space between the arguments. Handle the separator when constructing the suggestion.
+[FINDING 5] path=packages/core/src/tools/mcp-client.ts lines=508-514 cat=Code Defect comment=`prompts/list` is paginated, but discovery makes one request and caches only that response's prompts. When a server returns a `nextCursor`, prompts on subsequent pages never appear as slash commands or in `/mcp`. Follow the cursor until all pages have been collected.
+[FINDING 6] path=packages/cli/src/ui/commands/mcpCommand.ts lines=270-280 cat=Code Defect comment=The new empty-state branch drops the `/mcp auth` hint for a disconnected server with no tools or prompts, even when `needsAuthHint` is set. That is the case where users most need the hint, since an unauthenticated server may not have exposed anything yet. Render the hint independently of the tool and prompt counts.
+
+Return ONLY the JSON object with semantic matches.

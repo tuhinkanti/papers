@@ -1,0 +1,24 @@
+{
+ "status": "DELIVERED",
+ "reported_model": "gemini-4-hydrogen-high",
+ "steps": [
+  "agent_response",
+  "user_input"
+ ],
+ "num_turns": 1,
+ "advertised_tools": 60,
+ "text": "{\"findings\": [{\"path\": \"pkg/wshutil/wshproxy.go\", \"start_line\": 202, \"end_line\": 207, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"HandleClientProxyAuth (used by connserver's handleNewListenerConn for domain-socket clients) leaves the `if origMsg.Command == wshrpc.Command_AuthenticateToken` branch empty. Any `authenticatetoken` RPC falls through to `p.sendResponseError(origMsg, fmt.Errorf(\\\"connection not authenticated\\\"))` and continues the loop, so `wsh token` cannot authenticate over a connserver domain socket (such as remote SSH sessions where `StartRemoteShellProc` sets `swapToken.SockName` to the connection's domain socket).\"}, {\"path\": \"pkg/util/shellutil/shellutil.go\", \"start_line\": 156, \"end_line\": 159, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"In `PwshStartup`, `$waveterm_swaptoken_output = wsh token $env:WAVETERM_SWAPTOKEN pwsh 2>$null` captures multi-line stdout from `wsh token` as a PowerShell array (`Object[]`), because `wsh token` outputs one line per environment variable plus `InitScriptText`. Passing that array directly to `Invoke-Expression $waveterm_swaptoken_output` fails because `Invoke-Expression`'s `-Command` parameter requires a single string (compare line 164, which pipes through `Out-String` before `Invoke-Expression`). As a result, PowerShell terminals fail to apply the swapped environment variables and init script.\"}, {\"path\": \"pkg/shellexec/shellexec.go\", \"start_line\": 402, \"end_line\": 409, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"`StartRemoteShellProc` stopped setting `WAVETERM_JWT` in `cmdCombined` and now sets only `WAVETERM_SWAPTOKEN`. When `cmdStr != \\\"\\\"` (lines 359-360, running `<shell> -c <cmdStr>` non-interactively), interactive shell startup files (`.bashrc`, `.zshrc`, `config.fish`) are not sourced, so `wsh token` is never invoked. Remote command-block processes will therefore lack `WAVETERM_JWT` and the other Wave environment variables, and the `TokenSwapEntry` added via `shellutil.AddTokenSwapEntry` will never be redeemed.\"}, {\"path\": \"pkg/blockcontroller/blockcontroller.go\", \"start_line\": 363, \"end_line\": 365, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"`setupAndStartShellProcess` unconditionally creates `swapToken` and assigns `cmdOpts.SwapToken`, but `SockName` and `RpcContext` are only populated when `!blockMeta.GetBool(waveobj.MetaKey_CmdNoWsh, false)` in the SSH and local branches (and never populated in the `wsl://` branch). `StartRemoteShellProc` and `StartLocalShellProc` still pack `WAVETERM_SWAPTOKEN` and register it in `tokenSwapMap` even when `SockName` is empty or `RpcContext` is nil, causing `wsh token` to fail validation in `setupRpcClientWithToken` (losing `TERM_PROGRAM`, `WAVETERM_BLOCKID`, etc.) and leaving unredeemed entries in `tokenSwapMap` until expiration.\"}]}\n",
+ "input_tokens": 38887,
+ "reasoning_tokens": 20388,
+ "output_tokens": 21208,
+ "usage_raw": {
+  "input_tokens": 38887,
+  "output_tokens": 21208,
+  "thinking_tokens": 20388,
+  "cache_read_tokens": 0,
+  "total_tokens": 60095
+ },
+ "reason": null,
+ "model": "gemini-4-hydrogen",
+ "effort": "high"
+}

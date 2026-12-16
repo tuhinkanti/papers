@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "tsl/src/compression/compression.c",
+   "start_line": 780,
+   "end_line": 807,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "build_column_map() (and row_compressor_init() when looking up COMPRESSION_COLUMN_METADATA_COUNT_NAME) was changed to resolve attribute numbers using get_attnum(settings->fd.compress_relid, ...) and compressed_column_metadata_attno(settings, settings->fd.relid, ..., settings->fd.compress_relid, ...), and then uses those attribute numbers to index into out_desc and compressed_values/compressed_is_null (sized from compressed_tupdesc->natts). When the passed TupleDescs belong to a different relation than settings->fd.compress_relid or settings->fd.relid\u2014for example in compress_and_swap_heap(), which compresses into new_compressed_rel rather than old_compressed_rel\u2014or when dropped columns differ between the chunk/target TupleDesc and settings->fd.compress_relid, the resolved attribute offsets will not match out_desc, causing wrong-column mapping or out-of-bounds TupleDesc/array access. Column attribute numbers should be resolved directly from in_desc and out_desc instead of catalog lookups against settings->fd."
+  },
+  {
+   "path": "tsl/src/compression/recompress.c",
+   "start_line": 713,
+   "end_line": 725,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "recompress_chunk_segmentwise_impl() creates BulkWriter once via bulk_writer_build(), which captures writer.mycid = GetCurrentCommandId(true) a single time, and then invokes recompress_segment() in a loop across segments. Because recompress_segment() calls CommandCounterIncrement() after each segment while row_compressor_append_sorted_rows() no longer calls GetCurrentCommandId(true) and instead inserts tuples using writer->mycid, every segment after the first inserts compressed tuples stamped with a stale CommandId from an earlier command, breaking PostgreSQL intra-transaction command visibility."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 34865,
+ "output_tokens": 41871
+}

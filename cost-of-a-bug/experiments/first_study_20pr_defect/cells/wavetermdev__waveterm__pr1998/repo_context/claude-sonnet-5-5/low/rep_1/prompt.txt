@@ -1,0 +1,3666 @@
+# Pull Request Under Review
+- Repository: wavetermdev/waveterm
+- Language: Go
+- PR Number: #1998
+- Title: Fix move & copy for prefix filesystems
+- Base Commit: ce9775c00c36ba290c7a6f5134c0ff7759def6eb
+- Review Commit: 4b7637fb17fb0f937d67f12a63f3f370a3343117
+
+## Unified Diff
+```diff
+diff --git a/frontend/app/store/wshclientapi.ts b/frontend/app/store/wshclientapi.ts
+index 9ca02a5..fba6519 100644
+--- a/frontend/app/store/wshclientapi.ts
++++ b/frontend/app/store/wshclientapi.ts
+@@ -293,7 +293,7 @@ class RpcApiType {
+     }
+ 
+     // command "remotefilecopy" [call]
+-    RemoteFileCopyCommand(client: WshClient, data: CommandFileCopyData, opts?: RpcOpts): Promise<void> {
++    RemoteFileCopyCommand(client: WshClient, data: CommandFileCopyData, opts?: RpcOpts): Promise<boolean> {
+         return client.wshRpcCall("remotefilecopy", data, opts);
+     }
+ 
+diff --git a/frontend/app/view/preview/directorypreview.tsx b/frontend/app/view/preview/directorypreview.tsx
+index 2a29c1e..02df998 100644
+--- a/frontend/app/view/preview/directorypreview.tsx
++++ b/frontend/app/view/preview/directorypreview.tsx
+@@ -48,7 +48,7 @@ type FileCopyStatus = {
+ 
+ declare module "@tanstack/react-table" {
+     interface TableMeta<TData extends RowData> {
+-        updateName: (path: string) => void;
++        updateName: (path: string, isDir: boolean) => void;
+         newFile: () => void;
+         newDirectory: () => void;
+     }
+@@ -291,7 +291,7 @@ function DirectoryTable({
+ 
+     const setEntryManagerProps = useSetAtom(entryManagerOverlayPropsAtom);
+ 
+-    const updateName = useCallback((path: string) => {
++    const updateName = useCallback((path: string, isDir: boolean) => {
+         const fileName = path.split("/").at(-1);
+         setEntryManagerProps({
+             entryManagerType: EntryManagerType.EditName,
+@@ -304,8 +304,12 @@ function DirectoryTable({
+                     console.log(`replacing ${fileName} with ${newName}: ${path}`);
+                     fireAndForget(async () => {
+                         try {
++                            let srcuri = await model.formatRemoteUri(path, globalStore.get);
++                            if (isDir) {
++                                srcuri += "/";
++                            }
+                             await RpcApi.FileMoveCommand(TabRpcClient, {
+-                                srcuri: await model.formatRemoteUri(path, globalStore.get),
++                                srcuri,
+                                 desturi: await model.formatRemoteUri(newPath, globalStore.get),
+                                 opts: {
+                                     recursive: true,
+@@ -547,7 +551,7 @@ function TableBody({
+                 {
+                     label: "Rename",
+                     click: () => {
+-                        table.options.meta.updateName(finfo.path);
++                        table.options.meta.updateName(finfo.path, finfo.isdir);
+                     },
+                 },
+                 {
+@@ -854,7 +858,7 @@ function DirectoryPreview({ model }: DirectoryPreviewProps) {
+     });
+ 
+     const handleDropCopy = useCallback(
+-        async (data: CommandFileCopyData, isDir) => {
++        async (data: CommandFileCopyData, isDir: boolean) => {
+             try {
+                 await RpcApi.FileCopyCommand(TabRpcClient, data, { timeout: data.opts.timeout });
+                 setCopyStatus(null);
+diff --git a/go.mod b/go.mod
+index b79c7fb..17d50db 100644
+--- a/go.mod
++++ b/go.mod
+@@ -34,6 +34,7 @@ require (
+ 	github.com/wavetermdev/htmltoken v0.2.0
+ 	golang.org/x/crypto v0.33.0
+ 	golang.org/x/mod v0.23.0
++	golang.org/x/sync v0.11.0
+ 	golang.org/x/sys v0.30.0
+ 	golang.org/x/term v0.29.0
+ 	google.golang.org/api v0.221.0
+@@ -95,7 +96,6 @@ require (
+ 	go.uber.org/atomic v1.7.0 // indirect
+ 	golang.org/x/net v0.35.0 // indirect
+ 	golang.org/x/oauth2 v0.26.0 // indirect
+-	golang.org/x/sync v0.11.0 // indirect
+ 	golang.org/x/text v0.22.0 // indirect
+ 	golang.org/x/time v0.10.0 // indirect
+ 	google.golang.org/genproto/googleapis/api v0.0.0-20241209162323-e6fa225c2576 // indirect
+diff --git a/pkg/remote/fileshare/fileshare.go b/pkg/remote/fileshare/fileshare.go
+index 9d1eed1..c4bb084 100644
+--- a/pkg/remote/fileshare/fileshare.go
++++ b/pkg/remote/fileshare/fileshare.go
+@@ -129,19 +129,11 @@ func Move(ctx context.Context, data wshrpc.CommandFileCopyData) error {
+ 		return fmt.Errorf("error creating fileshare client, could not parse destination connection %s", data.DestUri)
+ 	}
+ 	if srcConn.Host != destConn.Host {
+-		finfo, err := srcClient.Stat(ctx, srcConn)
+-		if err != nil {
+-			return fmt.Errorf("cannot stat %q: %w", data.SrcUri, err)
+-		}
+-		recursive := data.Opts != nil && data.Opts.Recursive
+-		if finfo.IsDir && data.Opts != nil && !recursive {
+-			return fmt.Errorf("cannot move directory %q to %q without recursive flag", data.SrcUri, data.DestUri)
+-		}
+-		err = destClient.CopyRemote(ctx, srcConn, destConn, srcClient, data.Opts)
++		srcIsDir, err := destClient.CopyRemote(ctx, srcConn, destConn, srcClient, data.Opts)
+ 		if err != nil {
+ 			return fmt.Errorf("cannot copy %q to %q: %w", data.SrcUri, data.DestUri, err)
+ 		}
+-		return srcClient.Delete(ctx, srcConn, recursive)
++		return srcClient.Delete(ctx, srcConn, srcIsDir)
+ 	} else {
+ 		return srcClient.MoveInternal(ctx, srcConn, destConn, data.Opts)
+ 	}
+@@ -158,9 +150,11 @@ func Copy(ctx context.Context, data wshrpc.CommandFileCopyData) error {
+ 		return fmt.Errorf("error creating fileshare client, could not parse destination connection %s", data.DestUri)
+ 	}
+ 	if srcConn.Host != destConn.Host {
+-		return destClient.CopyRemote(ctx, srcConn, destConn, srcClient, data.Opts)
++		_, err := destClient.CopyRemote(ctx, srcConn, destConn, srcClient, data.Opts)
++		return err
+ 	} else {
+-		return srcClient.CopyInternal(ctx, srcConn, destConn, data.Opts)
++		_, err := srcClient.CopyInternal(ctx, srcConn, destConn, data.Opts)
++		return err
+ 	}
+ }
+ 
+diff --git a/pkg/remote/fileshare/fstype/fstype.go b/pkg/remote/fileshare/fstype/fstype.go
+index cc67dde..4fa02ca 100644
+--- a/pkg/remote/fileshare/fstype/fstype.go
++++ b/pkg/remote/fileshare/fstype/fstype.go
+@@ -40,10 +40,10 @@ type FileShareClient interface {
+ 	Mkdir(ctx context.Context, conn *connparse.Connection) error
+ 	// Move moves the file within the same connection
+ 	MoveInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) error
+-	// Copy copies the file within the same connection
+-	CopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) error
+-	// CopyRemote copies the file between different connections
+-	CopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient FileShareClient, opts *wshrpc.FileCopyOpts) error
++	// Copy copies the file within the same connection. Returns whether the copy source was a directory
++	CopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) (bool, error)
++	// CopyRemote copies the file between different connections. Returns whether the copy source was a directory
++	CopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient FileShareClient, opts *wshrpc.FileCopyOpts) (bool, error)
+ 	// Delete deletes the entry at the given path
+ 	Delete(ctx context.Context, conn *connparse.Connection, recursive bool) error
+ 	// Join joins the given parts to the connection path
+diff --git a/pkg/remote/fileshare/fsutil/fsutil.go b/pkg/remote/fileshare/fsutil/fsutil.go
+index a6b6660..025ddca 100644
+--- a/pkg/remote/fileshare/fsutil/fsutil.go
++++ b/pkg/remote/fileshare/fsutil/fsutil.go
+@@ -28,7 +28,7 @@ func GetParentPath(conn *connparse.Connection) string {
+ 
+ func GetParentPathString(hostAndPath string) string {
+ 	if hostAndPath == "" || hostAndPath == fspath.Separator {
+-		return fspath.Separator
++		return ""
+ 	}
+ 
+ 	// Remove trailing slash if present
+@@ -38,73 +38,17 @@ func GetParentPathString(hostAndPath string) string {
+ 
+ 	lastSlash := strings.LastIndex(hostAndPath, fspath.Separator)
+ 	if lastSlash <= 0 {
+-		return fspath.Separator
+-	}
+-	return hostAndPath[:lastSlash+1]
+-}
+-
+-const minURILength = 10 // Minimum length for a valid URI (e.g., "s3://bucket")
+-
+-func GetPathPrefix(conn *connparse.Connection) string {
+-	fullUri := conn.GetFullURI()
+-	if fullUri == "" {
+ 		return ""
+ 	}
+-	pathPrefix := fullUri
+-	lastSlash := strings.LastIndex(fullUri, fspath.Separator)
+-	if lastSlash > minURILength && lastSlash < len(fullUri)-1 {
+-		pathPrefix = fullUri[:lastSlash+1]
+-	}
+-	return pathPrefix
++	return hostAndPath[:lastSlash+1]
+ }
+ 
+-func PrefixCopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, c fstype.FileShareClient, opts *wshrpc.FileCopyOpts, listEntriesPrefix func(ctx context.Context, host string, path string) ([]string, error), copyFunc func(ctx context.Context, host string, path string) error) error {
++func PrefixCopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, c fstype.FileShareClient, opts *wshrpc.FileCopyOpts, listEntriesPrefix func(ctx context.Context, host string, path string) ([]string, error), copyFunc func(ctx context.Context, host string, path string) error) (bool, error) {
+ 	log.Printf("PrefixCopyInternal: %v -> %v", srcConn.GetFullURI(), destConn.GetFullURI())
+-	merge := opts != nil && opts.Merge
+-	overwrite := opts != nil && opts.Overwrite
+-	if overwrite && merge {
+-		return fmt.Errorf("cannot specify both overwrite and merge")
+-	}
+ 	srcHasSlash := strings.HasSuffix(srcConn.Path, fspath.Separator)
+-	srcPath, err := CleanPathPrefix(srcConn.Path)
+-	if err != nil {
+-		return fmt.Errorf("error cleaning source path: %w", err)
+-	}
+-	destHasSlash := strings.HasSuffix(destConn.Path, fspath.Separator)
+-	destPath, err := CleanPathPrefix(destConn.Path)
+-	if err != nil {
+-		return fmt.Errorf("error cleaning destination path: %w", err)
+-	}
+-	if !srcHasSlash {
+-		if !destHasSlash {
+-			destPath += fspath.Separator
+-		}
+-		destPath += fspath.Base(srcPath)
+-	}
+-	destConn.Path = destPath
+-	destInfo, err := c.Stat(ctx, destConn)
+-	destExists := err == nil && !destInfo.NotFound
+-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+-		return fmt.Errorf("error getting destination file info: %w", err)
+-	}
+-
+-	srcInfo, err := c.Stat(ctx, srcConn)
++	srcPath, destPath, srcInfo, err := DetermineCopyDestPath(ctx, srcConn, destConn, c, c, opts)
+ 	if err != nil {
+-		return fmt.Errorf("error getting source file info: %w", err)
+-	}
+-	if destExists {
+-		if overwrite {
+-			err = c.Delete(ctx, destConn, true)
+-			if err != nil {
+-				return fmt.Errorf("error deleting conflicting destination file: %w", err)
+-			}
+-		} else if destInfo.IsDir && srcInfo.IsDir {
+-			if !merge {
+-				return fmt.Errorf("destination and source are both directories, neither merge nor overwrite specified: %v", destConn.GetFullURI())
+-			}
+-		} else {
+-			return fmt.Errorf("destination already exists, overwrite not specified: %v", destConn.GetFullURI())
+-		}
++		return false, err
+ 	}
+ 	if srcInfo.IsDir {
+ 		if !srcHasSlash {
+@@ -114,7 +58,7 @@ func PrefixCopyInternal(ctx context.Context, srcConn, destConn *connparse.Connec
+ 		log.Printf("Copying directory: %v -> %v", srcPath, destPath)
+ 		entries, err := listEntriesPrefix(ctx, srcConn.Host, srcPath)
+ 		if err != nil {
+-			return fmt.Errorf("error listing source directory: %w", err)
++			return false, fmt.Errorf("error listing source directory: %w", err)
+ 		}
+ 
+ 		tree := pathtree.NewTree(srcPath, fspath.Separator)
+@@ -129,7 +73,7 @@ func PrefixCopyInternal(ctx context.Context, srcConn, destConn *connparse.Connec
+ 		if !srcHasSlash {
+ 			prefixToRemove = fspath.Dir(srcPath) + fspath.Separator
+ 		}
+-		return tree.Walk(func(path string, numChildren int) error {
++		return true, tree.Walk(func(path string, numChildren int) error {
+ 			// since this is a prefix filesystem, we only care about leafs
+ 			if numChildren > 0 {
+ 				return nil
+@@ -138,58 +82,23 @@ func PrefixCopyInternal(ctx context.Context, srcConn, destConn *connparse.Connec
+ 			return copyFunc(ctx, path, destFilePath)
+ 		})
+ 	} else {
+-		return copyFunc(ctx, srcPath, destPath)
++		return false, copyFunc(ctx, srcPath, destPath)
+ 	}
+ }
+ 
+-func PrefixCopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient, destClient fstype.FileShareClient, destPutFile func(host string, path string, size int64, reader io.Reader) error, opts *wshrpc.FileCopyOpts) error {
+-	merge := opts != nil && opts.Merge
+-	overwrite := opts != nil && opts.Overwrite
+-	if overwrite && merge {
+-		return fmt.Errorf("cannot specify both overwrite and merge")
+-	}
+-	srcHasSlash := strings.HasSuffix(srcConn.Path, fspath.Separator)
+-	destHasSlash := strings.HasSuffix(destConn.Path, fspath.Separator)
+-	destPath, err := CleanPathPrefix(destConn.Path)
++func PrefixCopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient, destClient fstype.FileShareClient, destPutFile func(host string, path string, size int64, reader io.Reader) error, opts *wshrpc.FileCopyOpts) (bool, error) {
++	// prefix to be used if the destination is a directory. The destPath returned in the following call only applies if the destination is not a directory.
++	destPathPrefix, err := CleanPathPrefix(destConn.Path)
+ 	if err != nil {
+-		return fmt.Errorf("error cleaning destination path: %w", err)
+-	}
+-	if !srcHasSlash {
+-		if !destHasSlash {
+-			destPath += fspath.Separator
+-		}
+-		destPath += fspath.Base(srcConn.Path)
+-	}
+-	destConn.Path = destPath
+-	destInfo, err := destClient.Stat(ctx, destConn)
+-	destExists := err == nil && !destInfo.NotFound
+-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+-		return fmt.Errorf("error getting destination file info: %w", err)
++		return false, fmt.Errorf("error cleaning destination path: %w", err)
+ 	}
++	destPathPrefix += fspath.Separator
+ 
+-	srcInfo, err := srcClient.Stat(ctx, srcConn)
++	_, destPath, srcInfo, err := DetermineCopyDestPath(ctx, srcConn, destConn, srcClient, destClient, opts)
+ 	if err != nil {
+-		return fmt.Errorf("error getting source file info: %w", err)
+-	}
+-	if destExists {
+-		if overwrite {
+-			err = destClient.Delete(ctx, destConn, true)
+-			if err != nil {
+-				return fmt.Errorf("error deleting conflicting destination file: %w", err)
+-			}
+-		} else if destInfo.IsDir && srcInfo.IsDir {
+-			if !merge {
+-				return fmt.Errorf("destination and source are both directories, neither merge nor overwrite specified: %v", destConn.GetFullURI())
+-			}
+-		} else {
+-			return fmt.Errorf("destination already exists, overwrite not specified: %v", destConn.GetFullURI())
+-		}
+-	}
+-	if err != nil {
+-		if !errors.Is(err, fs.ErrNotExist) {
+-			return err
+-		}
++		return false, err
+ 	}
++
+ 	log.Printf("Copying: %v -> %v", srcConn.GetFullURI(), destConn.GetFullURI())
+ 	readCtx, cancel := context.WithCancelCause(ctx)
+ 	defer cancel(nil)
+@@ -201,9 +110,9 @@ func PrefixCopyRemote(ctx context.Context, srcConn, destConn *connparse.Connecti
+ 		if singleFile && srcInfo.IsDir {
+ 			return fmt.Errorf("protocol error: source is a directory, but only a single file is being copied")
+ 		}
+-		fileName, err := CleanPathPrefix(fspath.Join(destPath, next.Name))
+-		if singleFile && !destHasSlash {
+-			fileName, err = CleanPathPrefix(destConn.Path)
++		fileName, err := CleanPathPrefix(fspath.Join(destPathPrefix, next.Name))
++		if singleFile {
++			fileName = destPath
+ 		}
+ 		if err != nil {
+ 			return fmt.Errorf("error cleaning path: %w", err)
+@@ -213,15 +122,70 @@ func PrefixCopyRemote(ctx context.Context, srcConn, destConn *connparse.Connecti
+ 	})
+ 	if err != nil {
+ 		cancel(err)
+-		return err
++		return false, err
++	}
++	return srcInfo.IsDir, nil
++}
++
++func DetermineCopyDestPath(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient, destClient fstype.FileShareClient, opts *wshrpc.FileCopyOpts) (srcPath, destPath string, srcInfo *wshrpc.FileInfo, err error) {
++	merge := opts != nil && opts.Merge
++	overwrite := opts != nil && opts.Overwrite
++	if overwrite && merge {
++		return "", "", nil, fmt.Errorf("cannot specify both overwrite and merge")
++	}
++
++	srcHasSlash := strings.HasSuffix(srcConn.Path, fspath.Separator)
++	srcPath = srcConn.Path
++	destHasSlash := strings.HasSuffix(destConn.Path, fspath.Separator)
++	destPath, err = CleanPathPrefix(destConn.Path)
++	if err != nil {
++		return "", "", nil, fmt.Errorf("error cleaning destination path: %w", err)
++	}
++
++	srcInfo, err = srcClient.Stat(ctx, srcConn)
++	if err != nil {
++		return "", "", nil, fmt.Errorf("error getting source file info: %w", err)
++	}
++	destInfo, err := destClient.Stat(ctx, destConn)
++	destExists := err == nil && !destInfo.NotFound
++	if err != nil && !errors.Is(err, fs.ErrNotExist) {
++		return "", "", nil, fmt.Errorf("error getting destination file info: %w", err)
++	}
++	originalDestPath := destPath
++	if !srcHasSlash {
++		if destInfo.IsDir || (!destExists && !destHasSlash && srcInfo.IsDir) {
++			destPath = fspath.Join(destPath, fspath.Base(srcConn.Path))
++		}
++	}
++	destConn.Path = destPath
++	if originalDestPath != destPath {
++		destInfo, err = destClient.Stat(ctx, destConn)
++		destExists = err == nil && !destInfo.NotFound
++		if err != nil && !errors.Is(err, fs.ErrNotExist) {
++			return "", "", nil, fmt.Errorf("error getting destination file info: %w", err)
++		}
++	}
++	if destExists {
++		if overwrite {
++			err = destClient.Delete(ctx, destConn, destInfo.IsDir)
++			if err != nil {
++				return "", "", nil, fmt.Errorf("error deleting conflicting destination file: %w", err)
++			}
++		} else if destInfo.IsDir && srcInfo.IsDir {
++			if !merge {
++				return "", "", nil, fmt.Errorf("destination and source are both directories, neither merge nor overwrite specified: %v", destConn.GetFullURI())
++			}
++		} else {
++			return "", "", nil, fmt.Errorf("destination already exists, overwrite not specified: %v", destConn.GetFullURI())
++		}
+ 	}
+-	return nil
++	return srcPath, destPath, srcInfo, nil
+ }
+ 
+ // CleanPathPrefix corrects paths for prefix filesystems (i.e. ones that don't have directories)
+ func CleanPathPrefix(path string) (string, error) {
+ 	if path == "" {
+-		return "", fmt.Errorf("path is empty")
++		return "", nil
+ 	}
+ 	if strings.HasPrefix(path, fspath.Separator) {
+ 		path = path[1:]
+diff --git a/pkg/remote/fileshare/pathtree/pathtree.go b/pkg/remote/fileshare/pathtree/pathtree.go
+index 5d4918f..f4dbb92 100644
+--- a/pkg/remote/fileshare/pathtree/pathtree.go
++++ b/pkg/remote/fileshare/pathtree/pathtree.go
+@@ -35,6 +35,7 @@ func NewTree(path string, delimiter string) *Tree {
+ 		log.Printf("Warning: multi-character delimiter '%s' may cause unexpected behavior", delimiter)
+ 	}
+ 	if path != "" && !strings.HasSuffix(path, delimiter) {
++		log.Printf("Warning: path '%s' does not end with delimiter '%s'", path, delimiter)
+ 		path += delimiter
+ 	}
+ 	return &Tree{
+@@ -60,6 +61,7 @@ func (t *Tree) Add(path string) {
+ 		relativePath = strings.TrimPrefix(path, t.RootPath)
+ 
+ 		// If the path is not a child of the root path, ignore it
++		log.Printf("relativePath: %s", relativePath)
+ 		if relativePath == path {
+ 			return
+ 		}
+@@ -68,6 +70,7 @@ func (t *Tree) Add(path string) {
+ 
+ 	// If the path is already in the tree, ignore it
+ 	if t.nodes[relativePath] != nil {
++		log.Printf("path already in tree: %s", relativePath)
+ 		return
+ 	}
+ 
+@@ -75,15 +78,18 @@ func (t *Tree) Add(path string) {
+ 	// Validate path components
+ 	for _, component := range components {
+ 		if component == "" || component == "." || component == ".." {
++			log.Printf("invalid path component: %s", component)
+ 			return // Skip invalid paths
+ 		}
+ 	}
+ 
+ 	// Quick check to see if the parent path is already in the tree, in which case we can skip the loop
+ 	if parent := t.tryAddToExistingParent(components); parent {
++		log.Printf("added to existing parent: %s", strings.Join(components, t.delimiter))
+ 		return
+ 	}
+ 
++	log.Printf("adding new path: %s", strings.Join(components, t.delimiter))
+ 	t.addNewPath(components)
+ }
+ 
+diff --git a/pkg/remote/fileshare/s3fs/s3fs.go b/pkg/remote/fileshare/s3fs/s3fs.go
+index aef9404..26c90d7 100644
+--- a/pkg/remote/fileshare/s3fs/s3fs.go
++++ b/pkg/remote/fileshare/s3fs/s3fs.go
+@@ -207,6 +207,7 @@ func (c S3Client) ReadTarStream(ctx context.Context, conn *connparse.Connection,
+ 			tarPathPrefix = bucket
+ 		}
+ 	} else if singleFile || includeDir {
++		log.Printf("singleFile or includeDir; tarPathPrefix: %v", tarPathPrefix)
+ 		// if we're including the directory itself, we need to remove the last part of the path
+ 		tarPathPrefix = fsutil.GetParentPathString(tarPathPrefix)
+ 	}
+@@ -295,6 +296,7 @@ func (c S3Client) ReadTarStream(ctx context.Context, conn *connparse.Connection,
+ 
+ 		// Walk the tree and write the tar entries
+ 		if err := tree.Walk(func(path string, numChildren int) error {
++			log.Printf("writing %v", path)
+ 			mapEntry, isFile := objMap[path]
+ 
+ 			// default vals assume entry is dir, since mapEntry might not exist
+@@ -644,20 +646,20 @@ func (c S3Client) Mkdir(ctx context.Context, conn *connparse.Connection) error {
+ }
+ 
+ func (c S3Client) MoveInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) error {
+-	err := c.CopyInternal(ctx, srcConn, destConn, opts)
++	isDir, err := c.CopyInternal(ctx, srcConn, destConn, opts)
+ 	if err != nil {
+ 		return err
+ 	}
+-	return c.Delete(ctx, srcConn, true)
++	return c.Delete(ctx, srcConn, isDir)
+ }
+ 
+-func (c S3Client) CopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient fstype.FileShareClient, opts *wshrpc.FileCopyOpts) error {
++func (c S3Client) CopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient fstype.FileShareClient, opts *wshrpc.FileCopyOpts) (bool, error) {
+ 	if srcConn.Scheme == connparse.ConnectionTypeS3 && destConn.Scheme == connparse.ConnectionTypeS3 {
+ 		return c.CopyInternal(ctx, srcConn, destConn, opts)
+ 	}
+ 	destBucket := destConn.Host
+ 	if destBucket == "" || destBucket == fspath.Separator {
+-		return fmt.Errorf("destination bucket must be specified")
++		return false, fmt.Errorf("destination bucket must be specified")
+ 	}
+ 	return fsutil.PrefixCopyRemote(ctx, srcConn, destConn, srcClient, c, func(bucket, path string, size int64, reader io.Reader) error {
+ 		_, err := c.client.PutObject(ctx, &s3.PutObjectInput{
+@@ -670,11 +672,11 @@ func (c S3Client) CopyRemote(ctx context.Context, srcConn, destConn *connparse.C
+ 	}, opts)
+ }
+ 
+-func (c S3Client) CopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) error {
++func (c S3Client) CopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) (bool, error) {
+ 	srcBucket := srcConn.Host
+ 	destBucket := destConn.Host
+ 	if srcBucket == "" || srcBucket == fspath.Separator || destBucket == "" || destBucket == fspath.Separator {
+-		return fmt.Errorf("source and destination bucket must be specified")
++		return false, fmt.Errorf("source and destination bucket must be specified")
+ 	}
+ 	return fsutil.PrefixCopyInternal(ctx, srcConn, destConn, c, opts, func(ctx context.Context, bucket, prefix string) ([]string, error) {
+ 		var entries []string
+@@ -697,66 +699,53 @@ func (c S3Client) CopyInternal(ctx context.Context, srcConn, destConn *connparse
+ 	})
+ }
+ 
+-func (c S3Client) listFilesPrefix(ctx context.Context, input *s3.ListObjectsV2Input, fileCallback func(*types.Object) (bool, error)) error {
+-	var err error
+-	var output *s3.ListObjectsV2Output
+-	objectPaginator := s3.NewListObjectsV2Paginator(c.client, input)
+-	for objectPaginator.HasMorePages() {
+-		output, err = objectPaginator.NextPage(ctx)
+-		if err != nil {
+-			var noBucket *types.NoSuchBucket
+-			if !awsconn.CheckAccessDeniedErr(&err) && errors.As(err, &noBucket) {
+-				err = noBucket
+-			}
+-			return err
+-		} else {
+-			for _, obj := range output.Contents {
+-				if cont, err := fileCallback(&obj); err != nil {
+-					return err
+-				} else if !cont {
+-					return nil
+-				}
+-			}
+-		}
+-	}
+-	return nil
+-}
+-
+ func (c S3Client) Delete(ctx context.Context, conn *connparse.Connection, recursive bool) error {
++	log.Printf("s3fs.Delete: %v", conn.GetFullURI())
+ 	bucket := conn.Host
+ 	objectKey := conn.Path
+ 	if bucket == "" || bucket == fspath.Separator {
++		log.Printf("Delete: bucket must be specified")
+ 		return errors.Join(errors.ErrUnsupported, fmt.Errorf("bucket must be specified"))
+ 	}
+ 	if objectKey == "" || objectKey == fspath.Separator {
++		log.Printf("Delete: object key must be specified")
+ 		return errors.Join(errors.ErrUnsupported, fmt.Errorf("object key must be specified"))
+ 	}
+ 	if recursive {
++		log.Printf("Deleting objects with prefix %v:%v", bucket, objectKey)
+ 		if !strings.HasSuffix(objectKey, fspath.Separator) {
+ 			objectKey = objectKey + fspath.Separator
+ 		}
+-		entries, err := c.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
++		objects := make([]types.ObjectIdentifier, 0)
++		err := c.listFilesPrefix(ctx, &s3.ListObjectsV2Input{
+ 			Bucket: aws.String(bucket),
+ 			Prefix: aws.String(objectKey),
++		}, func(obj *types.Object) (bool, error) {
++			log.Printf("Deleting object %v:%v", bucket, *obj.Key)
++			objects = append(objects, types.ObjectIdentifier{Key: obj.Key})
++			return true, nil
+ 		})
+ 		if err != nil {
++			log.Printf("Error listing objects: %v", err)
+ 			return err
+ 		}
+-		if len(entries.Contents) == 0 {
++		if len(objects) == 0 {
++			log.Printf("No objects found with prefix %v:%v", bucket, objectKey)
+ 			return nil
+ 		}
+-		objects := make([]types.ObjectIdentifier, 0, len(entries.Contents))
+-		for _, obj := range entries.Contents {
+-			objects = append(objects, types.ObjectIdentifier{Key: obj.Key})
+-		}
++		log.Printf("Deleting %d objects with prefix %v:%v", len(objects), bucket, objectKey)
+ 		_, err = c.client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+ 			Bucket: aws.String(bucket),
+ 			Delete: &types.Delete{
+ 				Objects: objects,
+ 			},
+ 		})
++		if err != nil {
++			log.Printf("Error deleting objects: %v", err)
++		}
+ 		return err
+ 	}
++	log.Printf("Deleting object %v:%v", bucket, objectKey)
+ 	_, err := c.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+ 		Bucket: aws.String(bucket),
+ 		Key:    aws.String(objectKey),
+@@ -764,6 +753,31 @@ func (c S3Client) Delete(ctx context.Context, conn *connparse.Connection, recurs
+ 	return err
+ }
+ 
++func (c S3Client) listFilesPrefix(ctx context.Context, input *s3.ListObjectsV2Input, fileCallback func(*types.Object) (bool, error)) error {
++	var err error
++	var output *s3.ListObjectsV2Output
++	objectPaginator := s3.NewListObjectsV2Paginator(c.client, input)
++	for objectPaginator.HasMorePages() {
++		output, err = objectPaginator.NextPage(ctx)
++		if err != nil {
++			var noBucket *types.NoSuchBucket
++			if !awsconn.CheckAccessDeniedErr(&err) && errors.As(err, &noBucket) {
++				err = noBucket
++			}
++			return err
++		} else {
++			for _, obj := range output.Contents {
++				if cont, err := fileCallback(&obj); err != nil {
++					return err
++				} else if !cont {
++					return nil
++				}
++			}
++		}
++	}
++	return nil
++}
++
+ func (c S3Client) Join(ctx context.Context, conn *connparse.Connection, parts ...string) (*wshrpc.FileInfo, error) {
+ 	var joinParts []string
+ 	if conn.Path == "" || conn.Path == fspath.Separator {
+diff --git a/pkg/remote/fileshare/wavefs/wavefs.go b/pkg/remote/fileshare/wavefs/wavefs.go
+index b30c4ba..fd372bd 100644
+--- a/pkg/remote/fileshare/wavefs/wavefs.go
++++ b/pkg/remote/fileshare/wavefs/wavefs.go
+@@ -422,16 +422,17 @@ func (c WaveClient) MoveInternal(ctx context.Context, srcConn, destConn *connpar
+ 	if srcConn.Host != destConn.Host {
+ 		return fmt.Errorf("move internal, src and dest hosts do not match")
+ 	}
+-	if err := c.CopyInternal(ctx, srcConn, destConn, opts); err != nil {
++	isDir, err := c.CopyInternal(ctx, srcConn, destConn, opts)
++	if err != nil {
+ 		return fmt.Errorf("error copying blockfile: %w", err)
+ 	}
+-	if err := c.Delete(ctx, srcConn, opts.Recursive); err != nil {
++	if err := c.Delete(ctx, srcConn, isDir); err != nil {
+ 		return fmt.Errorf("error deleting blockfile: %w", err)
+ 	}
+ 	return nil
+ }
+ 
+-func (c WaveClient) CopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) error {
++func (c WaveClient) CopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) (bool, error) {
+ 	return fsutil.PrefixCopyInternal(ctx, srcConn, destConn, c, opts, func(ctx context.Context, zoneId, prefix string) ([]string, error) {
+ 		entryList := make([]string, 0)
+ 		if err := listFilesPrefix(ctx, zoneId, prefix, func(wf *filestore.WaveFile) error {
+@@ -466,13 +467,13 @@ func (c WaveClient) CopyInternal(ctx context.Context, srcConn, destConn *connpar
+ 	})
+ }
+ 
+-func (c WaveClient) CopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient fstype.FileShareClient, opts *wshrpc.FileCopyOpts) error {
++func (c WaveClient) CopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient fstype.FileShareClient, opts *wshrpc.FileCopyOpts) (bool, error) {
+ 	if srcConn.Scheme == connparse.ConnectionTypeWave && destConn.Scheme == connparse.ConnectionTypeWave {
+ 		return c.CopyInternal(ctx, srcConn, destConn, opts)
+ 	}
+ 	zoneId := destConn.Host
+ 	if zoneId == "" {
+-		return fmt.Errorf("zoneid not found in connection")
++		return false, fmt.Errorf("zoneid not found in connection")
+ 	}
+ 	return fsutil.PrefixCopyRemote(ctx, srcConn, destConn, srcClient, c, func(zoneId, path string, size int64, reader io.Reader) error {
+ 		dataBuf := make([]byte, size)
+diff --git a/pkg/remote/fileshare/wshfs/wshfs.go b/pkg/remote/fileshare/wshfs/wshfs.go
+index ae0930e..41dfdd1 100644
+--- a/pkg/remote/fileshare/wshfs/wshfs.go
++++ b/pkg/remote/fileshare/wshfs/wshfs.go
+@@ -114,11 +114,11 @@ func (c WshClient) MoveInternal(ctx context.Context, srcConn, destConn *connpars
+ 	return wshclient.RemoteFileMoveCommand(RpcClient, wshrpc.CommandFileCopyData{SrcUri: srcConn.GetFullURI(), DestUri: destConn.GetFullURI(), Opts: opts}, &wshrpc.RpcOpts{Route: wshutil.MakeConnectionRouteId(destConn.Host), Timeout: timeout})
+ }
+ 
+-func (c WshClient) CopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, _ fstype.FileShareClient, opts *wshrpc.FileCopyOpts) error {
++func (c WshClient) CopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, _ fstype.FileShareClient, opts *wshrpc.FileCopyOpts) (bool, error) {
+ 	return c.CopyInternal(ctx, srcConn, destConn, opts)
+ }
+ 
+-func (c WshClient) CopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) error {
++func (c WshClient) CopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) (bool, error) {
+ 	if opts == nil {
+ 		opts = &wshrpc.FileCopyOpts{}
+ 	}
+diff --git a/pkg/wshrpc/wshclient/wshclient.go b/pkg/wshrpc/wshclient/wshclient.go
+index 1ded90d..243065b 100644
+--- a/pkg/wshrpc/wshclient/wshclient.go
++++ b/pkg/wshrpc/wshclient/wshclient.go
+@@ -356,9 +356,9 @@ func RecordTEventCommand(w *wshutil.WshRpc, data telemetrydata.TEvent, opts *wsh
+ }
+ 
+ // command "remotefilecopy", wshserver.RemoteFileCopyCommand
+-func RemoteFileCopyCommand(w *wshutil.WshRpc, data wshrpc.CommandFileCopyData, opts *wshrpc.RpcOpts) error {
+-	_, err := sendRpcRequestCallHelper[any](w, "remotefilecopy", data, opts)
+-	return err
++func RemoteFileCopyCommand(w *wshutil.WshRpc, data wshrpc.CommandFileCopyData, opts *wshrpc.RpcOpts) (bool, error) {
++	resp, err := sendRpcRequestCallHelper[bool](w, "remotefilecopy", data, opts)
++	return resp, err
+ }
+ 
+ // command "remotefiledelete", wshserver.RemoteFileDeleteCommand
+diff --git a/pkg/wshrpc/wshremote/wshremote.go b/pkg/wshrpc/wshremote/wshremote.go
+index da05953..4b83fa7 100644
+--- a/pkg/wshrpc/wshremote/wshremote.go
++++ b/pkg/wshrpc/wshremote/wshremote.go
+@@ -306,7 +306,7 @@ func (impl *ServerImpl) RemoteTarStreamCommand(ctx context.Context, data wshrpc.
+ 	return rtn
+ }
+ 
+-func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.CommandFileCopyData) error {
++func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.CommandFileCopyData) (bool, error) {
+ 	log.Printf("RemoteFileCopyCommand: src=%s, dest=%s\n", data.SrcUri, data.DestUri)
+ 	opts := data.Opts
+ 	if opts == nil {
+@@ -319,13 +319,13 @@ func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.C
+ 
+ 	destConn, err := connparse.ParseURIAndReplaceCurrentHost(ctx, destUri)
+ 	if err != nil {
+-		return fmt.Errorf("cannot parse destination URI %q: %w", srcUri, err)
++		return false, fmt.Errorf("cannot parse destination URI %q: %w", srcUri, err)
+ 	}
+ 	destPathCleaned := filepath.Clean(wavebase.ExpandHomeDirSafe(destConn.Path))
+ 	destinfo, err := os.Stat(destPathCleaned)
+ 	if err != nil {
+ 		if !errors.Is(err, fs.ErrNotExist) {
+-			return fmt.Errorf("cannot stat destination %q: %w", destPathCleaned, err)
++			return false, fmt.Errorf("cannot stat destination %q: %w", destPathCleaned, err)
+ 		}
+ 	}
+ 
+@@ -335,17 +335,17 @@ func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.C
+ 
+ 	if destExists && !destIsDir {
+ 		if !overwrite {
+-			return fmt.Errorf("file already exists at destination %q, use overwrite option", destPathCleaned)
++			return false, fmt.Errorf("file already exists at destination %q, use overwrite option", destPathCleaned)
+ 		} else {
+ 			err := os.Remove(destPathCleaned)
+ 			if err != nil {
+-				return fmt.Errorf("cannot remove file %q: %w", destPathCleaned, err)
++				return false, fmt.Errorf("cannot remove file %q: %w", destPathCleaned, err)
+ 			}
+ 		}
+ 	}
+ 	srcConn, err := connparse.ParseURIAndReplaceCurrentHost(ctx, srcUri)
+ 	if err != nil {
+-		return fmt.Errorf("cannot parse source URI %q: %w", srcUri, err)
++		return false, fmt.Errorf("cannot parse source URI %q: %w", srcUri, err)
+ 	}
+ 
+ 	copyFileFunc := func(path string, finfo fs.FileInfo, srcFile io.Reader) (int64, error) {
+@@ -417,15 +417,18 @@ func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.C
+ 		return finfo.Size(), nil
+ 	}
+ 
++	srcIsDir := false
++
+ 	if srcConn.Host == destConn.Host {
+ 		srcPathCleaned := filepath.Clean(wavebase.ExpandHomeDirSafe(srcConn.Path))
+ 
+ 		srcFileStat, err := os.Stat(srcPathCleaned)
+ 		if err != nil {
+-			return fmt.Errorf("cannot stat file %q: %w", srcPathCleaned, err)
++			return false, fmt.Errorf("cannot stat file %q: %w", srcPathCleaned, err)
+ 		}
+ 
+ 		if srcFileStat.IsDir() {
++			srcIsDir = true
+ 			var srcPathPrefix string
+ 			if destIsDir {
+ 				srcPathPrefix = filepath.Dir(srcPathCleaned)
+@@ -450,12 +453,12 @@ func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.C
+ 				return err
+ 			})
+ 			if err != nil {
+-				return fmt.Errorf("cannot copy %q to %q: %w", srcUri, destUri, err)
++				return false, fmt.Errorf("cannot copy %q to %q: %w", srcUri, destUri, err)
+ 			}
+ 		} else {
+ 			file, err := os.Open(srcPathCleaned)
+ 			if err != nil {
+-				return fmt.Errorf("cannot open file %q: %w", srcPathCleaned, err)
++				return false, fmt.Errorf("cannot open file %q: %w", srcPathCleaned, err)
+ 			}
+ 			defer utilfn.GracefulClose(file, "RemoteFileCopyCommand", srcPathCleaned)
+ 			var destFilePath string
+@@ -466,7 +469,7 @@ func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.C
+ 			}
+ 			_, err = copyFileFunc(destFilePath, srcFileStat, file)
+ 			if err != nil {
+-				return fmt.Errorf("cannot copy %q to %q: %w", srcUri, destUri, err)
++				return false, fmt.Errorf("cannot copy %q to %q: %w", srcUri, destUri, err)
+ 			}
+ 		}
+ 	} else {
+@@ -487,6 +490,7 @@ func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.C
+ 			numFiles++
+ 			nextpath := filepath.Join(destPathCleaned, next.Name)
+ 			log.Printf("RemoteFileCopyCommand: copying %q to %q\n", next.Name, nextpath)
++			srcIsDir = !singleFile
+ 			if singleFile && !destHasSlash {
+ 				// custom flag to indicate that the source is a single file, not a directory the contents of a directory
+ 				nextpath = destPathCleaned
+@@ -500,7 +504,7 @@ func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.C
+ 			return nil
+ 		})
+ 		if err != nil {
+-			return fmt.Errorf("cannot copy %q to %q: %w", srcUri, destUri, err)
++			return false, fmt.Errorf("cannot copy %q to %q: %w", srcUri, destUri, err)
+ 		}
+ 		totalTime := time.Since(copyStart).Seconds()
+ 		totalMegaBytes := float64(totalBytes) / 1024 / 1024
+@@ -510,7 +514,7 @@ func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.C
+ 		}
+ 		log.Printf("RemoteFileCopyCommand: done; %d files copied in %.3fs, total of %.4f MB, %.2f MB/s, %d files skipped\n", numFiles, totalTime, totalMegaBytes, rate, numSkipped)
+ 	}
+-	return nil
++	return srcIsDir, nil
+ }
+ 
+ func (impl *ServerImpl) RemoteListEntriesCommand(ctx context.Context, data wshrpc.CommandRemoteListEntriesData) chan wshrpc.RespOrErrorUnion[wshrpc.CommandRemoteListEntriesRtnData] {
+diff --git a/pkg/wshrpc/wshrpctypes.go b/pkg/wshrpc/wshrpctypes.go
+index cc4ef1e..00be058 100644
+--- a/pkg/wshrpc/wshrpctypes.go
++++ b/pkg/wshrpc/wshrpctypes.go
+@@ -228,7 +228,7 @@ type WshRpcInterface interface {
+ 	// remotes
+ 	RemoteStreamFileCommand(ctx context.Context, data CommandRemoteStreamFileData) chan RespOrErrorUnion[FileData]
+ 	RemoteTarStreamCommand(ctx context.Context, data CommandRemoteStreamTarData) <-chan RespOrErrorUnion[iochantypes.Packet]
+-	RemoteFileCopyCommand(ctx context.Context, data CommandFileCopyData) error
++	RemoteFileCopyCommand(ctx context.Context, data CommandFileCopyData) (bool, error)
+ 	RemoteListEntriesCommand(ctx context.Context, data CommandRemoteListEntriesData) chan RespOrErrorUnion[CommandRemoteListEntriesRtnData]
+ 	RemoteFileInfoCommand(ctx context.Context, path string) (*FileInfo, error)
+ 	RemoteFileTouchCommand(ctx context.Context, path string) error
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `frontend/app/store/wshclientapi.ts` (at 4b7637fb17fb)
+```
+    1 | // Copyright 2025, Command Line Inc.
+    2 | // SPDX-License-Identifier: Apache-2.0
+    3 | 
+    4 | // generated by cmd/generate/main-generatets.go
+    5 | 
+    6 | import { WshClient } from "./wshclient";
+    7 | 
+    8 | // WshServerCommandToDeclMap
+    9 | class RpcApiType {
+   10 |     // command "activity" [call]
+   11 |     ActivityCommand(client: WshClient, data: ActivityUpdate, opts?: RpcOpts): Promise<void> {
+   12 |         return client.wshRpcCall("activity", data, opts);
+   13 |     }
+   14 | 
+   15 |     // command "aisendmessage" [call]
+   16 |     AiSendMessageCommand(client: WshClient, data: AiMessageData, opts?: RpcOpts): Promise<void> {
+   17 |         return client.wshRpcCall("aisendmessage", data, opts);
+   18 |     }
+   19 | 
+   20 |     // command "authenticate" [call]
+   21 |     AuthenticateCommand(client: WshClient, data: string, opts?: RpcOpts): Promise<CommandAuthenticateRtnData> {
+   22 |         return client.wshRpcCall("authenticate", data, opts);
+   23 |     }
+   24 | 
+   25 |     // command "authenticatetoken" [call]
+   26 |     AuthenticateTokenCommand(client: WshClient, data: CommandAuthenticateTokenData, opts?: RpcOpts): Promise<CommandAuthenticateRtnData> {
+   27 |         return client.wshRpcCall("authenticatetoken", data, opts);
+   28 |     }
+   29 | 
+   30 |     // command "blockinfo" [call]
+   31 |     BlockInfoCommand(client: WshClient, data: string, opts?: RpcOpts): Promise<BlockInfoData> {
+   32 |         return client.wshRpcCall("blockinfo", data, opts);
+   33 |     }
+   34 | 
+   35 |     // command "connconnect" [call]
+   36 |     ConnConnectCommand(client: WshClient, data: ConnRequest, opts?: RpcOpts): Promise<void> {
+   37 |         return client.wshRpcCall("connconnect", data, opts);
+   38 |     }
+   39 | 
+   40 |     // command "conndisconnect" [call]
+   41 |     ConnDisconnectCommand(client: WshClient, data: string, opts?: RpcOpts): Promise<void> {
+   42 |         return client.wshRpcCall("conndisconnect", data, opts);
+   43 |     }
+   44 | 
+   45 |     // command "connensure" [call]
+   46 |     ConnEnsureCommand(client: WshClient, data: ConnExtData, opts?: RpcOpts): Promise<void> {
+   47 |         return client.wshRpcCall("connensure", data, opts);
+   48 |     }
+   49 | 
+   50 |     // command "connlist" [call]
+   51 |     ConnListCommand(client: WshClient, opts?: RpcOpts): Promise<string[]> {
+   52 |         return client.wshRpcCall("connlist", null, opts);
+   53 |     }
+   54 | 
+   55 |     // command "connlistaws" [call]
+   56 |     ConnListAWSCommand(client: WshClient, opts?: RpcOpts): Promise<string[]> {
+   57 |         return client.wshRpcCall("connlistaws", null, opts);
+   58 |     }
+   59 | 
+   60 |     // command "connreinstallwsh" [call]
+   61 |     ConnReinstallWshCommand(client: WshClient, data: ConnExtData, opts?: RpcOpts): Promise<void> {
+   62 |         return client.wshRpcCall("connreinstallwsh", data, opts);
+   63 |     }
+   64 | 
+   65 |     // command "connstatus" [call]
+   66 |     ConnStatusCommand(client: WshClient, opts?: RpcOpts): Promise<ConnStatus[]> {
+   67 |         return client.wshRpcCall("connstatus", null, opts);
+   68 |     }
+   69 | 
+   70 |     // command "connupdatewsh" [call]
+   71 |     ConnUpdateWshCommand(client: WshClient, data: RemoteInfo, opts?: RpcOpts): Promise<boolean> {
+   72 |         return client.wshRpcCall("connupdatewsh", data, opts);
+   73 |     }
+   74 | 
+   75 |     // command "controllerappendoutput" [call]
+   76 |     ControllerAppendOutputCommand(client: WshClient, data: CommandControllerAppendOutputData, opts?: RpcOpts): Promise<void> {
+   77 |         return client.wshRpcCall("controllerappendoutput", data, opts);
+   78 |     }
+   79 | 
+   80 |     // command "controllerinput" [call]
+   81 |     ControllerInputCommand(client: WshClient, data: CommandBlockInputData, opts?: RpcOpts): Promise<void> {
+   82 |         return client.wshRpcCall("controllerinput", data, opts);
+   83 |     }
+   84 | 
+   85 |     // command "controllerresync" [call]
+   86 |     ControllerResyncCommand(client: WshClient, data: CommandControllerResyncData, opts?: RpcOpts): Promise<void> {
+   87 |         return client.wshRpcCall("controllerresync", data, opts);
+   88 |     }
+   89 | 
+   90 |     // command "controllerstop" [call]
+   91 |     ControllerStopCommand(client: WshClient, data: string, opts?: RpcOpts): Promise<void> {
+   92 |         return client.wshRpcCall("controllerstop", data, opts);
+   93 |     }
+   94 | 
+   95 |     // command "createblock" [call]
+   96 |     CreateBlockCommand(client: WshClient, data: CommandCreateBlockData, opts?: RpcOpts): Promise<ORef> {
+   97 |         return client.wshRpcCall("createblock", data, opts);
+   98 |     }
+   99 | 
+  100 |     // command "createsubblock" [call]
+  101 |     CreateSubBlockCommand(client: WshClient, data: CommandCreateSubBlockData, opts?: RpcOpts): Promise<ORef> {
+  102 |         return client.wshRpcCall("createsubblock", data, opts);
+  103 |     }
+  104 | 
+  105 |     // command "deleteblock" [call]
+  106 |     DeleteBlockCommand(client: WshClient, data: CommandDeleteBlockData, opts?: RpcOpts): Promise<void> {
+  107 |         return client.wshRpcCall("deleteblock", data, opts);
+  108 |     }
+  109 | 
+  110 |     // command "deletesubblock" [call]
+  111 |     DeleteSubBlockCommand(client: WshClient, data: CommandDeleteBlockData, opts?: RpcOpts): Promise<void> {
+  112 |         return client.wshRpcCall("deletesubblock", data, opts);
+  113 |     }
+  114 | 
+  115 |     // command "dismisswshfail" [call]
+  116 |     DismissWshFailCommand(client: WshClient, data: string, opts?: RpcOpts): Promise<void> {
+  117 |         return client.wshRpcCall("dismisswshfail", data, opts);
+  118 |     }
+  119 | 
+  120 |     // command "dispose" [call]
+  121 |     DisposeCommand(client: WshClient, data: CommandDisposeData, opts?: RpcOpts): Promise<void> {
+  122 |         return client.wshRpcCall("dispose", data, opts);
+  123 |     }
+  124 | 
+  125 |     // command "disposesuggestions" [call]
+  126 |     DisposeSuggestionsCommand(client: WshClient, data: string, opts?: RpcOpts): Promise<void> {
+  127 |         return client.wshRpcCall("disposesuggestions", data, opts);
+  128 |     }
+  129 | 
+  130 |     // command "eventpublish" [call]
+  131 |     EventPublishCommand(client: WshClient, data: WaveEvent, opts?: RpcOpts): Promise<void> {
+  132 |         return client.wshRpcCall("eventpublish", data, opts);
+  133 |     }
+  134 | 
+  135 |     // command "eventreadhistory" [call]
+  136 |     EventReadHistoryCommand(client: WshClient, data: CommandEventReadHistoryData, opts?: RpcOpts): Promise<WaveEvent[]> {
+  137 |         return client.wshRpcCall("eventreadhistory", data, opts);
+  138 |     }
+  139 | 
+  140 |     // command "eventrecv" [call]
+  141 |     EventRecvCommand(client: WshClient, data: WaveEvent, opts?: RpcOpts): Promise<void> {
+  142 |         return client.wshRpcCall("eventrecv", data, opts);
+  143 |     }
+  144 | 
+  145 |     // command "eventsub" [call]
+  146 |     EventSubCommand(client: WshClient, data: SubscriptionRequest, opts?: RpcOpts): Promise<void> {
+  147 |         return client.wshRpcCall("eventsub", data, opts);
+  148 |     }
+  149 | 
+  150 |     // command "eventunsub" [call]
+  151 |     EventUnsubCommand(client: WshClient, data: string, opts?: RpcOpts): Promise<void> {
+  152 |         return client.wshRpcCall("eventunsub", data, opts);
+  153 |     }
+  154 | 
+  155 |     // command "eventunsuball" [call]
+  156 |     EventUnsubAllCommand(client: WshClient, opts?: RpcOpts): Promise<void> {
+  157 |         return client.wshRpcCall("eventunsuball", null, opts);
+  158 |     }
+  159 | 
+  160 |     // command "fetchsuggestions" [call]
+  161 |     FetchSuggestionsCommand(client: WshClient, data: FetchSuggestionsData, opts?: RpcOpts): Promise<FetchSuggestionsResponse> {
+  162 |         return client.wshRpcCall("fetchsuggestions", data, opts);
+  163 |     }
+  164 | 
+  165 |     // command "fileappend" [call]
+  166 |     FileAppendCommand(client: WshClient, data: FileData, opts?: RpcOpts): Promise<void> {
+  167 |         return client.wshRpcCall("fileappend", data, opts);
+  168 |     }
+  169 | 
+  170 |     // command "fileappendijson" [call]
+  171 |     FileAppendIJsonCommand(client: WshClient, data: CommandAppendIJsonData, opts?: RpcOpts): Promise<void> {
+  172 |         return client.wshRpcCall("fileappendijson", data, opts);
+  173 |     }
+  174 | 
+  175 |     // command "filecopy" [call]
+  176 |     FileCopyCommand(client: WshClient, data: CommandFileCopyData, opts?: RpcOpts): Promise<void> {
+  177 |         return client.wshRpcCall("filecopy", data, opts);
+  178 |     }
+  179 | 
+  180 |     // command "filecreate" [call]
+  181 |     FileCreateCommand(client: WshClient, data: FileData, opts?: RpcOpts): Promise<void> {
+  182 |         return client.wshRpcCall("filecreate", data, opts);
+  183 |     }
+  184 | 
+  185 |     // command "filedelete" [call]
+  186 |     FileDeleteCommand(client: WshClient, data: CommandDeleteFileData, opts?: RpcOpts): Promise<void> {
+  187 |         return client.wshRpcCall("filedelete", data, opts);
+  188 |     }
+  189 | 
+  190 |     // command "fileinfo" [call]
+  191 |     FileInfoCommand(client: WshClient, data: FileData, opts?: RpcOpts): Promise<FileInfo> {
+  192 |         return client.wshRpcCall("fileinfo", data, opts);
+  193 |     }
+  194 | 
+  195 |     // command "filejoin" [call]
+  196 |     FileJoinCommand(client: WshClient, data: string[], opts?: RpcOpts): Promise<FileInfo> {
+  197 |         return client.wshRpcCall("filejoin", data, opts);
+  198 |     }
+  199 | 
+  200 |     // command "filelist" [call]
+  201 |     FileListCommand(client: WshClient, data: FileListData, opts?: RpcOpts): Promise<FileInfo[]> {
+  202 |         return client.wshRpcCall("filelist", data, opts);
+  203 |     }
+  204 | 
+  205 |     // command "fileliststream" [responsestream]
+  206 | 	FileListStreamCommand(client: WshClient, data: FileListData, opts?: RpcOpts): AsyncGenerator<CommandRemoteListEntriesRtnData, void, boolean> {
+  207 |         return client.wshRpcStream("fileliststream", data, opts);
+  208 |     }
+  209 | 
+  210 |     // command "filemkdir" [call]
+  211 |     FileMkdirCommand(client: WshClient, data: FileData, opts?: RpcOpts): Promise<void> {
+  212 |         return client.wshRpcCall("filemkdir", data, opts);
+  213 |     }
+  214 | 
+  215 |     // command "filemove" [call]
+  216 |     FileMoveCommand(client: WshClient, data: CommandFileCopyData, opts?: RpcOpts): Promise<void> {
+  217 |         return client.wshRpcCall("filemove", data, opts);
+  218 |     }
+  219 | 
+  220 |     // command "fileread" [call]
+  221 |     FileReadCommand(client: WshClient, data: FileData, opts?: RpcOpts): Promise<FileData> {
+  222 |         return client.wshRpcCall("fileread", data, opts);
+  223 |     }
+  224 | 
+  225 |     // command "filereadstream" [responsestream]
+  226 | 	FileReadStreamCommand(client: WshClient, data: FileData, opts?: RpcOpts): AsyncGenerator<FileData, void, boolean> {
+  227 |         return client.wshRpcStream("filereadstream", data, opts);
+  228 |     }
+  229 | 
+  230 |     // command "filesharecapability" [call]
+  231 |     FileShareCapabilityCommand(client: WshClient, data: string, opts?: RpcOpts): Promise<FileShareCapability> {
+  232 |         return client.wshRpcCall("filesharecapability", data, opts);
+  233 |     }
+  234 | 
+  235 |     // command "filestreamtar" [responsestream]
+  236 | 	FileStreamTarCommand(client: WshClient, data: CommandRemoteStreamTarData, opts?: RpcOpts): AsyncGenerator<Packet, void, boolean> {
+  237 |         return client.wshRpcStream("filestreamtar", data, opts);
+  238 |     }
+  239 | 
+  240 |     // command "filewrite" [call]
+  241 |     FileWriteCommand(client: WshClient, data: FileData, opts?: RpcOpts): Promise<void> {
+  242 |         return client.wshRpcCall("filewrite", data, opts);
+  243 |     }
+  244 | 
+  245 |     // command "focuswindow" [call]
+  246 |     FocusWindowCommand(client: WshClient, data: string, opts?: RpcOpts): Promise<void> {
+  247 |         return client.wshRpcCall("focuswindow", data, opts);
+  248 |     }
+  249 | 
+  250 |     // command "getfullconfig" [call]
+  251 |     GetFullConfigCommand(client: WshClient, opts?: RpcOpts): Promise<FullConfigType> {
+  252 |         return client.wshRpcCall("getfullconfig", null, opts);
+  253 |     }
+  254 | 
+  255 |     // command "getmeta" [call]
+  256 |     GetMetaCommand(client: WshClient, data: CommandGetMetaData, opts?: RpcOpts): Promise<MetaType> {
+  257 |         return client.wshRpcCall("getmeta", data, opts);
+  258 |     }
+  259 | 
+  260 |     // command "gettab" [call]
+  261 |     GetTabCommand(client: WshClient, data: string, opts?: RpcOpts): Promise<Tab> {
+  262 |         return client.wshRpcCall("gettab", data, opts);
+  263 |     }
+  264 | 
+  265 |     // command "getupdatechannel" [call]
+  266 |     GetUpdateChannelCommand(client: WshClient, opts?: RpcOpts): Promise<string> {
+  267 |         return client.wshRpcCall("getupdatechannel", null, opts);
+  268 |     }
+  269 | 
+  270 |     // command "getvar" [call]
+  271 |     GetVarCommand(client: WshClient, data: CommandVarData, opts?: RpcOpts): Promise<CommandVarResponseData> {
+  272 |         return client.wshRpcCall("getvar", data, opts);
+  273 |     }
+  274 | 
+  275 |     // command "message" [call]
+  276 |     MessageCommand(client: WshClient, data: CommandMessageData, opts?: RpcOpts): Promise<void> {
+  277 |         return client.wshRpcCall("message", data, opts);
+  278 |     }
+  279 | 
+  280 |     // command "notify" [call]
+  281 |     NotifyCommand(client: WshClient, data: WaveNotificationOptions, opts?: RpcOpts): Promise<void> {
+  282 |         return client.wshRpcCall("notify", data, opts);
+  283 |     }
+  284 | 
+  285 |     // command "path" [call]
+  286 |     PathCommand(client: WshClient, data: PathCommandData, opts?: RpcOpts): Promise<string> {
+  287 |         return client.wshRpcCall("path", data, opts);
+  288 |     }
+  289 | 
+  290 |     // command "recordtevent" [call]
+  291 |     RecordTEventCommand(client: WshClient, data: TEvent, opts?: RpcOpts): Promise<void> {
+  292 |         return client.wshRpcCall("recordtevent", data, opts);
+  293 |     }
+  294 | 
+  295 |     // command "remotefilecopy" [call]
+  296 |     RemoteFileCopyCommand(client: WshClient, data: CommandFileCopyData, opts?: RpcOpts): Promise<boolean> {
+  297 |         return client.wshRpcCall("remotefilecopy", data, opts);
+  298 |     }
+  299 | 
+  300 |     // command "remotefiledelete" [call]
+  301 |     RemoteFileDeleteCommand(client: WshClient, data: CommandDeleteFileData, opts?: RpcOpts): Promise<void> {
+  302 |         return client.wshRpcCall("remotefiledelete", data, opts);
+  303 |     }
+  304 | 
+  305 |     // command "remotefileinfo" [call]
+  306 |     RemoteFileInfoCommand(client: WshClient, data: string, opts?: RpcOpts): Promise<FileInfo> {
+  307 |         return client.wshRpcCall("remotefileinfo", data, opts);
+  308 |     }
+  309 | 
+  310 |     // command "remotefilejoin" [call]
+  311 |     RemoteFileJoinCommand(client: WshClient, data: string[], opts?: RpcOpts): Promise<FileInfo> {
+  312 |         return client.wshRpcCall("remotefilejoin", data, opts);
+  313 |     }
+  314 | 
+  315 |     // command "remotefilemove" [call]
+  316 |     RemoteFileMoveCommand(client: WshClient, data: CommandFileCopyData, opts?: RpcOpts): Promise<void> {
+  317 |         return client.wshRpcCall("remotefilemove", data, opts);
+  318 |     }
+  319 | 
+  320 |     // command "remotefiletouch" [call]
+  321 |     RemoteFileTouchCommand(client: WshClient, data: string, opts?: RpcOpts): Promise<void> {
+  322 |         return client.wshRpcCall("remotefiletouch", data, opts);
+  323 |     }
+  324 | 
+  325 |     // command "remotegetinfo" [call]
+  326 |     RemoteGetInfoCommand(client: WshClient, opts?: RpcOpts): Promise<RemoteInfo> {
+  327 |         return client.wshRpcCall("remotegetinfo", null, opts);
+  328 |     }
+  329 | 
+  330 |     // command "remoteinstallrcfiles" [call]
+  331 |     RemoteInstallRcFilesCommand(client: WshClient, opts?: RpcOpts): Promise<void> {
+  332 |         return client.wshRpcCall("remoteinstallrcfiles", null, opts);
+  333 |     }
+  334 | 
+  335 |     // command "remotelistentries" [responsestream]
+  336 | 	RemoteListEntriesCommand(client: WshClient, data: CommandRemoteListEntriesData, opts?: RpcOpts): AsyncGenerator<CommandRemoteListEntriesRtnData, void, boolean> {
+  337 |         return client.wshRpcStream("remotelistentries", data, opts);
+  338 |     }
+  339 | 
+  340 |     // command "remotemkdir" [call]
+  341 |     RemoteMkdirCommand(client: WshClient, data: string, opts?: RpcOpts): Promise<void> {
+  342 |         return client.wshRpcCall("remotemkdir", data, opts);
+  343 |     }
+  344 | 
+  345 |     // command "remotestreamcpudata" [responsestream]
+  346 | 	RemoteStreamCpuDataCommand(client: WshClient, opts?: RpcOpts): AsyncGenerator<TimeSeriesData, void, boolean> {
+  347 |         return client.wshRpcStream("remotestreamcpudata", null, opts);
+  348 |     }
+  349 | 
+  350 |     // command "remotestreamfile" [responsestream]
+  351 | 	RemoteStreamFileCommand(client: WshClient, data: CommandRemoteStreamFileData, opts?: RpcOpts): AsyncGenerator<FileData, void, boolean> {
+  352 |         return client.wshRpcStream("remotestreamfile", data, opts);
+  353 |     }
+  354 | 
+  355 |     // command "remotetarstream" [responsestream]
+  356 | 	RemoteTarStreamCommand(client: WshClient, data: CommandRemoteStreamTarData, opts?: RpcOpts): AsyncGenerator<Packet, void, boolean> {
+  357 |         return client.wshRpcStream("remotetarstream", data, opts);
+  358 |     }
+  359 | 
+  360 |     // command "remotewritefile" [call]
+  361 |     RemoteWriteFileCommand(client: WshClient, data: FileData, opts?: RpcOpts): Promise<void> {
+  362 |         return client.wshRpcCall("remotewritefile", data, opts);
+  363 |     }
+  364 | 
+  365 |     // command "resolveids" [call]
+  366 |     ResolveIdsCommand(client: WshClient, data: CommandResolveIdsData, opts?: RpcOpts): Promise<CommandResolveIdsRtnData> {
+  367 |         return client.wshRpcCall("resolveids", data, opts);
+  368 |     }
+  369 | 
+  370 |     // command "routeannounce" [call]
+  371 |     RouteAnnounceCommand(client: WshClient, opts?: RpcOpts): Promise<void> {
+  372 |         return client.wshRpcCall("routeannounce", null, opts);
+  373 |     }
+  374 | 
+  375 |     // command "routeunannounce" [call]
+  376 |     RouteUnannounceCommand(client: WshClient, opts?: RpcOpts): Promise<void> {
+  377 |         return client.wshRpcCall("routeunannounce", null, opts);
+  378 |     }
+  379 | 
+  380 |     // command "sendtelemetry" [call]
+  381 |     SendTelemetryCommand(client: WshClient, opts?: RpcOpts): Promise<void> {
+  382 |         return client.wshRpcCall("sendtelemetry", null, opts);
+  383 |     }
+  384 | 
+  385 |     // command "setconfig" [call]
+  386 |     SetConfigCommand(client: WshClient, data: SettingsType, opts?: RpcOpts): Promise<void> {
+  387 |         return client.wshRpcCall("setconfig", data, opts);
+  388 |     }
+  389 | 
+  390 |     // command "setconnectionsconfig" [call]
+  391 |     SetConnectionsConfigCommand(client: WshClient, data: ConnConfigRequest, opts?: RpcOpts): Promise<void> {
+  392 |         return client.wshRpcCall("setconnectionsconfig", data, opts);
+  393 |     }
+  394 | 
+  395 |     // command "setmeta" [call]
+  396 |     SetMetaCommand(client: WshClient, data: CommandSetMetaData, opts?: RpcOpts): Promise<void> {
+  397 |         return client.wshRpcCall("setmeta", data, opts);
+  398 |     }
+  399 | 
+  400 |     // command "setvar" [call]
+  401 |     SetVarCommand(client: WshClient, data: CommandVarData, opts?: RpcOpts): Promise<void> {
+  402 |         return client.wshRpcCall("setvar", data, opts);
+  403 |     }
+  404 | 
+  405 |     // command "setview" [call]
+  406 |     SetViewCommand(client: WshClient, data: CommandBlockSetViewData, opts?: RpcOpts): Promise<void> {
+  407 |         return client.wshRpcCall("setview", data, opts);
+  408 |     }
+  409 | 
+  410 |     // command "streamcpudata" [responsestream]
+  411 | 	StreamCpuDataCommand(client: WshClient, data: CpuDataRequest, opts?: RpcOpts): AsyncGenerator<TimeSeriesData, void, boolean> {
+  412 |         return client.wshRpcStream("streamcpudata", data, opts);
+  413 |     }
+  414 | 
+  415 |     // command "streamtest" [responsestream]
+  416 | 	StreamTestCommand(client: WshClient, opts?: RpcOpts): AsyncGenerator<number, void, boolean> {
+  417 |         return client.wshRpcStream("streamtest", null, opts);
+  418 |     }
+  419 | 
+  420 |     // command "streamwaveai" [responsestream]
+  421 | 	StreamWaveAiCommand(client: WshClient, data: WaveAIStreamRequest, opts?: RpcOpts): AsyncGenerator<WaveAIPacketType, void, boolean> {
+  422 |         return client.wshRpcStream("streamwaveai", data, opts);
+  423 |     }
+  424 | 
+  425 |     // command "test" [call]
+  426 |     TestCommand(client: WshClient, data: string, opts?: RpcOpts): Promise<void> {
+  427 |         return client.wshRpcCall("test", data, opts);
+  428 |     }
+  429 | 
+  430 |     // command "vdomasyncinitiation" [call]
+  431 |     VDomAsyncInitiationCommand(client: WshClient, data: VDomAsyncInitiationRequest, opts?: RpcOpts): Promise<void> {
+  432 |         return client.wshRpcCall("vdomasyncinitiation", data, opts);
+  433 |     }
+  434 | 
+  435 |     // command "vdomcreatecontext" [call]
+  436 |     VDomCreateContextCommand(client: WshClient, data: VDomCreateContext, opts?: RpcOpts): Promise<ORef> {
+  437 |         return client.wshRpcCall("vdomcreatecontext", data, opts);
+  438 |     }
+  439 | 
+  440 |     // command "vdomrender" [responsestream]
+  441 | 	VDomRenderCommand(client: WshClient, data: VDomFrontendUpdate, opts?: RpcOpts): AsyncGenerator<VDomBackendUpdate, void, boolean> {
+  442 |         return client.wshRpcStream("vdomrender", data, opts);
+  443 |     }
+  444 | 
+  445 |     // command "vdomurlrequest" [responsestream]
+  446 | 	VDomUrlRequestCommand(client: WshClient, data: VDomUrlRequestData, opts?: RpcOpts): AsyncGenerator<VDomUrlRequestResponse, void, boolean> {
+  447 |         return client.wshRpcStream("vdomurlrequest", data, opts);
+  448 |     }
+  449 | 
+  450 |     // command "waitforroute" [call]
+  451 |     WaitForRouteCommand(client: WshClient, data: CommandWaitForRouteData, opts?: RpcOpts): Promise<boolean> {
+  452 |         return client.wshRpcCall("waitforroute", data, opts);
+  453 |     }
+  454 | 
+  455 |     // command "waveinfo" [call]
+  456 |     WaveInfoCommand(client: WshClient, opts?: RpcOpts): Promise<WaveInfoData> {
+  457 |         return client.wshRpcCall("waveinfo", null, opts);
+  458 |     }
+  459 | 
+  460 |     // command "webselector" [call]
+  461 |     WebSelectorCommand(client: WshClient, data: CommandWebSelectorData, opts?: RpcOpts): Promise<string[]> {
+  462 |         return client.wshRpcCall("webselector", data, opts);
+  463 |     }
+  464 | 
+  465 |     // command "workspacelist" [call]
+  466 |     WorkspaceListCommand(client: WshClient, opts?: RpcOpts): Promise<WorkspaceInfoData[]> {
+  467 |         return client.wshRpcCall("workspacelist", null, opts);
+  468 |     }
+  469 | 
+  470 |     // command "wshactivity" [call]
+  471 |     WshActivityCommand(client: WshClient, data: {[key: string]: number}, opts?: RpcOpts): Promise<void> {
+  472 |         return client.wshRpcCall("wshactivity", data, opts);
+  473 |     }
+  474 | 
+  475 |     // command "wsldefaultdistro" [call]
+  476 |     WslDefaultDistroCommand(client: WshClient, opts?: RpcOpts): Promise<string> {
+  477 |         return client.wshRpcCall("wsldefaultdistro", null, opts);
+  478 |     }
+  479 | 
+  480 |     // command "wsllist" [call]
+  481 |     WslListCommand(client: WshClient, opts?: RpcOpts): Promise<string[]> {
+  482 |         return client.wshRpcCall("wsllist", null, opts);
+  483 |     }
+  484 | 
+  485 |     // command "wslstatus" [call]
+  486 |     WslStatusCommand(client: WshClient, opts?: RpcOpts): Promise<ConnStatus[]> {
+  487 |         return client.wshRpcCall("wslstatus", null, opts);
+  488 |     }
+  489 | 
+  490 | }
+  491 | 
+  492 | export const RpcApi = new RpcApiType();
+```
+
+### File: `frontend/app/view/preview/directorypreview.tsx` (at 4b7637fb17fb)
+```
+    1 | // Copyright 2025, Command Line Inc.
+    2 | // SPDX-License-Identifier: Apache-2.0
+    3 | 
+    4 | import { Button } from "@/app/element/button";
+    5 | import { CopyButton } from "@/app/element/copybutton";
+    6 | import { Input } from "@/app/element/input";
+    7 | import { useDimensionsWithCallbackRef } from "@/app/hook/useDimensions";
+    8 | import { ContextMenuModel } from "@/app/store/contextmenu";
+    9 | import { atoms, getApi, globalStore } from "@/app/store/global";
+   10 | import { RpcApi } from "@/app/store/wshclientapi";
+   11 | import { TabRpcClient } from "@/app/store/wshrpcutil";
+   12 | import { type PreviewModel } from "@/app/view/preview/preview";
+   13 | import { checkKeyPressed, isCharacterKeyEvent } from "@/util/keyutil";
+   14 | import { PLATFORM, PlatformMacOS } from "@/util/platformutil";
+   15 | import { addOpenMenuItems } from "@/util/previewutil";
+   16 | import { fireAndForget, isBlank } from "@/util/util";
+   17 | import { formatRemoteUri } from "@/util/waveutil";
+   18 | import { offset, useDismiss, useFloating, useInteractions } from "@floating-ui/react";
+   19 | import {
+   20 |     Column,
+   21 |     Row,
+   22 |     RowData,
+   23 |     Table,
+   24 |     createColumnHelper,
+   25 |     flexRender,
+   26 |     getCoreRowModel,
+   27 |     getSortedRowModel,
+   28 |     useReactTable,
+   29 | } from "@tanstack/react-table";
+   30 | import clsx from "clsx";
+   31 | import dayjs from "dayjs";
+   32 | import { PrimitiveAtom, atom, useAtom, useAtomValue, useSetAtom } from "jotai";
+   33 | import { OverlayScrollbarsComponent, OverlayScrollbarsComponentRef } from "overlayscrollbars-react";
+   34 | import React, { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+   35 | import { useDrag, useDrop } from "react-dnd";
+   36 | import { quote as shellQuote } from "shell-quote";
+   37 | import { debounce } from "throttle-debounce";
+   38 | import "./directorypreview.scss";
+   39 | 
+   40 | const PageJumpSize = 20;
+   41 | 
+   42 | type FileCopyStatus = {
+   43 |     copyData: CommandFileCopyData;
+   44 |     copyError: string;
+   45 |     allowRetry: boolean;
+   46 |     isDir: boolean;
+   47 | };
+   48 | 
+   49 | declare module "@tanstack/react-table" {
+   50 |     interface TableMeta<TData extends RowData> {
+   51 |         updateName: (path: string, isDir: boolean) => void;
+   52 |         newFile: () => void;
+   53 |         newDirectory: () => void;
+   54 |     }
+   55 | }
+   56 | 
+   57 | interface DirectoryTableProps {
+   58 |     model: PreviewModel;
+   59 |     data: FileInfo[];
+   60 |     search: string;
+   61 |     focusIndex: number;
+   62 |     setFocusIndex: (_: number) => void;
+   63 |     setSearch: (_: string) => void;
+   64 |     setSelectedPath: (_: string) => void;
+   65 |     setRefreshVersion: React.Dispatch<React.SetStateAction<number>>;
+   66 |     entryManagerOverlayPropsAtom: PrimitiveAtom<EntryManagerOverlayProps>;
+   67 |     newFile: () => void;
+   68 |     newDirectory: () => void;
+   69 | }
+   70 | 
+   71 | const columnHelper = createColumnHelper<FileInfo>();
+   72 | 
+   73 | const displaySuffixes = {
+   74 |     B: "b",
+   75 |     kB: "k",
+   76 |     MB: "m",
+   77 |     GB: "g",
+   78 |     TB: "t",
+   79 |     KiB: "k",
+   80 |     MiB: "m",
+   81 |     GiB: "g",
+   82 |     TiB: "t",
+   83 | };
+   84 | 
+   85 | function getBestUnit(bytes: number, si: boolean = false, sigfig: number = 3): string {
+   86 |     if (bytes === undefined || bytes < 0) {
+   87 |         return "-";
+   88 |     }
+   89 |     const units = si ? ["kB", "MB", "GB", "TB"] : ["KiB", "MiB", "GiB", "TiB"];
+   90 |     const divisor = si ? 1000 : 1024;
+   91 | 
+   92 |     let currentUnit = "B";
+   93 |     let currentValue = bytes;
+   94 |     let idx = 0;
+   95 |     while (currentValue > divisor && idx < units.length - 1) {
+   96 |         currentUnit = units[idx];
+   97 |         currentValue /= divisor;
+   98 |         idx += 1;
+   99 |     }
+  100 | 
+  101 |     return `${parseFloat(currentValue.toPrecision(sigfig))}${displaySuffixes[currentUnit]}`;
+  102 | }
+  103 | 
+  104 | function getLastModifiedTime(unixMillis: number, column: Column<FileInfo, number>): string {
+  105 |     const fileDatetime = dayjs(new Date(unixMillis));
+  106 |     const nowDatetime = dayjs(new Date());
+  107 | 
+  108 |     let datePortion: string;
+  109 |     if (nowDatetime.isSame(fileDatetime, "date")) {
+  110 |         datePortion = "Today";
+  111 |     } else if (nowDatetime.subtract(1, "day").isSame(fileDatetime, "date")) {
+  112 |         datePortion = "Yesterday";
+  113 |     } else {
+  114 |         datePortion = dayjs(fileDatetime).format("M/D/YY");
+  115 |     }
+  116 | 
+  117 |     if (column.getSize() > 120) {
+  118 |         return `${datePortion}, ${dayjs(fileDatetime).format("h:mm A")}`;
+  119 |     }
+  120 |     return datePortion;
+  121 | }
+  122 | 
+  123 | const iconRegex = /^[a-z0-9- ]+$/;
+  124 | 
+  125 | function isIconValid(icon: string): boolean {
+  126 |     if (isBlank(icon)) {
+  127 |         return false;
+  128 |     }
+  129 |     return icon.match(iconRegex) != null;
+  130 | }
+  131 | 
+  132 | function getSortIcon(sortType: string | boolean): React.ReactNode {
+  133 |     switch (sortType) {
+  134 |         case "asc":
+  135 |             return <i className="fa-solid fa-chevron-up dir-table-head-direction"></i>;
+  136 |         case "desc":
+  137 |             return <i className="fa-solid fa-chevron-down dir-table-head-direction"></i>;
+  138 |         default:
+  139 |             return null;
+  140 |     }
+  141 | }
+  142 | 
+  143 | function cleanMimetype(input: string): string {
+  144 |     const truncated = input.split(";")[0];
+  145 |     return truncated.trim();
+  146 | }
+  147 | 
+  148 | enum EntryManagerType {
+  149 |     NewFile = "New File",
+  150 |     NewDirectory = "New Folder",
+  151 |     EditName = "Rename",
+  152 | }
+  153 | 
+  154 | type EntryManagerOverlayProps = {
+  155 |     forwardRef?: React.Ref<HTMLDivElement>;
+  156 |     entryManagerType: EntryManagerType;
+  157 |     startingValue?: string;
+  158 |     onSave: (newValue: string) => void;
+  159 |     onCancel?: () => void;
+  160 |     style?: React.CSSProperties;
+  161 |     getReferenceProps?: () => any;
+  162 | };
+  163 | 
+  164 | const EntryManagerOverlay = memo(
+  165 |     ({
+  166 |         entryManagerType,
+  167 |         startingValue,
+  168 |         onSave,
+  169 |         onCancel,
+  170 |         forwardRef,
+  171 |         style,
+  172 |         getReferenceProps,
+  173 |     }: EntryManagerOverlayProps) => {
+  174 |         const [value, setValue] = useState(startingValue);
+  175 |         return (
+  176 |             <div className="entry-manager-overlay" ref={forwardRef} style={style} {...getReferenceProps()}>
+  177 |                 <div className="entry-manager-type">{entryManagerType}</div>
+  178 |                 <div className="entry-manager-input">
+  179 |                     <Input
+  180 |                         value={value}
+  181 |                         onChange={setValue}
+  182 |                         autoFocus={true}
+  183 |                         onKeyDown={(e) => {
+  184 |                             if (e.key === "Enter") {
+  185 |                                 e.preventDefault();
+  186 |                                 e.stopPropagation();
+  187 |                                 onSave(value);
+  188 |                             }
+  189 |                         }}
+  190 |                     />
+  191 |                 </div>
+  192 |                 <div className="entry-manager-buttons">
+  193 |                     <Button className="vertical-padding-4" onClick={() => onSave(value)}>
+  194 |                         Save
+  195 |                     </Button>
+  196 |                     <Button className="vertical-padding-4 red outlined" onClick={onCancel}>
+  197 |                         Cancel
+  198 |                     </Button>
+  199 |                 </div>
+  200 |             </div>
+  201 |         );
+  202 |     }
+  203 | );
+  204 | 
+  205 | function DirectoryTable({
+  206 |     model,
+  207 |     data,
+  208 |     search,
+  209 |     focusIndex,
+  210 |     setFocusIndex,
+  211 |     setSearch,
+  212 |     setSelectedPath,
+  213 |     setRefreshVersion,
+  214 |     entryManagerOverlayPropsAtom,
+  215 |     newFile,
+  216 |     newDirectory,
+  217 | }: DirectoryTableProps) {
+  218 |     const fullConfig = useAtomValue(atoms.fullConfigAtom);
+  219 |     const getIconFromMimeType = useCallback(
+  220 |         (mimeType: string): string => {
+  221 |             while (mimeType.length > 0) {
+  222 |                 const icon = fullConfig.mimetypes?.[mimeType]?.icon ?? null;
+  223 |                 if (isIconValid(icon)) {
+  224 |                     return `fa fa-solid fa-${icon} fa-fw`;
+  225 |                 }
+  226 |                 mimeType = mimeType.slice(0, -1);
+  227 |             }
+  228 |             return "fa fa-solid fa-file fa-fw";
+  229 |         },
+  230 |         [fullConfig.mimetypes]
+  231 |     );
+  232 |     const getIconColor = useCallback(
+  233 |         (mimeType: string): string => fullConfig.mimetypes?.[mimeType]?.color ?? "inherit",
+  234 |         [fullConfig.mimetypes]
+  235 |     );
+  236 |     const columns = useMemo(
+  237 |         () => [
+  238 |             columnHelper.accessor("mimetype", {
+  239 |                 cell: (info) => (
+  240 |                     <i
+  241 |                         className={getIconFromMimeType(info.getValue() ?? "")}
+  242 |                         style={{ color: getIconColor(info.getValue() ?? "") }}
+  243 |                     ></i>
+  244 |                 ),
+  245 |                 header: () => <span></span>,
+  246 |                 id: "logo",
+  247 |                 size: 25,
+  248 |                 enableSorting: false,
+  249 |             }),
+  250 |             columnHelper.accessor("name", {
+  251 |                 cell: (info) => <span className="dir-table-name">{info.getValue()}</span>,
+  252 |                 header: () => <span className="dir-table-head-name">Name</span>,
+  253 |                 sortingFn: "alphanumeric",
+  254 |                 size: 200,
+  255 |                 minSize: 90,
+  256 |             }),
+  257 |             columnHelper.accessor("modestr", {
+  258 |                 cell: (info) => <span className="dir-table-modestr">{info.getValue()}</span>,
+  259 |                 header: () => <span>Perm</span>,
+  260 |                 size: 91,
+  261 |                 minSize: 90,
+  262 |                 sortingFn: "alphanumeric",
+  263 |             }),
+  264 |             columnHelper.accessor("modtime", {
+  265 |                 cell: (info) => (
+  266 |                     <span className="dir-table-lastmod">{getLastModifiedTime(info.getValue(), info.column)}</span>
+  267 |                 ),
+  268 |                 header: () => <span>Last Modified</span>,
+  269 |                 size: 91,
+  270 |                 minSize: 65,
+  271 |                 sortingFn: "datetime",
+  272 |             }),
+  273 |             columnHelper.accessor("size", {
+  274 |                 cell: (info) => <span className="dir-table-size">{getBestUnit(info.getValue())}</span>,
+  275 |                 header: () => <span className="dir-table-head-size">Size</span>,
+  276 |                 size: 55,
+  277 |                 minSize: 50,
+  278 |                 sortingFn: "auto",
+  279 |             }),
+  280 |             columnHelper.accessor("mimetype", {
+  281 |                 cell: (info) => <span className="dir-table-type">{cleanMimetype(info.getValue() ?? "")}</span>,
+  282 |                 header: () => <span className="dir-table-head-type">Type</span>,
+  283 |                 size: 97,
+  284 |                 minSize: 97,
+  285 |                 sortingFn: "alphanumeric",
+  286 |             }),
+  287 |             columnHelper.accessor("path", {}),
+  288 |         ],
+  289 |         [fullConfig]
+  290 |     );
+  291 | 
+  292 |     const setEntryManagerProps = useSetAtom(entryManagerOverlayPropsAtom);
+  293 | 
+  294 |     const updateName = useCallback((path: string, isDir: boolean) => {
+  295 |         const fileName = path.split("/").at(-1);
+  296 |         setEntryManagerProps({
+  297 |             entryManagerType: EntryManagerType.EditName,
+  298 |             startingValue: fileName,
+  299 |             onSave: (newName: string) => {
+  300 |                 let newPath: string;
+  301 |                 if (newName !== fileName) {
+  302 |                     const lastInstance = path.lastIndexOf(fileName);
+  303 |                     newPath = path.substring(0, lastInstance) + newName;
+  304 |                     console.log(`replacing ${fileName} with ${newName}: ${path}`);
+  305 |                     fireAndForget(async () => {
+  306 |                         try {
+  307 |                             let srcuri = await model.formatRemoteUri(path, globalStore.get);
+  308 |                             if (isDir) {
+  309 |                                 srcuri += "/";
+  310 |                             }
+  311 |                             await RpcApi.FileMoveCommand(TabRpcClient, {
+  312 |                                 srcuri,
+  313 |                                 desturi: await model.formatRemoteUri(newPath, globalStore.get),
+  314 |                                 opts: {
+  315 |                                     recursive: true,
+  316 |                                 },
+  317 |                             });
+  318 |                         } catch (e) {
+  319 |                             const errorStatus: ErrorMsg = {
+  320 |                                 status: "Rename Failed",
+  321 |                                 text: `${e}`,
+  322 |                             };
+  323 |                             globalStore.set(model.errorMsgAtom, errorStatus);
+  324 |                         }
+  325 |                         model.refreshCallback();
+  326 |                     });
+  327 |                 }
+  328 |                 setEntryManagerProps(undefined);
+  329 |             },
+  330 |         });
+  331 |     }, []);
+  332 | 
+  333 |     const table = useReactTable({
+  334 |         data,
+  335 |         columns,
+  336 |         columnResizeMode: "onChange",
+  337 |         getSortedRowModel: getSortedRowModel(),
+  338 |         getCoreRowModel: getCoreRowModel(),
+  339 | 
+  340 |         initialState: {
+  341 |             sorting: [
+  342 |                 {
+  343 |                     id: "name",
+  344 |                     desc: false,
+  345 |                 },
+  346 |             ],
+  347 |             columnVisibility: {
+  348 |                 path: false,
+  349 |             },
+  350 |             rowPinning: {
+  351 |                 top: [],
+  352 |                 bottom: [],
+  353 |             },
+  354 |         },
+  355 |         enableMultiSort: false,
+  356 |         enableSortingRemoval: false,
+  357 |         meta: {
+  358 |             updateName,
+  359 |             newFile,
+  360 |             newDirectory,
+  361 |         },
+  362 |     });
+  363 | 
+  364 |     useEffect(() => {
+  365 |         const topRows = table.getTopRows() || [];
+  366 |         const centerRows = table.getCenterRows() || [];
+  367 |         const allRows = [...topRows, ...centerRows];
+  368 |         setSelectedPath((allRows[focusIndex]?.getValue("path") as string) ?? null);
+  369 |     }, [table, focusIndex, data]);
+  370 | 
+  371 |     useEffect(() => {
+  372 |         const rows = table.getRowModel()?.flatRows;
+  373 |         for (const row of rows) {
+  374 |             if (row.getValue("name") == "..") {
+  375 |                 row.pin("top");
+  376 |                 return;
+  377 |             }
+  378 |         }
+  379 |     }, [table]);
+  380 |     const columnSizeVars = useMemo(() => {
+  381 |         const headers = table.getFlatHeaders();
+  382 |         const colSizes: { [key: string]: number } = {};
+  383 |         for (let i = 0; i < headers.length; i++) {
+  384 |             const header = headers[i]!;
+  385 |             colSizes[`--header-${header.id}-size`] = header.getSize();
+  386 |             colSizes[`--col-${header.column.id}-size`] = header.column.getSize();
+  387 |         }
+  388 |         return colSizes;
+  389 |     }, [table.getState().columnSizingInfo]);
+  390 | 
+  391 |     const osRef = useRef<OverlayScrollbarsComponentRef>();
+  392 |     const bodyRef = useRef<HTMLDivElement>();
+  393 |     const [scrollHeight, setScrollHeight] = useState(0);
+  394 | 
+  395 |     const onScroll = useCallback(
+  396 |         debounce(2, () => {
+  397 |             setScrollHeight(osRef.current.osInstance().elements().viewport.scrollTop);
+  398 |         }),
+  399 |         []
+  400 |     );
+  401 |     return (
+  402 |         <OverlayScrollbarsComponent
+  403 |             options={{ scrollbars: { autoHide: "leave" } }}
+  404 |             events={{ scroll: onScroll }}
+  405 |             className="dir-table"
+  406 |             style={{ ...columnSizeVars }}
+  407 |             ref={osRef}
+  408 |             data-scroll-height={scrollHeight}
+  409 |         >
+  410 |             <div className="dir-table-head">
+  411 |                 {table.getHeaderGroups().map((headerGroup) => (
+  412 |                     <div className="dir-table-head-row" key={headerGroup.id}>
+  413 |                         {headerGroup.headers.map((header) => (
+  414 |                             <div
+  415 |                                 className="dir-table-head-cell"
+  416 |                                 key={header.id}
+  417 |                                 style={{ width: `calc(var(--header-${header.id}-size) * 1px)` }}
+  418 |                             >
+  419 |                                 <div
+  420 |                                     className="dir-table-head-cell-content"
+  421 |                                     onClick={() => header.column.toggleSorting()}
+  422 |                                 >
+  423 |                                     {header.isPlaceholder
+  424 |                                         ? null
+  425 |                                         : flexRender(header.column.columnDef.header, header.getContext())}
+  426 |                                     {getSortIcon(header.column.getIsSorted())}
+  427 |                                 </div>
+  428 |                                 <div className="dir-table-head-resize-box">
+  429 |                                     <div
+  430 |                                         className="dir-table-head-resize"
+  431 |                                         onMouseDown={header.getResizeHandler()}
+  432 |                                         onTouchStart={header.getResizeHandler()}
+  433 |                                     />
+  434 |                                 </div>
+  435 |                             </div>
+  436 |                         ))}
+  437 |                     </div>
+  438 |                 ))}
+  439 |             </div>
+  440 |             {table.getState().columnSizingInfo.isResizingColumn ? (
+  441 |                 <MemoizedTableBody
+  442 |                     bodyRef={bodyRef}
+  443 |                     model={model}
+  444 |                     data={data}
+  445 |                     table={table}
+  446 |                     search={search}
+  447 |                     focusIndex={focusIndex}
+  448 |                     setFocusIndex={setFocusIndex}
+  449 |                     setSearch={setSearch}
+  450 |                     setSelectedPath={setSelectedPath}
+  451 |                     setRefreshVersion={setRefreshVersion}
+  452 |                     osRef={osRef.current}
+  453 |                 />
+  454 |             ) : (
+  455 |                 <TableBody
+  456 |                     bodyRef={bodyRef}
+  457 |                     model={model}
+  458 |                     data={data}
+  459 |                     table={table}
+  460 |                     search={search}
+  461 |                     focusIndex={focusIndex}
+  462 |                     setFocusIndex={setFocusIndex}
+  463 |                     setSearch={setSearch}
+  464 |                     setSelectedPath={setSelectedPath}
+  465 |                     setRefreshVersion={setRefreshVersion}
+  466 |                     osRef={osRef.current}
+  467 |                 />
+  468 |             )}
+  469 |         </OverlayScrollbarsComponent>
+  470 |     );
+  471 | }
+  472 | 
+  473 | interface TableBodyProps {
+  474 |     bodyRef: React.RefObject<HTMLDivElement>;
+  475 |     model: PreviewModel;
+  476 |     data: Array<FileInfo>;
+  477 |     table: Table<FileInfo>;
+  478 |     search: string;
+  479 |     focusIndex: number;
+  480 |     setFocusIndex: (_: number) => void;
+  481 |     setSearch: (_: string) => void;
+  482 |     setSelectedPath: (_: string) => void;
+  483 |     setRefreshVersion: React.Dispatch<React.SetStateAction<number>>;
+  484 |     osRef: OverlayScrollbarsComponentRef;
+  485 | }
+  486 | 
+  487 | function TableBody({
+  488 |     bodyRef,
+  489 |     model,
+  490 |     table,
+  491 |     search,
+  492 |     focusIndex,
+  493 |     setFocusIndex,
+  494 |     setSearch,
+  495 |     setRefreshVersion,
+  496 |     osRef,
+  497 | }: TableBodyProps) {
+  498 |     const dummyLineRef = useRef<HTMLDivElement>();
+  499 |     const warningBoxRef = useRef<HTMLDivElement>();
+  500 |     const rowRefs = useRef<HTMLDivElement[]>([]);
+  501 |     const conn = useAtomValue(model.connection);
+  502 | 
+  503 |     useEffect(() => {
+  504 |         if (focusIndex !== null && rowRefs.current[focusIndex] && bodyRef.current && osRef) {
+  505 |             const viewport = osRef.osInstance().elements().viewport;
+  506 |             const viewportHeight = viewport.offsetHeight;
+  507 |             const rowElement = rowRefs.current[focusIndex];
+  508 |             const rowRect = rowElement.getBoundingClientRect();
+  509 |             const parentRect = viewport.getBoundingClientRect();
+  510 |             const viewportScrollTop = viewport.scrollTop;
+  511 |             const rowTopRelativeToViewport = rowRect.top - parentRect.top + viewport.scrollTop;
+  512 |             const rowBottomRelativeToViewport = rowRect.bottom - parentRect.top + viewport.scrollTop;
+  513 |             if (rowTopRelativeToViewport - 30 < viewportScrollTop) {
+  514 |                 // Row is above the visible area
+  515 |                 let topVal = rowTopRelativeToViewport - 30;
+  516 |                 if (topVal < 0) {
+  517 |                     topVal = 0;
+  518 |                 }
+  519 |                 viewport.scrollTo({ top: topVal });
+  520 |             } else if (rowBottomRelativeToViewport + 5 > viewportScrollTop + viewportHeight) {
+  521 |                 // Row is below the visible area
+  522 |                 const topVal = rowBottomRelativeToViewport - viewportHeight + 5;
+  523 |                 viewport.scrollTo({ top: topVal });
+  524 |             }
+  525 |         }
+  526 |         // setIndexChangedFromClick(false);
+  527 |     }, [focusIndex]);
+  528 | 
+  529 |     const handleFileContextMenu = useCallback(
+  530 |         async (e: any, finfo: FileInfo) => {
+  531 |             e.preventDefault();
+  532 |             e.stopPropagation();
+  533 |             if (finfo == null) {
+  534 |                 return;
+  535 |             }
+  536 |             const normPath = finfo.path;
+  537 |             const fileName = finfo.path.split("/").pop();
+  538 |             const menu: ContextMenuItem[] = [
+  539 |                 {
+  540 |                     label: "New File",
+  541 |                     click: () => {
+  542 |                         table.options.meta.newFile();
+  543 |                     },
+  544 |                 },
+  545 |                 {
+  546 |                     label: "New Folder",
+  547 |                     click: () => {
+  548 |                         table.options.meta.newDirectory();
+  549 |                     },
+  550 |                 },
+  551 |                 {
+  552 |                     label: "Rename",
+  553 |                     click: () => {
+  554 |                         table.options.meta.updateName(finfo.path, finfo.isdir);
+  555 |                     },
+  556 |                 },
+  557 |                 {
+  558 |                     type: "separator",
+  559 |                 },
+  560 |                 {
+  561 |                     label: "Copy File Name",
+  562 |                     click: () => fireAndForget(() => navigator.clipboard.writeText(fileName)),
+  563 |                 },
+  564 |                 {
+  565 |                     label: "Copy Full File Name",
+  566 |                     click: () => fireAndForget(() => navigator.clipboard.writeText(finfo.path)),
+  567 |                 },
+  568 |                 {
+  569 |                     label: "Copy File Name (Shell Quoted)",
+  570 |                     click: () => fireAndForget(() => navigator.clipboard.writeText(shellQuote([fileName]))),
+  571 |                 },
+  572 |                 {
+  573 |                     label: "Copy Full File Name (Shell Quoted)",
+  574 |                     click: () => fireAndForget(() => navigator.clipboard.writeText(shellQuote([finfo.path]))),
+  575 |                 },
+  576 |             ];
+  577 |             addOpenMenuItems(menu, conn, finfo);
+  578 |             menu.push(
+  579 |                 {
+  580 |                     type: "separator",
+  581 |                 },
+  582 |                 {
+  583 |                     label: "Delete",
+  584 |                     click: () => {
+  585 |                         fireAndForget(async () => {
+  586 |                             try {
+  587 |                                 await RpcApi.FileDeleteCommand(TabRpcClient, {
+  588 |                                     path: await model.formatRemoteUri(finfo.path, globalStore.get),
+  589 |                                     recursive: false,
+  590 |                                 });
+  591 |                             } catch (e) {
+  592 |                                 const errorStatus: ErrorMsg = {
+  593 |                                     status: "Delete Failed",
+  594 |                                     text: `${e}`,
+  595 |                                 };
+  596 |                                 globalStore.set(model.errorMsgAtom, errorStatus);
+  597 |                             }
+  598 |                             setRefreshVersion((current) => current + 1);
+  599 |                         });
+  600 |                     },
+  601 |                 }
+  602 |             );
+  603 |             ContextMenuModel.showContextMenu(menu, e);
+  604 |         },
+  605 |         [setRefreshVersion, conn]
+  606 |     );
+  607 | 
+  608 |     return (
+  609 |         <div className="dir-table-body" ref={bodyRef}>
+  610 |             {search !== "" && (
+  611 |                 <div className="dir-table-body-search-display" ref={warningBoxRef}>
+  612 |                     <span>Searching for "{search}"</span>
+  613 |                     <div className="search-display-close-button dir-table-button" onClick={() => setSearch("")}>
+  614 |                         <i className="fa-solid fa-xmark" />
+  615 |                         <input type="text" value={search} onChange={() => {}} />
+  616 |                     </div>
+  617 |                 </div>
+  618 |             )}
+  619 |             <div className="dir-table-body-scroll-box">
+  620 |                 <div className="dummy dir-table-body-row" ref={dummyLineRef}>
+  621 |                     <div className="dir-table-body-cell">dummy-data</div>
+  622 |                 </div>
+  623 |                 {table.getTopRows().map((row, idx) => (
+  624 |                     <TableRow
+  625 |                         model={model}
+  626 |                         row={row}
+  627 |                         focusIndex={focusIndex}
+  628 |                         setFocusIndex={setFocusIndex}
+  629 |                         setSearch={setSearch}
+  630 |                         idx={idx}
+  631 |                         handleFileContextMenu={handleFileContextMenu}
+  632 |                         key={idx}
+  633 |                     />
+  634 |                 ))}
+  635 |                 {table.getCenterRows().map((row, idx) => (
+  636 |                     <TableRow
+  637 |                         model={model}
+  638 |                         row={row}
+  639 |                         focusIndex={focusIndex}
+  640 |                         setFocusIndex={setFocusIndex}
+  641 |                         setSearch={setSearch}
+  642 |                         idx={idx + table.getTopRows().length}
+  643 |                         handleFileContextMenu={handleFileContextMenu}
+  644 |                         key={idx}
+  645 |                     />
+  646 |                 ))}
+  647 |             </div>
+  648 |         </div>
+  649 |     );
+  650 | }
+  651 | 
+  652 | type TableRowProps = {
+  653 |     model: PreviewModel;
+  654 |     row: Row<FileInfo>;
+  655 |     focusIndex: number;
+  656 |     setFocusIndex: (_: number) => void;
+  657 |     setSearch: (_: string) => void;
+  658 |     idx: number;
+  659 |     handleFileContextMenu: (e: any, finfo: FileInfo) => Promise<void>;
+  660 | };
+  661 | 
+  662 | const TableRow = React.forwardRef(function ({
+  663 |     model,
+  664 |     row,
+  665 |     focusIndex,
+  666 |     setFocusIndex,
+  667 |     setSearch,
+  668 |     idx,
+  669 |     handleFileContextMenu,
+  670 | }: TableRowProps) {
+  671 |     const dirPath = useAtomValue(model.statFilePath);
+  672 |     const connection = useAtomValue(model.connection);
+  673 | 
+  674 |     const dragItem: DraggedFile = {
+  675 |         relName: row.getValue("name") as string,
+  676 |         absParent: dirPath,
+  677 |         uri: formatRemoteUri(row.getValue("path") as string, connection),
+  678 |         isDir: row.original.isdir,
+  679 |     };
+  680 |     const [_, drag] = useDrag(
+  681 |         () => ({
+  682 |             type: "FILE_ITEM",
+  683 |             canDrag: true,
+  684 |             item: () => dragItem,
+  685 |         }),
+  686 |         [dragItem]
+  687 |     );
+  688 | 
+  689 |     return (
+  690 |         <div
+  691 |             className={clsx("dir-table-body-row", { focused: focusIndex === idx })}
+  692 |             onDoubleClick={() => {
+  693 |                 const newFileName = row.getValue("path") as string;
+  694 |                 model.goHistory(newFileName);
+  695 |                 setSearch("");
+  696 |             }}
+  697 |             onClick={() => setFocusIndex(idx)}
+  698 |             onContextMenu={(e) => handleFileContextMenu(e, row.original)}
+  699 |             ref={drag}
+  700 |         >
+  701 |             {row.getVisibleCells().map((cell) => (
+  702 |                 <div
+  703 |                     className={clsx("dir-table-body-cell", "col-" + cell.column.id)}
+  704 |                     key={cell.id}
+  705 |                     style={{ width: `calc(var(--col-${cell.column.id}-size) * 1px)` }}
+  706 |                 >
+  707 |                     {flexRender(cell.column.columnDef.cell, cell.getContext())}
+  708 |                 </div>
+  709 |             ))}
+  710 |         </div>
+  711 |     );
+  712 | });
+  713 | 
+  714 | const MemoizedTableBody = React.memo(
+  715 |     TableBody,
+  716 |     (prev, next) => prev.table.options.data == next.table.options.data
+  717 | ) as typeof TableBody;
+  718 | 
+  719 | interface DirectoryPreviewProps {
+  720 |     model: PreviewModel;
+  721 | }
+  722 | 
+  723 | function DirectoryPreview({ model }: DirectoryPreviewProps) {
+  724 |     const [searchText, setSearchText] = useState("");
+  725 |     const [focusIndex, setFocusIndex] = useState(0);
+  726 |     const [unfilteredData, setUnfilteredData] = useState<FileInfo[]>([]);
+  727 |     const [filteredData, setFilteredData] = useState<FileInfo[]>([]);
+  728 |     const showHiddenFiles = useAtomValue(model.showHiddenFiles);
+  729 |     const [selectedPath, setSelectedPath] = useState("");
+  730 |     const [refreshVersion, setRefreshVersion] = useAtom(model.refreshVersion);
+  731 |     const conn = useAtomValue(model.connection);
+  732 |     const blockData = useAtomValue(model.blockAtom);
+  733 |     const finfo = useAtomValue(model.statFile);
+  734 |     const dirPath = finfo?.path;
+  735 |     const [copyStatus, setCopyStatus] = useState<FileCopyStatus>(null);
+  736 | 
+  737 |     useEffect(() => {
+  738 |         model.refreshCallback = () => {
+  739 |             setRefreshVersion((refreshVersion) => refreshVersion + 1);
+  740 |         };
+  741 |         return () => {
+  742 |             model.refreshCallback = null;
+  743 |         };
+  744 |     }, [setRefreshVersion]);
+  745 | 
+  746 |     useEffect(() => {
+  747 |         const getContent = async () => {
+  748 |             let entries: FileInfo[];
+  749 |             try {
+  750 |                 const file = await RpcApi.FileReadCommand(
+  751 |                     TabRpcClient,
+  752 |                     {
+  753 |                         info: {
+  754 |                             path: await model.formatRemoteUri(dirPath, globalStore.get),
+  755 |                         },
+  756 |                     },
+  757 |                     null
+  758 |                 );
+  759 |                 entries = file.entries ?? [];
+  760 |             } catch (e) {
+  761 |                 const errorStatus: ErrorMsg = {
+  762 |                     status: "Cannot Read Directory",
+  763 |                     text: `${e}`,
+  764 |                 };
+  765 |                 globalStore.set(model.errorMsgAtom, errorStatus);
+  766 |             }
+  767 |             setUnfilteredData(entries);
+  768 |         };
+  769 |         getContent();
+  770 |     }, [conn, dirPath, refreshVersion]);
+  771 | 
+  772 |     useEffect(() => {
+  773 |         const filtered = unfilteredData?.filter((fileInfo) => {
+  774 |             if (fileInfo.name == null) {
+  775 |                 console.log("fileInfo.name is null", fileInfo);
+  776 |                 return false;
+  777 |             }
+  778 |             if (!showHiddenFiles && fileInfo.name.startsWith(".") && fileInfo.name != "..") {
+  779 |                 return false;
+  780 |             }
+  781 |             return fileInfo.name.toLowerCase().includes(searchText);
+  782 |         });
+  783 |         setFilteredData(filtered ?? []);
+  784 |     }, [unfilteredData, showHiddenFiles, searchText]);
+  785 | 
+  786 |     useEffect(() => {
+  787 |         model.directoryKeyDownHandler = (waveEvent: WaveKeyboardEvent): boolean => {
+  788 |             if (checkKeyPressed(waveEvent, "Escape")) {
+  789 |                 setSearchText("");
+  790 |                 return;
+  791 |             }
+  792 |             if (checkKeyPressed(waveEvent, "ArrowUp")) {
+  793 |                 setFocusIndex((idx) => Math.max(idx - 1, 0));
+  794 |                 return true;
+  795 |             }
+  796 |             if (checkKeyPressed(waveEvent, "ArrowDown")) {
+  797 |                 setFocusIndex((idx) => Math.min(idx + 1, filteredData.length - 1));
+  798 |                 return true;
+  799 |             }
+  800 |             if (checkKeyPressed(waveEvent, "PageUp")) {
+  801 |                 setFocusIndex((idx) => Math.max(idx - PageJumpSize, 0));
+  802 |                 return true;
+  803 |             }
+  804 |             if (checkKeyPressed(waveEvent, "PageDown")) {
+  805 |                 setFocusIndex((idx) => Math.min(idx + PageJumpSize, filteredData.length - 1));
+  806 |                 return true;
+  807 |             }
+  808 |             if (checkKeyPressed(waveEvent, "Enter")) {
+  809 |                 if (filteredData.length == 0) {
+  810 |                     return;
+  811 |                 }
+  812 |                 model.goHistory(selectedPath);
+  813 |                 setSearchText("");
+  814 |                 return true;
+  815 |             }
+  816 |             if (checkKeyPressed(waveEvent, "Backspace")) {
+  817 |                 if (searchText.length == 0) {
+  818 |                     return true;
+  819 |                 }
+  820 |                 setSearchText((current) => current.slice(0, -1));
+  821 |                 return true;
+  822 |             }
+  823 |             if (
+  824 |                 checkKeyPressed(waveEvent, "Space") &&
+  825 |                 searchText == "" &&
+  826 |                 PLATFORM == PlatformMacOS &&
+  827 |                 !blockData?.meta?.connection
+  828 |             ) {
+  829 |                 getApi().onQuicklook(selectedPath);
+  830 |                 return true;
+  831 |             }
+  832 |             if (isCharacterKeyEvent(waveEvent)) {
+  833 |                 setSearchText((current) => current + waveEvent.key);
+  834 |                 return true;
+  835 |             }
+  836 |             return false;
+  837 |         };
+  838 |         return () => {
+  839 |             model.directoryKeyDownHandler = null;
+  840 |         };
+  841 |     }, [filteredData, selectedPath, searchText]);
+  842 | 
+  843 |     useEffect(() => {
+  844 |         if (filteredData.length != 0 && focusIndex > filteredData.length - 1) {
+  845 |             setFocusIndex(filteredData.length - 1);
+  846 |         }
+  847 |     }, [filteredData]);
+  848 | 
+  849 |     const entryManagerPropsAtom = useState(
+  850 |         atom<EntryManagerOverlayProps>(null) as PrimitiveAtom<EntryManagerOverlayProps>
+  851 |     )[0];
+  852 |     const [entryManagerProps, setEntryManagerProps] = useAtom(entryManagerPropsAtom);
+  853 | 
+  854 |     const { refs, floatingStyles, context } = useFloating({
+  855 |         open: !!entryManagerProps,
+  856 |         onOpenChange: () => setEntryManagerProps(undefined),
+  857 |         middleware: [offset(({ rects }) => -rects.reference.height / 2 - rects.floating.height / 2)],
+  858 |     });
+  859 | 
+  860 |     const handleDropCopy = useCallback(
+  861 |         async (data: CommandFileCopyData, isDir: boolean) => {
+  862 |             try {
+  863 |                 await RpcApi.FileCopyCommand(TabRpcClient, data, { timeout: data.opts.timeout });
+  864 |                 setCopyStatus(null);
+  865 |             } catch (e) {
+  866 |                 console.log("copy failed:", e);
+  867 |                 const copyError = `${e}`;
+  868 |                 const allowRetry =
+  869 |                     copyError.includes("overwrite not specified") ||
+  870 |                     copyError.includes("neither overwrite nor merge specified") ||
+  871 |                     copyError.includes("neither merge nor overwrite specified");
+  872 |                 const copyStatus: FileCopyStatus = {
+  873 |                     copyError,
+  874 |                     copyData: data,
+  875 |                     allowRetry,
+  876 |                     isDir: isDir,
+  877 |                 };
+  878 |                 setCopyStatus(copyStatus);
+  879 |             }
+  880 |             model.refreshCallback();
+  881 |         },
+  882 |         [setCopyStatus, model.refreshCallback]
+  883 |     );
+  884 | 
+  885 |     const [, drop] = useDrop(
+  886 |         () => ({
+  887 |             accept: "FILE_ITEM", //a name of file drop type
+  888 |             canDrop: (_, monitor) => {
+  889 |                 const dragItem = monitor.getItem<DraggedFile>();
+  890 |                 // drop if not current dir is the parent directory of the dragged item
+  891 |                 // requires absolute path
+  892 |                 if (monitor.isOver({ shallow: false }) && dragItem.absParent !== dirPath) {
+  893 |                     return true;
+  894 |                 }
+  895 |                 return false;
+  896 |             },
+  897 |             drop: async (draggedFile: DraggedFile, monitor) => {
+  898 |                 if (!monitor.didDrop()) {
+  899 |                     const timeoutYear = 31536000000; // one year
+  900 |                     const opts: FileCopyOpts = {
+  901 |                         timeout: timeoutYear,
+  902 |                         recursive: true,
+  903 |                     };
+  904 |                     const desturi = await model.formatRemoteUri(dirPath, globalStore.get);
+  905 |                     const data: CommandFileCopyData = {
+  906 |                         srcuri: draggedFile.uri,
+  907 |                         desturi,
+  908 |                         opts,
+  909 |                     };
+  910 |                     await handleDropCopy(data, draggedFile.isDir);
+  911 |                 }
+  912 |             },
+  913 |             // TODO: mabe add a hover option?
+  914 |         }),
+  915 |         [dirPath, model.formatRemoteUri, model.refreshCallback, setCopyStatus]
+  916 |     );
+  917 | 
+  918 |     useEffect(() => {
+  919 |         drop(refs.reference);
+  920 |     }, [refs.reference]);
+  921 | 
+  922 |     const dismiss = useDismiss(context);
+  923 |     const { getReferenceProps, getFloatingProps } = useInteractions([dismiss]);
+  924 | 
+  925 |     const newFile = useCallback(() => {
+  926 |         setEntryManagerProps({
+  927 |             entryManagerType: EntryManagerType.NewFile,
+  928 |             onSave: (newName: string) => {
+  929 |                 console.log(`newFile: ${newName}`);
+  930 |                 fireAndForget(async () => {
+  931 |                     await RpcApi.FileCreateCommand(
+  932 |                         TabRpcClient,
+  933 |                         {
+  934 |                             info: {
+  935 |                                 path: await model.formatRemoteUri(`${dirPath}/${newName}`, globalStore.get),
+  936 |                             },
+  937 |                         },
+  938 |                         null
+  939 |                     );
+  940 |                     model.refreshCallback();
+  941 |                 });
+  942 |                 setEntryManagerProps(undefined);
+  943 |             },
+  944 |         });
+  945 |     }, [dirPath]);
+  946 |     const newDirectory = useCallback(() => {
+  947 |         setEntryManagerProps({
+  948 |             entryManagerType: EntryManagerType.NewDirectory,
+  949 |             onSave: (newName: string) => {
+  950 |                 console.log(`newDirectory: ${newName}`);
+  951 |                 fireAndForget(async () => {
+  952 |                     await RpcApi.FileMkdirCommand(TabRpcClient, {
+  953 |                         info: {
+  954 |                             path: await model.formatRemoteUri(`${dirPath}/${newName}`, globalStore.get),
+  955 |                         },
+  956 |                     });
+  957 |                     model.refreshCallback();
+  958 |                 });
+  959 |                 setEntryManagerProps(undefined);
+  960 |             },
+  961 |         });
+  962 |     }, [dirPath]);
+  963 | 
+  964 |     const handleFileContextMenu = useCallback(
+  965 |         (e: any) => {
+  966 |             e.preventDefault();
+  967 |             e.stopPropagation();
+  968 |             const menu: ContextMenuItem[] = [
+  969 |                 {
+  970 |                     label: "New File",
+  971 |                     click: () => {
+  972 |                         newFile();
+  973 |                     },
+  974 |                 },
+  975 |                 {
+  976 |                     label: "New Folder",
+  977 |                     click: () => {
+  978 |                         newDirectory();
+  979 |                     },
+  980 |                 },
+  981 |                 {
+  982 |                     type: "separator",
+  983 |                 },
+  984 |             ];
+  985 |             addOpenMenuItems(menu, conn, finfo);
+  986 | 
+  987 |             ContextMenuModel.showContextMenu(menu, e);
+  988 |         },
+  989 |         [setRefreshVersion, conn, newFile, newDirectory, dirPath]
+  990 |     );
+  991 | 
+  992 |     return (
+  993 |         <Fragment>
+  994 |             <div
+  995 |                 ref={refs.setReference}
+  996 |                 className="dir-table-container"
+  997 |                 onChangeCapture={(e) => {
+  998 |                     const event = e as React.ChangeEvent<HTMLInputElement>;
+  999 |                     if (!entryManagerProps) {
+ 1000 |                         setSearchText(event.target.value.toLowerCase());
+ 1001 |                     }
+ 1002 |                 }}
+ 1003 |                 {...getReferenceProps()}
+ 1004 |                 onContextMenu={(e) => handleFileContextMenu(e)}
+ 1005 |                 onClick={() => setEntryManagerProps(undefined)}
+ 1006 |             >
+ 1007 |                 {copyStatus != null && (
+ 1008 |                     <CopyErrorOverlay
+ 1009 |                         copyStatus={copyStatus}
+ 1010 |                         setCopyStatus={setCopyStatus}
+ 1011 |                         handleDropCopy={handleDropCopy}
+ 1012 |                     />
+ 1013 |                 )}
+ 1014 |                 <DirectoryTable
+ 1015 |                     model={model}
+ 1016 |                     data={filteredData}
+ 1017 |                     search={searchText}
+ 1018 |                     focusIndex={focusIndex}
+ 1019 |                     setFocusIndex={setFocusIndex}
+ 1020 |                     setSearch={setSearchText}
+ 1021 |                     setSelectedPath={setSelectedPath}
+ 1022 |                     setRefreshVersion={setRefreshVersion}
+ 1023 |                     entryManagerOverlayPropsAtom={entryManagerPropsAtom}
+ 1024 |                     newFile={newFile}
+ 1025 |                     newDirectory={newDirectory}
+ 1026 |                 />
+ 1027 |             </div>
+ 1028 |             {entryManagerProps && (
+ 1029 |                 <EntryManagerOverlay
+ 1030 |                     {...entryManagerProps}
+ 1031 |                     forwardRef={refs.setFloating}
+ 1032 |                     style={floatingStyles}
+ 1033 |                     getReferenceProps={getFloatingProps}
+ 1034 |                     onCancel={() => setEntryManagerProps(undefined)}
+ 1035 |                 />
+ 1036 |             )}
+ 1037 |         </Fragment>
+ 1038 |     );
+ 1039 | }
+ 1040 | 
+ 1041 | const CopyErrorOverlay = React.memo(
+ 1042 |     ({
+ 1043 |         copyStatus,
+ 1044 |         setCopyStatus,
+ 1045 |         handleDropCopy,
+ 1046 |     }: {
+ 1047 |         copyStatus: FileCopyStatus;
+ 1048 |         setCopyStatus: (_: FileCopyStatus) => void;
+ 1049 |         handleDropCopy: (data: CommandFileCopyData, isDir: boolean) => Promise<void>;
+ 1050 |     }) => {
+ 1051 |         const [overlayRefCallback, _, domRect] = useDimensionsWithCallbackRef(30);
+ 1052 |         const width = domRect?.width;
+ 1053 | 
+ 1054 |         const handleRetryCopy = React.useCallback(
+ 1055 |             async (copyOpt?: string) => {
+ 1056 |                 if (!copyStatus) {
+ 1057 |                     return;
+ 1058 |                 }
+ 1059 |                 let overwrite = copyOpt == "overwrite";
+ 1060 |                 let merge = copyOpt == "merge";
+ 1061 |                 const updatedData = {
+ 1062 |                     ...copyStatus.copyData,
+ 1063 |                     opts: { ...copyStatus.copyData.opts, overwrite, merge },
+ 1064 |                 };
+ 1065 |                 await handleDropCopy(updatedData, copyStatus.isDir);
+ 1066 |             },
+ 1067 |             [copyStatus.copyData]
+ 1068 |         );
+ 1069 | 
+ 1070 |         let statusText = "Copy Error";
+ 1071 |         let errorMsg = `error: ${copyStatus?.copyError}`;
+ 1072 |         if (copyStatus?.allowRetry) {
+ 1073 |             statusText = "Confirm Overwrite File(s)";
+ 1074 |             errorMsg = "This copy operation will overwrite an existing file. Would you like to continue?";
+ 1075 |         }
+ 1076 | 
+ 1077 |         const buttonClassName = "outlined grey font-size-11 vertical-padding-3 horizontal-padding-7";
+ 1078 | 
+ 1079 |         const handleRemoveCopyError = React.useCallback(async () => {
+ 1080 |             setCopyStatus(null);
+ 1081 |         }, [setCopyStatus]);
+ 1082 | 
+ 1083 |         const handleCopyToClipboard = React.useCallback(async () => {
+ 1084 |             await navigator.clipboard.writeText(errorMsg);
+ 1085 |         }, [errorMsg]);
+ 1086 | 
+ 1087 |         return (
+ 1088 |             <div
+ 1089 |                 ref={overlayRefCallback}
+ 1090 |                 className="absolute top-[0] left-1.5 right-1.5 z-[var(--zindex-block-mask-inner)] overflow-hidden bg-[var(--conn-status-overlay-bg-color)] backdrop-blur-[50px] rounded-md shadow-lg"
+ 1091 |             >
+ 1092 |                 <div className="flex flex-row justify-between p-2.5 pl-3 font-[var(--base-font)] text-[var(--secondary-text-color)]">
+ 1093 |                     <div
+ 1094 |                         className={clsx("flex flex-row items-center gap-3 grow min-w-0", {
+ 1095 |                             "items-start": true,
+ 1096 |                         })}
+ 1097 |                     >
+ 1098 |                         <i className="fa-solid fa-triangle-exclamation text-[#e6ba1e] text-base"></i>
+ 1099 | 
+ 1100 |                         <div className="flex flex-col items-start gap-1 grow w-full">
+ 1101 |                             <div className="max-w-full text-xs font-semibold leading-4 tracking-[0.11px] text-white">
+ 1102 |                                 {statusText}
+ 1103 |                             </div>
+ 1104 | 
+ 1105 |                             <OverlayScrollbarsComponent
+ 1106 |                                 className="group text-xs font-normal leading-[15px] tracking-[0.11px] text-wrap max-h-20 rounded-lg py-1.5 pl-0 relative w-full"
+ 1107 |                                 options={{ scrollbars: { autoHide: "leave" } }}
+ 1108 |                             >
+ 1109 |                                 <CopyButton
+ 1110 |                                     className="invisible group-hover:visible flex absolute top-0 right-1 rounded backdrop-blur-lg p-1 items-center justify-end gap-1"
+ 1111 |                                     onClick={handleCopyToClipboard}
+ 1112 |                                     title="Copy"
+ 1113 |                                 />
+ 1114 |                                 <div>{errorMsg}</div>
+ 1115 |                             </OverlayScrollbarsComponent>
+ 1116 | 
+ 1117 |                             {copyStatus?.allowRetry && (
+ 1118 |                                 <div className="flex flex-row gap-1.5">
+ 1119 |                                     <Button className={buttonClassName} onClick={() => handleRetryCopy("overwrite")}>
+ 1120 |                                         Delete Then Copy
+ 1121 |                                     </Button>
+ 1122 |                                     {copyStatus.isDir && (
+ 1123 |                                         <Button className={buttonClassName} onClick={() => handleRetryCopy("merge")}>
+ 1124 |                                             Sync
+ 1125 |                                         </Button>
+ 1126 |                                     )}
+ 1127 |                                     <Button className={buttonClassName} onClick={handleRemoveCopyError}>
+ 1128 |                                         Cancel
+ 1129 |                                     </Button>
+ 1130 |                                 </div>
+ 1131 |                             )}
+ 1132 |                         </div>
+ 1133 | 
+ 1134 |                         {!copyStatus?.allowRetry && (
+ 1135 |                             <div className="flex items-start">
+ 1136 |                                 <Button
+ 1137 |                                     className={clsx(buttonClassName, "fa-xmark fa-solid")}
+ 1138 |                                     onClick={handleRemoveCopyError}
+ 1139 |                                 />
+ 1140 |                             </div>
+ 1141 |                         )}
+ 1142 |                     </div>
+ 1143 |                 </div>
+ 1144 |             </div>
+ 1145 |         );
+ 1146 |     }
+ 1147 | );
+ 1148 | 
+ 1149 | export { DirectoryPreview };
+```
+
+### File: `go.mod` (at 4b7637fb17fb)
+```
+    1 | module github.com/wavetermdev/waveterm
+    2 | 
+    3 | go 1.23.4
+    4 | 
+    5 | require (
+    6 | 	github.com/alexflint/go-filemutex v1.3.0
+    7 | 	github.com/aws/aws-sdk-go-v2 v1.36.1
+    8 | 	github.com/aws/aws-sdk-go-v2/config v1.29.6
+    9 | 	github.com/aws/aws-sdk-go-v2/service/s3 v1.76.1
+   10 | 	github.com/aws/smithy-go v1.22.2
+   11 | 	github.com/creack/pty v1.1.21
+   12 | 	github.com/emirpasic/gods v1.18.1
+   13 | 	github.com/fsnotify/fsnotify v1.8.0
+   14 | 	github.com/golang-jwt/jwt/v5 v5.2.1
+   15 | 	github.com/golang-migrate/migrate/v4 v4.18.2
+   16 | 	github.com/google/generative-ai-go v0.19.0
+   17 | 	github.com/google/uuid v1.6.0
+   18 | 	github.com/gorilla/handlers v1.5.2
+   19 | 	github.com/gorilla/mux v1.8.1
+   20 | 	github.com/gorilla/websocket v1.5.3
+   21 | 	github.com/invopop/jsonschema v0.13.0
+   22 | 	github.com/jmoiron/sqlx v1.4.0
+   23 | 	github.com/junegunn/fzf v0.59.0
+   24 | 	github.com/kevinburke/ssh_config v1.2.0
+   25 | 	github.com/mattn/go-sqlite3 v1.14.24
+   26 | 	github.com/mitchellh/mapstructure v1.5.0
+   27 | 	github.com/sashabaranov/go-openai v1.37.0
+   28 | 	github.com/sawka/txwrap v0.2.0
+   29 | 	github.com/shirou/gopsutil/v4 v4.25.1
+   30 | 	github.com/skeema/knownhosts v1.3.1
+   31 | 	github.com/skratchdot/open-golang v0.0.0-20200116055534-eef842397966
+   32 | 	github.com/spf13/cobra v1.8.1
+   33 | 	github.com/ubuntu/gowsl v0.0.0-20240906163211-049fd49bd93b
+   34 | 	github.com/wavetermdev/htmltoken v0.2.0
+   35 | 	golang.org/x/crypto v0.33.0
+   36 | 	golang.org/x/mod v0.23.0
+   37 | 	golang.org/x/sync v0.11.0
+   38 | 	golang.org/x/sys v0.30.0
+   39 | 	golang.org/x/term v0.29.0
+   40 | 	google.golang.org/api v0.221.0
+   41 | 	gopkg.in/ini.v1 v1.67.0
+   42 | )
+   43 | 
+   44 | require (
+   45 | 	cloud.google.com/go v0.115.0 // indirect
+   46 | 	cloud.google.com/go/ai v0.8.0 // indirect
+   47 | 	cloud.google.com/go/auth v0.14.1 // indirect
+   48 | 	cloud.google.com/go/auth/oauth2adapt v0.2.7 // indirect
+   49 | 	cloud.google.com/go/compute/metadata v0.6.0 // indirect
+   50 | 	cloud.google.com/go/longrunning v0.5.7 // indirect
+   51 | 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.6.8 // indirect
+   52 | 	github.com/aws/aws-sdk-go-v2/credentials v1.17.59 // indirect
+   53 | 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.16.28 // indirect
+   54 | 	github.com/aws/aws-sdk-go-v2/internal/configsources v1.3.32 // indirect
+   55 | 	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.6.32 // indirect
+   56 | 	github.com/aws/aws-sdk-go-v2/internal/ini v1.8.2 // indirect
+   57 | 	github.com/aws/aws-sdk-go-v2/internal/v4a v1.3.32 // indirect
+   58 | 	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.12.2 // indirect
+   59 | 	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.6.0 // indirect
+   60 | 	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.12.13 // indirect
+   61 | 	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.18.13 // indirect
+   62 | 	github.com/aws/aws-sdk-go-v2/service/sso v1.24.15 // indirect
+   63 | 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.28.14 // indirect
+   64 | 	github.com/aws/aws-sdk-go-v2/service/sts v1.33.14 // indirect
+   65 | 	github.com/bahlo/generic-list-go v0.2.0 // indirect
+   66 | 	github.com/buger/jsonparser v1.1.1 // indirect
+   67 | 	github.com/ebitengine/purego v0.8.2 // indirect
+   68 | 	github.com/felixge/httpsnoop v1.0.4 // indirect
+   69 | 	github.com/go-logr/logr v1.4.2 // indirect
+   70 | 	github.com/go-logr/stdr v1.2.2 // indirect
+   71 | 	github.com/go-ole/go-ole v1.2.6 // indirect
+   72 | 	github.com/google/s2a-go v0.1.9 // indirect
+   73 | 	github.com/googleapis/enterprise-certificate-proxy v0.3.4 // indirect
+   74 | 	github.com/googleapis/gax-go/v2 v2.14.1 // indirect
+   75 | 	github.com/hashicorp/errwrap v1.1.0 // indirect
+   76 | 	github.com/hashicorp/go-multierror v1.1.1 // indirect
+   77 | 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
+   78 | 	github.com/lufia/plan9stats v0.0.0-20211012122336-39d0f177ccd0 // indirect
+   79 | 	github.com/mailru/easyjson v0.7.7 // indirect
+   80 | 	github.com/mattn/go-isatty v0.0.20 // indirect
+   81 | 	github.com/power-devops/perfstat v0.0.0-20210106213030-5aafc221ea8c // indirect
+   82 | 	github.com/rivo/uniseg v0.4.7 // indirect
+   83 | 	github.com/sirupsen/logrus v1.9.3 // indirect
+   84 | 	github.com/spf13/pflag v1.0.5 // indirect
+   85 | 	github.com/tklauser/go-sysconf v0.3.12 // indirect
+   86 | 	github.com/tklauser/numcpus v0.6.1 // indirect
+   87 | 	github.com/ubuntu/decorate v0.0.0-20230125165522-2d5b0a9bb117 // indirect
+   88 | 	github.com/wk8/go-ordered-map/v2 v2.1.8 // indirect
+   89 | 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
+   90 | 	go.opentelemetry.io/auto/sdk v1.1.0 // indirect
+   91 | 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.58.0 // indirect
+   92 | 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.58.0 // indirect
+   93 | 	go.opentelemetry.io/otel v1.34.0 // indirect
+   94 | 	go.opentelemetry.io/otel/metric v1.34.0 // indirect
+   95 | 	go.opentelemetry.io/otel/trace v1.34.0 // indirect
+   96 | 	go.uber.org/atomic v1.7.0 // indirect
+   97 | 	golang.org/x/net v0.35.0 // indirect
+   98 | 	golang.org/x/oauth2 v0.26.0 // indirect
+   99 | 	golang.org/x/text v0.22.0 // indirect
+  100 | 	golang.org/x/time v0.10.0 // indirect
+  101 | 	google.golang.org/genproto/googleapis/api v0.0.0-20241209162323-e6fa225c2576 // indirect
+  102 | 	google.golang.org/genproto/googleapis/rpc v0.0.0-20250207221924-e9438ea467c6 // indirect
+  103 | 	google.golang.org/grpc v1.70.0 // indirect
+  104 | 	google.golang.org/protobuf v1.36.5 // indirect
+  105 | 	gopkg.in/yaml.v3 v3.0.1 // indirect
+  106 | )
+  107 | 
+  108 | replace github.com/kevinburke/ssh_config => github.com/wavetermdev/ssh_config v0.0.0-20241219203747-6409e4292f34
+  109 | 
+  110 | replace github.com/creack/pty => github.com/photostorm/pty v1.1.19-0.20230903182454-31354506054b
+```
+
+### File: `pkg/remote/fileshare/fileshare.go` (at 4b7637fb17fb)
+```
+    1 | package fileshare
+    2 | 
+    3 | import (
+    4 | 	"context"
+    5 | 	"fmt"
+    6 | 	"log"
+    7 | 
+    8 | 	"github.com/wavetermdev/waveterm/pkg/remote/awsconn"
+    9 | 	"github.com/wavetermdev/waveterm/pkg/remote/connparse"
+   10 | 	"github.com/wavetermdev/waveterm/pkg/remote/fileshare/fstype"
+   11 | 	"github.com/wavetermdev/waveterm/pkg/remote/fileshare/s3fs"
+   12 | 	"github.com/wavetermdev/waveterm/pkg/remote/fileshare/wavefs"
+   13 | 	"github.com/wavetermdev/waveterm/pkg/remote/fileshare/wshfs"
+   14 | 	"github.com/wavetermdev/waveterm/pkg/util/iochan/iochantypes"
+   15 | 	"github.com/wavetermdev/waveterm/pkg/wshrpc"
+   16 | 	"github.com/wavetermdev/waveterm/pkg/wshutil"
+   17 | )
+   18 | 
+   19 | const (
+   20 | 	ErrorParsingConnection = "error creating fileshare client, could not parse connection %s"
+   21 | )
+   22 | 
+   23 | // CreateFileShareClient creates a fileshare client based on the connection string
+   24 | // Returns the client and the parsed connection
+   25 | func CreateFileShareClient(ctx context.Context, connection string) (fstype.FileShareClient, *connparse.Connection) {
+   26 | 	conn, err := connparse.ParseURIAndReplaceCurrentHost(ctx, connection)
+   27 | 	if err != nil {
+   28 | 		log.Printf("error parsing connection: %v", err)
+   29 | 		return nil, nil
+   30 | 	}
+   31 | 	conntype := conn.GetType()
+   32 | 	if conntype == connparse.ConnectionTypeS3 {
+   33 | 		config, err := awsconn.GetConfig(ctx, connection)
+   34 | 		if err != nil {
+   35 | 			log.Printf("error getting aws config: %v", err)
+   36 | 			return nil, nil
+   37 | 		}
+   38 | 		return s3fs.NewS3Client(config), conn
+   39 | 	} else if conntype == connparse.ConnectionTypeWave {
+   40 | 		return wavefs.NewWaveClient(), conn
+   41 | 	} else if conntype == connparse.ConnectionTypeWsh {
+   42 | 		return wshfs.NewWshClient(), conn
+   43 | 	} else {
+   44 | 		log.Printf("unsupported connection type: %s", conntype)
+   45 | 		return nil, nil
+   46 | 	}
+   47 | }
+   48 | 
+   49 | func Read(ctx context.Context, data wshrpc.FileData) (*wshrpc.FileData, error) {
+   50 | 	log.Printf("Read: %v", data.Info.Path)
+   51 | 	client, conn := CreateFileShareClient(ctx, data.Info.Path)
+   52 | 	if conn == nil || client == nil {
+   53 | 		return nil, fmt.Errorf(ErrorParsingConnection, data.Info.Path)
+   54 | 	}
+   55 | 	return client.Read(ctx, conn, data)
+   56 | }
+   57 | 
+   58 | func ReadStream(ctx context.Context, data wshrpc.FileData) <-chan wshrpc.RespOrErrorUnion[wshrpc.FileData] {
+   59 | 	log.Printf("ReadStream: %v", data.Info.Path)
+   60 | 	client, conn := CreateFileShareClient(ctx, data.Info.Path)
+   61 | 	if conn == nil || client == nil {
+   62 | 		return wshutil.SendErrCh[wshrpc.FileData](fmt.Errorf(ErrorParsingConnection, data.Info.Path))
+   63 | 	}
+   64 | 	return client.ReadStream(ctx, conn, data)
+   65 | }
+   66 | 
+   67 | func ReadTarStream(ctx context.Context, data wshrpc.CommandRemoteStreamTarData) <-chan wshrpc.RespOrErrorUnion[iochantypes.Packet] {
+   68 | 	log.Printf("ReadTarStream: %v", data.Path)
+   69 | 	client, conn := CreateFileShareClient(ctx, data.Path)
+   70 | 	if conn == nil || client == nil {
+   71 | 		return wshutil.SendErrCh[iochantypes.Packet](fmt.Errorf(ErrorParsingConnection, data.Path))
+   72 | 	}
+   73 | 	return client.ReadTarStream(ctx, conn, data.Opts)
+   74 | }
+   75 | 
+   76 | func ListEntries(ctx context.Context, path string, opts *wshrpc.FileListOpts) ([]*wshrpc.FileInfo, error) {
+   77 | 	log.Printf("ListEntries: %v", path)
+   78 | 	client, conn := CreateFileShareClient(ctx, path)
+   79 | 	if conn == nil || client == nil {
+   80 | 		return nil, fmt.Errorf(ErrorParsingConnection, path)
+   81 | 	}
+   82 | 	return client.ListEntries(ctx, conn, opts)
+   83 | }
+   84 | 
+   85 | func ListEntriesStream(ctx context.Context, path string, opts *wshrpc.FileListOpts) <-chan wshrpc.RespOrErrorUnion[wshrpc.CommandRemoteListEntriesRtnData] {
+   86 | 	log.Printf("ListEntriesStream: %v", path)
+   87 | 	client, conn := CreateFileShareClient(ctx, path)
+   88 | 	if conn == nil || client == nil {
+   89 | 		return wshutil.SendErrCh[wshrpc.CommandRemoteListEntriesRtnData](fmt.Errorf(ErrorParsingConnection, path))
+   90 | 	}
+   91 | 	return client.ListEntriesStream(ctx, conn, opts)
+   92 | }
+   93 | 
+   94 | func Stat(ctx context.Context, path string) (*wshrpc.FileInfo, error) {
+   95 | 	log.Printf("Stat: %v", path)
+   96 | 	client, conn := CreateFileShareClient(ctx, path)
+   97 | 	if conn == nil || client == nil {
+   98 | 		return nil, fmt.Errorf(ErrorParsingConnection, path)
+   99 | 	}
+  100 | 	return client.Stat(ctx, conn)
+  101 | }
+  102 | 
+  103 | func PutFile(ctx context.Context, data wshrpc.FileData) error {
+  104 | 	log.Printf("PutFile: %v", data.Info.Path)
+  105 | 	client, conn := CreateFileShareClient(ctx, data.Info.Path)
+  106 | 	if conn == nil || client == nil {
+  107 | 		return fmt.Errorf(ErrorParsingConnection, data.Info.Path)
+  108 | 	}
+  109 | 	return client.PutFile(ctx, conn, data)
+  110 | }
+  111 | 
+  112 | func Mkdir(ctx context.Context, path string) error {
+  113 | 	log.Printf("Mkdir: %v", path)
+  114 | 	client, conn := CreateFileShareClient(ctx, path)
+  115 | 	if conn == nil || client == nil {
+  116 | 		return fmt.Errorf(ErrorParsingConnection, path)
+  117 | 	}
+  118 | 	return client.Mkdir(ctx, conn)
+  119 | }
+  120 | 
+  121 | func Move(ctx context.Context, data wshrpc.CommandFileCopyData) error {
+  122 | 	log.Printf("Move: %v", data)
+  123 | 	srcClient, srcConn := CreateFileShareClient(ctx, data.SrcUri)
+  124 | 	if srcConn == nil || srcClient == nil {
+  125 | 		return fmt.Errorf("error creating fileshare client, could not parse source connection %s", data.SrcUri)
+  126 | 	}
+  127 | 	destClient, destConn := CreateFileShareClient(ctx, data.DestUri)
+  128 | 	if destConn == nil || destClient == nil {
+  129 | 		return fmt.Errorf("error creating fileshare client, could not parse destination connection %s", data.DestUri)
+  130 | 	}
+  131 | 	if srcConn.Host != destConn.Host {
+  132 | 		srcIsDir, err := destClient.CopyRemote(ctx, srcConn, destConn, srcClient, data.Opts)
+  133 | 		if err != nil {
+  134 | 			return fmt.Errorf("cannot copy %q to %q: %w", data.SrcUri, data.DestUri, err)
+  135 | 		}
+  136 | 		return srcClient.Delete(ctx, srcConn, srcIsDir)
+  137 | 	} else {
+  138 | 		return srcClient.MoveInternal(ctx, srcConn, destConn, data.Opts)
+  139 | 	}
+  140 | }
+  141 | 
+  142 | func Copy(ctx context.Context, data wshrpc.CommandFileCopyData) error {
+  143 | 	log.Printf("Copy: %v", data)
+  144 | 	srcClient, srcConn := CreateFileShareClient(ctx, data.SrcUri)
+  145 | 	if srcConn == nil || srcClient == nil {
+  146 | 		return fmt.Errorf("error creating fileshare client, could not parse source connection %s", data.SrcUri)
+  147 | 	}
+  148 | 	destClient, destConn := CreateFileShareClient(ctx, data.DestUri)
+  149 | 	if destConn == nil || destClient == nil {
+  150 | 		return fmt.Errorf("error creating fileshare client, could not parse destination connection %s", data.DestUri)
+  151 | 	}
+  152 | 	if srcConn.Host != destConn.Host {
+  153 | 		_, err := destClient.CopyRemote(ctx, srcConn, destConn, srcClient, data.Opts)
+  154 | 		return err
+  155 | 	} else {
+  156 | 		_, err := srcClient.CopyInternal(ctx, srcConn, destConn, data.Opts)
+  157 | 		return err
+  158 | 	}
+  159 | }
+  160 | 
+  161 | func Delete(ctx context.Context, data wshrpc.CommandDeleteFileData) error {
+  162 | 	log.Printf("Delete: %v", data)
+  163 | 	client, conn := CreateFileShareClient(ctx, data.Path)
+  164 | 	if conn == nil || client == nil {
+  165 | 		return fmt.Errorf(ErrorParsingConnection, data.Path)
+  166 | 	}
+  167 | 	return client.Delete(ctx, conn, data.Recursive)
+  168 | }
+  169 | 
+  170 | func Join(ctx context.Context, path string, parts ...string) (*wshrpc.FileInfo, error) {
+  171 | 	log.Printf("Join: %v", path)
+  172 | 	client, conn := CreateFileShareClient(ctx, path)
+  173 | 	if conn == nil || client == nil {
+  174 | 		return nil, fmt.Errorf(ErrorParsingConnection, path)
+  175 | 	}
+  176 | 	return client.Join(ctx, conn, parts...)
+  177 | }
+  178 | 
+  179 | func Append(ctx context.Context, data wshrpc.FileData) error {
+  180 | 	log.Printf("Append: %v", data.Info.Path)
+  181 | 	client, conn := CreateFileShareClient(ctx, data.Info.Path)
+  182 | 	if conn == nil || client == nil {
+  183 | 		return fmt.Errorf(ErrorParsingConnection, data.Info.Path)
+  184 | 	}
+  185 | 	return client.AppendFile(ctx, conn, data)
+  186 | }
+  187 | 
+  188 | func GetCapability(ctx context.Context, path string) (wshrpc.FileShareCapability, error) {
+  189 | 	log.Printf("GetCapability: %v", path)
+  190 | 	client, conn := CreateFileShareClient(ctx, path)
+  191 | 	if conn == nil || client == nil {
+  192 | 		return wshrpc.FileShareCapability{}, fmt.Errorf(ErrorParsingConnection, path)
+  193 | 	}
+  194 | 	return client.GetCapability(), nil
+  195 | }
+```
+
+### File: `pkg/remote/fileshare/fstype/fstype.go` (at 4b7637fb17fb)
+```
+    1 | // Copyright 2025, Command Line Inc.
+    2 | // SPDX-License-Identifier: Apache-2.0
+    3 | 
+    4 | package fstype
+    5 | 
+    6 | import (
+    7 | 	"context"
+    8 | 	"os"
+    9 | 	"time"
+   10 | 
+   11 | 	"github.com/wavetermdev/waveterm/pkg/remote/connparse"
+   12 | 	"github.com/wavetermdev/waveterm/pkg/util/iochan/iochantypes"
+   13 | 	"github.com/wavetermdev/waveterm/pkg/wshrpc"
+   14 | )
+   15 | 
+   16 | const (
+   17 | 	DefaultTimeout             = 30 * time.Second
+   18 | 	FileMode       os.FileMode = 0644
+   19 | 	DirMode        os.FileMode = 0755 | os.ModeDir
+   20 | )
+   21 | 
+   22 | type FileShareClient interface {
+   23 | 	// Stat returns the file info at the given parsed connection path
+   24 | 	Stat(ctx context.Context, conn *connparse.Connection) (*wshrpc.FileInfo, error)
+   25 | 	// Read returns the file info at the given path, if it's a directory, then the list of entries
+   26 | 	Read(ctx context.Context, conn *connparse.Connection, data wshrpc.FileData) (*wshrpc.FileData, error)
+   27 | 	// ReadStream returns a stream of file data at the given path. If it's a directory, then the list of entries
+   28 | 	ReadStream(ctx context.Context, conn *connparse.Connection, data wshrpc.FileData) <-chan wshrpc.RespOrErrorUnion[wshrpc.FileData]
+   29 | 	// ReadTarStream returns a stream of tar data at the given path
+   30 | 	ReadTarStream(ctx context.Context, conn *connparse.Connection, opts *wshrpc.FileCopyOpts) <-chan wshrpc.RespOrErrorUnion[iochantypes.Packet]
+   31 | 	// ListEntries returns the list of entries at the given path, or nothing if the path is a file
+   32 | 	ListEntries(ctx context.Context, conn *connparse.Connection, opts *wshrpc.FileListOpts) ([]*wshrpc.FileInfo, error)
+   33 | 	// ListEntriesStream returns a stream of entries at the given path
+   34 | 	ListEntriesStream(ctx context.Context, conn *connparse.Connection, opts *wshrpc.FileListOpts) <-chan wshrpc.RespOrErrorUnion[wshrpc.CommandRemoteListEntriesRtnData]
+   35 | 	// PutFile writes the given data to the file at the given path
+   36 | 	PutFile(ctx context.Context, conn *connparse.Connection, data wshrpc.FileData) error
+   37 | 	// AppendFile appends the given data to the file at the given path
+   38 | 	AppendFile(ctx context.Context, conn *connparse.Connection, data wshrpc.FileData) error
+   39 | 	// Mkdir creates a directory at the given path
+   40 | 	Mkdir(ctx context.Context, conn *connparse.Connection) error
+   41 | 	// Move moves the file within the same connection
+   42 | 	MoveInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) error
+   43 | 	// Copy copies the file within the same connection. Returns whether the copy source was a directory
+   44 | 	CopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) (bool, error)
+   45 | 	// CopyRemote copies the file between different connections. Returns whether the copy source was a directory
+   46 | 	CopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient FileShareClient, opts *wshrpc.FileCopyOpts) (bool, error)
+   47 | 	// Delete deletes the entry at the given path
+   48 | 	Delete(ctx context.Context, conn *connparse.Connection, recursive bool) error
+   49 | 	// Join joins the given parts to the connection path
+   50 | 	Join(ctx context.Context, conn *connparse.Connection, parts ...string) (*wshrpc.FileInfo, error)
+   51 | 	// GetConnectionType returns the type of connection for the fileshare
+   52 | 	GetConnectionType() string
+   53 | 	// GetCapability returns the capability of the fileshare
+   54 | 	GetCapability() wshrpc.FileShareCapability
+   55 | }
+```
+
+### File: `pkg/remote/fileshare/fsutil/fsutil.go` (at 4b7637fb17fb)
+```
+    1 | package fsutil
+    2 | 
+    3 | import (
+    4 | 	"archive/tar"
+    5 | 	"bytes"
+    6 | 	"context"
+    7 | 	"encoding/base64"
+    8 | 	"errors"
+    9 | 	"fmt"
+   10 | 	"io"
+   11 | 	"io/fs"
+   12 | 	"log"
+   13 | 	"strings"
+   14 | 
+   15 | 	"github.com/wavetermdev/waveterm/pkg/remote/connparse"
+   16 | 	"github.com/wavetermdev/waveterm/pkg/remote/fileshare/fspath"
+   17 | 	"github.com/wavetermdev/waveterm/pkg/remote/fileshare/fstype"
+   18 | 	"github.com/wavetermdev/waveterm/pkg/remote/fileshare/pathtree"
+   19 | 	"github.com/wavetermdev/waveterm/pkg/util/tarcopy"
+   20 | 	"github.com/wavetermdev/waveterm/pkg/util/utilfn"
+   21 | 	"github.com/wavetermdev/waveterm/pkg/wshrpc"
+   22 | )
+   23 | 
+   24 | func GetParentPath(conn *connparse.Connection) string {
+   25 | 	hostAndPath := conn.GetPathWithHost()
+   26 | 	return GetParentPathString(hostAndPath)
+   27 | }
+   28 | 
+   29 | func GetParentPathString(hostAndPath string) string {
+   30 | 	if hostAndPath == "" || hostAndPath == fspath.Separator {
+   31 | 		return ""
+   32 | 	}
+   33 | 
+   34 | 	// Remove trailing slash if present
+   35 | 	if strings.HasSuffix(hostAndPath, fspath.Separator) {
+   36 | 		hostAndPath = hostAndPath[:len(hostAndPath)-1]
+   37 | 	}
+   38 | 
+   39 | 	lastSlash := strings.LastIndex(hostAndPath, fspath.Separator)
+   40 | 	if lastSlash <= 0 {
+   41 | 		return ""
+   42 | 	}
+   43 | 	return hostAndPath[:lastSlash+1]
+   44 | }
+   45 | 
+   46 | func PrefixCopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, c fstype.FileShareClient, opts *wshrpc.FileCopyOpts, listEntriesPrefix func(ctx context.Context, host string, path string) ([]string, error), copyFunc func(ctx context.Context, host string, path string) error) (bool, error) {
+   47 | 	log.Printf("PrefixCopyInternal: %v -> %v", srcConn.GetFullURI(), destConn.GetFullURI())
+   48 | 	srcHasSlash := strings.HasSuffix(srcConn.Path, fspath.Separator)
+   49 | 	srcPath, destPath, srcInfo, err := DetermineCopyDestPath(ctx, srcConn, destConn, c, c, opts)
+   50 | 	if err != nil {
+   51 | 		return false, err
+   52 | 	}
+   53 | 	if srcInfo.IsDir {
+   54 | 		if !srcHasSlash {
+   55 | 			srcPath += fspath.Separator
+   56 | 		}
+   57 | 		destPath += fspath.Separator
+   58 | 		log.Printf("Copying directory: %v -> %v", srcPath, destPath)
+   59 | 		entries, err := listEntriesPrefix(ctx, srcConn.Host, srcPath)
+   60 | 		if err != nil {
+   61 | 			return false, fmt.Errorf("error listing source directory: %w", err)
+   62 | 		}
+   63 | 
+   64 | 		tree := pathtree.NewTree(srcPath, fspath.Separator)
+   65 | 		for _, entry := range entries {
+   66 | 			tree.Add(entry)
+   67 | 		}
+   68 | 
+   69 | 		/* tree.Walk will return the full path in the source bucket for each item.
+   70 | 		prefixToRemove specifies how much of that path we want in the destination subtree.
+   71 | 		If the source path has a trailing slash, we don't want to include the source directory itself in the destination subtree.*/
+   72 | 		prefixToRemove := srcPath
+   73 | 		if !srcHasSlash {
+   74 | 			prefixToRemove = fspath.Dir(srcPath) + fspath.Separator
+   75 | 		}
+   76 | 		return true, tree.Walk(func(path string, numChildren int) error {
+   77 | 			// since this is a prefix filesystem, we only care about leafs
+   78 | 			if numChildren > 0 {
+   79 | 				return nil
+   80 | 			}
+   81 | 			destFilePath := destPath + strings.TrimPrefix(path, prefixToRemove)
+   82 | 			return copyFunc(ctx, path, destFilePath)
+   83 | 		})
+   84 | 	} else {
+   85 | 		return false, copyFunc(ctx, srcPath, destPath)
+   86 | 	}
+   87 | }
+   88 | 
+   89 | func PrefixCopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient, destClient fstype.FileShareClient, destPutFile func(host string, path string, size int64, reader io.Reader) error, opts *wshrpc.FileCopyOpts) (bool, error) {
+   90 | 	// prefix to be used if the destination is a directory. The destPath returned in the following call only applies if the destination is not a directory.
+   91 | 	destPathPrefix, err := CleanPathPrefix(destConn.Path)
+   92 | 	if err != nil {
+   93 | 		return false, fmt.Errorf("error cleaning destination path: %w", err)
+   94 | 	}
+   95 | 	destPathPrefix += fspath.Separator
+   96 | 
+   97 | 	_, destPath, srcInfo, err := DetermineCopyDestPath(ctx, srcConn, destConn, srcClient, destClient, opts)
+   98 | 	if err != nil {
+   99 | 		return false, err
+  100 | 	}
+  101 | 
+  102 | 	log.Printf("Copying: %v -> %v", srcConn.GetFullURI(), destConn.GetFullURI())
+  103 | 	readCtx, cancel := context.WithCancelCause(ctx)
+  104 | 	defer cancel(nil)
+  105 | 	ioch := srcClient.ReadTarStream(readCtx, srcConn, opts)
+  106 | 	err = tarcopy.TarCopyDest(readCtx, cancel, ioch, func(next *tar.Header, reader *tar.Reader, singleFile bool) error {
+  107 | 		if next.Typeflag == tar.TypeDir {
+  108 | 			return nil
+  109 | 		}
+  110 | 		if singleFile && srcInfo.IsDir {
+  111 | 			return fmt.Errorf("protocol error: source is a directory, but only a single file is being copied")
+  112 | 		}
+  113 | 		fileName, err := CleanPathPrefix(fspath.Join(destPathPrefix, next.Name))
+  114 | 		if singleFile {
+  115 | 			fileName = destPath
+  116 | 		}
+  117 | 		if err != nil {
+  118 | 			return fmt.Errorf("error cleaning path: %w", err)
+  119 | 		}
+  120 | 		log.Printf("CopyRemote: writing file: %s; size: %d\n", fileName, next.Size)
+  121 | 		return destPutFile(destConn.Host, fileName, next.Size, reader)
+  122 | 	})
+  123 | 	if err != nil {
+  124 | 		cancel(err)
+  125 | 		return false, err
+  126 | 	}
+  127 | 	return srcInfo.IsDir, nil
+  128 | }
+  129 | 
+  130 | func DetermineCopyDestPath(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient, destClient fstype.FileShareClient, opts *wshrpc.FileCopyOpts) (srcPath, destPath string, srcInfo *wshrpc.FileInfo, err error) {
+  131 | 	merge := opts != nil && opts.Merge
+  132 | 	overwrite := opts != nil && opts.Overwrite
+  133 | 	if overwrite && merge {
+  134 | 		return "", "", nil, fmt.Errorf("cannot specify both overwrite and merge")
+  135 | 	}
+  136 | 
+  137 | 	srcHasSlash := strings.HasSuffix(srcConn.Path, fspath.Separator)
+  138 | 	srcPath = srcConn.Path
+  139 | 	destHasSlash := strings.HasSuffix(destConn.Path, fspath.Separator)
+  140 | 	destPath, err = CleanPathPrefix(destConn.Path)
+  141 | 	if err != nil {
+  142 | 		return "", "", nil, fmt.Errorf("error cleaning destination path: %w", err)
+  143 | 	}
+  144 | 
+  145 | 	srcInfo, err = srcClient.Stat(ctx, srcConn)
+  146 | 	if err != nil {
+  147 | 		return "", "", nil, fmt.Errorf("error getting source file info: %w", err)
+  148 | 	}
+  149 | 	destInfo, err := destClient.Stat(ctx, destConn)
+  150 | 	destExists := err == nil && !destInfo.NotFound
+  151 | 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+  152 | 		return "", "", nil, fmt.Errorf("error getting destination file info: %w", err)
+  153 | 	}
+  154 | 	originalDestPath := destPath
+  155 | 	if !srcHasSlash {
+  156 | 		if destInfo.IsDir || (!destExists && !destHasSlash && srcInfo.IsDir) {
+  157 | 			destPath = fspath.Join(destPath, fspath.Base(srcConn.Path))
+  158 | 		}
+  159 | 	}
+  160 | 	destConn.Path = destPath
+  161 | 	if originalDestPath != destPath {
+  162 | 		destInfo, err = destClient.Stat(ctx, destConn)
+  163 | 		destExists = err == nil && !destInfo.NotFound
+  164 | 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+  165 | 			return "", "", nil, fmt.Errorf("error getting destination file info: %w", err)
+  166 | 		}
+  167 | 	}
+  168 | 	if destExists {
+  169 | 		if overwrite {
+  170 | 			err = destClient.Delete(ctx, destConn, destInfo.IsDir)
+  171 | 			if err != nil {
+  172 | 				return "", "", nil, fmt.Errorf("error deleting conflicting destination file: %w", err)
+  173 | 			}
+  174 | 		} else if destInfo.IsDir && srcInfo.IsDir {
+  175 | 			if !merge {
+  176 | 				return "", "", nil, fmt.Errorf("destination and source are both directories, neither merge nor overwrite specified: %v", destConn.GetFullURI())
+  177 | 			}
+  178 | 		} else {
+  179 | 			return "", "", nil, fmt.Errorf("destination already exists, overwrite not specified: %v", destConn.GetFullURI())
+  180 | 		}
+  181 | 	}
+  182 | 	return srcPath, destPath, srcInfo, nil
+  183 | }
+  184 | 
+  185 | // CleanPathPrefix corrects paths for prefix filesystems (i.e. ones that don't have directories)
+  186 | func CleanPathPrefix(path string) (string, error) {
+  187 | 	if path == "" {
+  188 | 		return "", nil
+  189 | 	}
+  190 | 	if strings.HasPrefix(path, fspath.Separator) {
+  191 | 		path = path[1:]
+  192 | 	}
+  193 | 	if strings.HasPrefix(path, "~") || strings.HasPrefix(path, ".") || strings.HasPrefix(path, "..") {
+  194 | 		return "", fmt.Errorf("path cannot start with ~, ., or ..")
+  195 | 	}
+  196 | 	var newParts []string
+  197 | 	for _, part := range strings.Split(path, fspath.Separator) {
+  198 | 		if part == ".." {
+  199 | 			if len(newParts) > 0 {
+  200 | 				newParts = newParts[:len(newParts)-1]
+  201 | 			}
+  202 | 		} else if part != "." {
+  203 | 			newParts = append(newParts, part)
+  204 | 		}
+  205 | 	}
+  206 | 	return fspath.Join(newParts...), nil
+  207 | }
+  208 | 
+  209 | func ReadFileStream(ctx context.Context, readCh <-chan wshrpc.RespOrErrorUnion[wshrpc.FileData], fileInfoCallback func(finfo wshrpc.FileInfo), dirCallback func(entries []*wshrpc.FileInfo) error, fileCallback func(data io.Reader) error) error {
+  210 | 	var fileData *wshrpc.FileData
+  211 | 	firstPk := true
+  212 | 	isDir := false
+  213 | 	drain := true
+  214 | 	defer func() {
+  215 | 		if drain {
+  216 | 			utilfn.DrainChannelSafe(readCh, "ReadFileStream")
+  217 | 		}
+  218 | 	}()
+  219 | 
+  220 | 	for {
+  221 | 		select {
+  222 | 		case <-ctx.Done():
+  223 | 			return fmt.Errorf("context cancelled: %v", context.Cause(ctx))
+  224 | 		case respUnion, ok := <-readCh:
+  225 | 			if !ok {
+  226 | 				drain = false
+  227 | 				return nil
+  228 | 			}
+  229 | 			if respUnion.Error != nil {
+  230 | 				return respUnion.Error
+  231 | 			}
+  232 | 			resp := respUnion.Response
+  233 | 			if firstPk {
+  234 | 				firstPk = false
+  235 | 				// first packet has the fileinfo
+  236 | 				if resp.Info == nil {
+  237 | 					return fmt.Errorf("stream file protocol error, first pk fileinfo is empty")
+  238 | 				}
+  239 | 				fileData = &resp
+  240 | 				if fileData.Info.IsDir {
+  241 | 					isDir = true
+  242 | 				}
+  243 | 				fileInfoCallback(*fileData.Info)
+  244 | 				continue
+  245 | 			}
+  246 | 			if isDir {
+  247 | 				if len(resp.Entries) == 0 {
+  248 | 					continue
+  249 | 				}
+  250 | 				if resp.Data64 != "" {
+  251 | 					return fmt.Errorf("stream file protocol error, directory entry has data")
+  252 | 				}
+  253 | 				if err := dirCallback(resp.Entries); err != nil {
+  254 | 					return err
+  255 | 				}
+  256 | 			} else {
+  257 | 				if resp.Data64 == "" {
+  258 | 					continue
+  259 | 				}
+  260 | 				decoder := base64.NewDecoder(base64.StdEncoding, bytes.NewReader([]byte(resp.Data64)))
+  261 | 				if err := fileCallback(decoder); err != nil {
+  262 | 					return err
+  263 | 				}
+  264 | 			}
+  265 | 		}
+  266 | 	}
+  267 | }
+  268 | 
+  269 | func ReadStreamToFileData(ctx context.Context, readCh <-chan wshrpc.RespOrErrorUnion[wshrpc.FileData]) (*wshrpc.FileData, error) {
+  270 | 	var fileData *wshrpc.FileData
+  271 | 	var dataBuf bytes.Buffer
+  272 | 	var entries []*wshrpc.FileInfo
+  273 | 	err := ReadFileStream(ctx, readCh, func(finfo wshrpc.FileInfo) {
+  274 | 		fileData = &wshrpc.FileData{
+  275 | 			Info: &finfo,
+  276 | 		}
+  277 | 	}, func(fileEntries []*wshrpc.FileInfo) error {
+  278 | 		entries = append(entries, fileEntries...)
+  279 | 		return nil
+  280 | 	}, func(data io.Reader) error {
+  281 | 		if _, err := io.Copy(&dataBuf, data); err != nil {
+  282 | 			return err
+  283 | 		}
+  284 | 		return nil
+  285 | 	})
+  286 | 	if err != nil {
+  287 | 		return nil, err
+  288 | 	}
+  289 | 	if fileData == nil {
+  290 | 		return nil, fmt.Errorf("stream file protocol error, no file info")
+  291 | 	}
+  292 | 	if !fileData.Info.IsDir {
+  293 | 		fileData.Data64 = base64.StdEncoding.EncodeToString(dataBuf.Bytes())
+  294 | 	} else {
+  295 | 		fileData.Entries = entries
+  296 | 	}
+  297 | 	return fileData, nil
+  298 | }
+  299 | 
+  300 | func ReadFileStreamToWriter(ctx context.Context, readCh <-chan wshrpc.RespOrErrorUnion[wshrpc.FileData], writer io.Writer) error {
+  301 | 	return ReadFileStream(ctx, readCh, func(finfo wshrpc.FileInfo) {
+  302 | 	}, func(entries []*wshrpc.FileInfo) error {
+  303 | 		return nil
+  304 | 	}, func(data io.Reader) error {
+  305 | 		_, err := io.Copy(writer, data)
+  306 | 		return err
+  307 | 	})
+  308 | }
+```
+
+### File: `pkg/remote/fileshare/pathtree/pathtree.go` (at 4b7637fb17fb)
+```
+    1 | package pathtree
+    2 | 
+    3 | import (
+    4 | 	"log"
+    5 | 	"strings"
+    6 | )
+    7 | 
+    8 | type WalkFunc func(path string, numChildren int) error
+    9 | 
+   10 | type Tree struct {
+   11 | 	Root      *Node
+   12 | 	RootPath  string
+   13 | 	nodes     map[string]*Node
+   14 | 	delimiter string
+   15 | }
+   16 | 
+   17 | type Node struct {
+   18 | 	Children map[string]*Node
+   19 | }
+   20 | 
+   21 | func (n *Node) Walk(curPath string, walkFunc WalkFunc, delimiter string) error {
+   22 | 	if err := walkFunc(curPath, len(n.Children)); err != nil {
+   23 | 		return err
+   24 | 	}
+   25 | 	for name, child := range n.Children {
+   26 | 		if err := child.Walk(curPath+delimiter+name, walkFunc, delimiter); err != nil {
+   27 | 			return err
+   28 | 		}
+   29 | 	}
+   30 | 	return nil
+   31 | }
+   32 | 
+   33 | func NewTree(path string, delimiter string) *Tree {
+   34 | 	if len(delimiter) > 1 {
+   35 | 		log.Printf("Warning: multi-character delimiter '%s' may cause unexpected behavior", delimiter)
+   36 | 	}
+   37 | 	if path != "" && !strings.HasSuffix(path, delimiter) {
+   38 | 		log.Printf("Warning: path '%s' does not end with delimiter '%s'", path, delimiter)
+   39 | 		path += delimiter
+   40 | 	}
+   41 | 	return &Tree{
+   42 | 		Root: &Node{
+   43 | 			Children: make(map[string]*Node),
+   44 | 		},
+   45 | 		nodes:     make(map[string]*Node),
+   46 | 		RootPath:  path,
+   47 | 		delimiter: delimiter,
+   48 | 	}
+   49 | }
+   50 | 
+   51 | func (t *Tree) Add(path string) {
+   52 | 	log.Printf("tree.Add: path: %s", path)
+   53 | 	// Validate input
+   54 | 	if path == "" {
+   55 | 		return
+   56 | 	}
+   57 | 	var relativePath string
+   58 | 	if t.RootPath == "" {
+   59 | 		relativePath = path
+   60 | 	} else {
+   61 | 		relativePath = strings.TrimPrefix(path, t.RootPath)
+   62 | 
+   63 | 		// If the path is not a child of the root path, ignore it
+   64 | 		log.Printf("relativePath: %s", relativePath)
+   65 | 		if relativePath == path {
+   66 | 			return
+   67 | 		}
+   68 | 
+   69 | 	}
+   70 | 
+   71 | 	// If the path is already in the tree, ignore it
+   72 | 	if t.nodes[relativePath] != nil {
+   73 | 		log.Printf("path already in tree: %s", relativePath)
+   74 | 		return
+   75 | 	}
+   76 | 
+   77 | 	components := strings.Split(relativePath, t.delimiter)
+   78 | 	// Validate path components
+   79 | 	for _, component := range components {
+   80 | 		if component == "" || component == "." || component == ".." {
+   81 | 			log.Printf("invalid path component: %s", component)
+   82 | 			return // Skip invalid paths
+   83 | 		}
+   84 | 	}
+   85 | 
+   86 | 	// Quick check to see if the parent path is already in the tree, in which case we can skip the loop
+   87 | 	if parent := t.tryAddToExistingParent(components); parent {
+   88 | 		log.Printf("added to existing parent: %s", strings.Join(components, t.delimiter))
+   89 | 		return
+   90 | 	}
+   91 | 
+   92 | 	log.Printf("adding new path: %s", strings.Join(components, t.delimiter))
+   93 | 	t.addNewPath(components)
+   94 | }
+   95 | 
+   96 | func (t *Tree) tryAddToExistingParent(components []string) bool {
+   97 | 	if len(components) <= 1 {
+   98 | 		return false
+   99 | 	}
+  100 | 	parentPath := strings.Join(components[:len(components)-1], t.delimiter)
+  101 | 	if t.nodes[parentPath] == nil {
+  102 | 		return false
+  103 | 	}
+  104 | 	lastPathComponent := components[len(components)-1]
+  105 | 	t.nodes[parentPath].Children[lastPathComponent] = &Node{
+  106 | 		Children: make(map[string]*Node),
+  107 | 	}
+  108 | 	t.nodes[strings.Join(components, t.delimiter)] = t.nodes[parentPath].Children[lastPathComponent]
+  109 | 	return true
+  110 | }
+  111 | 
+  112 | func (t *Tree) addNewPath(components []string) {
+  113 | 	currentNode := t.Root
+  114 | 	for i, component := range components {
+  115 | 		if _, ok := currentNode.Children[component]; !ok {
+  116 | 			currentNode.Children[component] = &Node{
+  117 | 				Children: make(map[string]*Node),
+  118 | 			}
+  119 | 			curPath := strings.Join(components[:i+1], t.delimiter)
+  120 | 			t.nodes[curPath] = currentNode.Children[component]
+  121 | 		}
+  122 | 		currentNode = currentNode.Children[component]
+  123 | 	}
+  124 | }
+  125 | 
+  126 | func (t *Tree) Walk(walkFunc WalkFunc) error {
+  127 | 	log.Printf("RootPath: %s", t.RootPath)
+  128 | 	for key, child := range t.Root.Children {
+  129 | 		if err := child.Walk(t.RootPath+key, walkFunc, t.delimiter); err != nil {
+  130 | 			return err
+  131 | 		}
+  132 | 	}
+  133 | 	return nil
+  134 | }
+```
+
+## 1-Hop Related Repository Files (at Review Commit)
+### Related File: `pkg/wshrpc/wshclient/barerpcclient.go` (at 4b7637fb17fb)
+```
+    1 | // Copyright 2025, Command Line Inc.
+    2 | // SPDX-License-Identifier: Apache-2.0
+    3 | 
+    4 | package wshclient
+    5 | 
+    6 | import (
+    7 | 	"sync"
+    8 | 
+    9 | 	"github.com/wavetermdev/waveterm/pkg/wps"
+   10 | 	"github.com/wavetermdev/waveterm/pkg/wshrpc"
+   11 | 	"github.com/wavetermdev/waveterm/pkg/wshutil"
+   12 | )
+   13 | 
+   14 | type WshServer struct{}
+   15 | 
+   16 | func (*WshServer) WshServerImpl() {}
+   17 | 
+   18 | var WshServerImpl = WshServer{}
+   19 | 
+   20 | const (
+   21 | 	DefaultOutputChSize = 32
+   22 | 	DefaultInputChSize  = 32
+   23 | )
+   24 | 
+   25 | var waveSrvClient_Singleton *wshutil.WshRpc
+   26 | var waveSrvClient_Once = &sync.Once{}
+   27 | 
+   28 | const BareClientRoute = "bare"
+   29 | 
+   30 | func GetBareRpcClient() *wshutil.WshRpc {
+   31 | 	waveSrvClient_Once.Do(func() {
+   32 | 		inputCh := make(chan []byte, DefaultInputChSize)
+   33 | 		outputCh := make(chan []byte, DefaultOutputChSize)
+   34 | 		waveSrvClient_Singleton = wshutil.MakeWshRpc(inputCh, outputCh, wshrpc.RpcContext{}, &WshServerImpl, "bare-client")
+   35 | 		wshutil.DefaultRouter.RegisterRoute(BareClientRoute, waveSrvClient_Singleton, true)
+   36 | 		wps.Broker.SetClient(wshutil.DefaultRouter)
+   37 | 	})
+   38 | 	return waveSrvClient_Singleton
+   39 | }
+```
+
+### Related File: `pkg/wshrpc/wshclient/wshclientutil.go` (at 4b7637fb17fb)
+```
+    1 | // Copyright 2025, Command Line Inc.
+    2 | // SPDX-License-Identifier: Apache-2.0
+    3 | 
+    4 | package wshclient
+    5 | 
+    6 | import (
+    7 | 	"errors"
+    8 | 
+    9 | 	"github.com/wavetermdev/waveterm/pkg/panichandler"
+   10 | 	"github.com/wavetermdev/waveterm/pkg/util/utilfn"
+   11 | 	"github.com/wavetermdev/waveterm/pkg/wshrpc"
+   12 | 	"github.com/wavetermdev/waveterm/pkg/wshutil"
+   13 | )
+   14 | 
+   15 | func sendRpcRequestCallHelper[T any](w *wshutil.WshRpc, command string, data interface{}, opts *wshrpc.RpcOpts) (T, error) {
+   16 | 	if opts == nil {
+   17 | 		opts = &wshrpc.RpcOpts{}
+   18 | 	}
+   19 | 	var respData T
+   20 | 	if w == nil {
+   21 | 		return respData, errors.New("nil wshrpc passed to wshclient")
+   22 | 	}
+   23 | 	if opts.NoResponse {
+   24 | 		err := w.SendCommand(command, data, opts)
+   25 | 		if err != nil {
+   26 | 			return respData, err
+   27 | 		}
+   28 | 		return respData, nil
+   29 | 	}
+   30 | 	resp, err := w.SendRpcRequest(command, data, opts)
+   31 | 	if err != nil {
+   32 | 		return respData, err
+   33 | 	}
+   34 | 	err = utilfn.ReUnmarshal(&respData, resp)
+   35 | 	if err != nil {
+   36 | 		return respData, err
+   37 | 	}
+   38 | 	return respData, nil
+   39 | }
+   40 | 
+   41 | func rtnErr[T any](ch chan wshrpc.RespOrErrorUnion[T], err error) {
+   42 | 	go func() {
+   43 | 		defer func() {
+   44 | 			panichandler.PanicHandler("wshclientutil:rtnErr", recover())
+   45 | 		}()
+   46 | 		ch <- wshrpc.RespOrErrorUnion[T]{Error: err}
+   47 | 		close(ch)
+   48 | 	}()
+   49 | }
+   50 | 
+   51 | func sendRpcRequestResponseStreamHelper[T any](w *wshutil.WshRpc, command string, data interface{}, opts *wshrpc.RpcOpts) chan wshrpc.RespOrErrorUnion[T] {
+   52 | 	if opts == nil {
+   53 | 		opts = &wshrpc.RpcOpts{}
+   54 | 	}
+   55 | 	respChan := make(chan wshrpc.RespOrErrorUnion[T], 32)
+   56 | 	if w == nil {
+   57 | 		rtnErr(respChan, errors.New("nil wshrpc passed to wshclient"))
+   58 | 		return respChan
+   59 | 	}
+   60 | 	reqHandler, err := w.SendComplexRequest(command, data, opts)
+   61 | 	if err != nil {
+   62 | 		rtnErr(respChan, err)
+   63 | 		return respChan
+   64 | 	}
+   65 | 	opts.StreamCancelFn = func() {
+   66 | 		// TODO coordinate the cancel with the for loop below
+   67 | 		reqHandler.SendCancel()
+   68 | 	}
+   69 | 	go func() {
+   70 | 		defer func() {
+   71 | 			panichandler.PanicHandler("sendRpcRequestResponseStreamHelper", recover())
+   72 | 		}()
+   73 | 		defer close(respChan)
+   74 | 		for {
+   75 | 			if reqHandler.ResponseDone() {
+   76 | 				break
+   77 | 			}
+   78 | 			resp, err := reqHandler.NextResponse()
+   79 | 			if err != nil {
+   80 | 				respChan <- wshrpc.RespOrErrorUnion[T]{Error: err}
+   81 | 				break
+   82 | 			}
+   83 | 			var respData T
+   84 | 			err = utilfn.ReUnmarshal(&respData, resp)
+   85 | 			if err != nil {
+   86 | 				respChan <- wshrpc.RespOrErrorUnion[T]{Error: err}
+   87 | 				break
+   88 | 			}
+   89 | 			respChan <- wshrpc.RespOrErrorUnion[T]{Response: respData}
+   90 | 		}
+   91 | 	}()
+   92 | 	return respChan
+   93 | }
+```
+
+### Related File: `pkg/wshrpc/wshremote/sysinfo.go` (at 4b7637fb17fb)
+```
+    1 | // Copyright 2025, Command Line Inc.
+    2 | // SPDX-License-Identifier: Apache-2.0
+    3 | 
+    4 | package wshremote
+    5 | 
+    6 | import (
+    7 | 	"log"
+    8 | 	"strconv"
+    9 | 	"time"
+   10 | 
+   11 | 	"github.com/shirou/gopsutil/v4/cpu"
+   12 | 	"github.com/shirou/gopsutil/v4/mem"
+   13 | 	"github.com/wavetermdev/waveterm/pkg/wps"
+   14 | 	"github.com/wavetermdev/waveterm/pkg/wshrpc"
+   15 | 	"github.com/wavetermdev/waveterm/pkg/wshrpc/wshclient"
+   16 | 	"github.com/wavetermdev/waveterm/pkg/wshutil"
+   17 | )
+   18 | 
+   19 | const BYTES_PER_GB = 1073741824
+   20 | 
+   21 | func getCpuData(values map[string]float64) {
+   22 | 	percentArr, err := cpu.Percent(0, false)
+   23 | 	if err != nil {
+   24 | 		return
+   25 | 	}
+   26 | 	if len(percentArr) > 0 {
+   27 | 		values[wshrpc.TimeSeries_Cpu] = percentArr[0]
+   28 | 	}
+   29 | 	percentArr, err = cpu.Percent(0, true)
+   30 | 	if err != nil {
+   31 | 		return
+   32 | 	}
+   33 | 	for idx, percent := range percentArr {
+   34 | 		values[wshrpc.TimeSeries_Cpu+":"+strconv.Itoa(idx)] = percent
+   35 | 	}
+   36 | }
+   37 | 
+   38 | func getMemData(values map[string]float64) {
+   39 | 	memData, err := mem.VirtualMemory()
+   40 | 	if err != nil {
+   41 | 		return
+   42 | 	}
+   43 | 	values["mem:total"] = float64(memData.Total) / BYTES_PER_GB
+   44 | 	values["mem:available"] = float64(memData.Available) / BYTES_PER_GB
+   45 | 	values["mem:used"] = float64(memData.Used) / BYTES_PER_GB
+   46 | 	values["mem:free"] = float64(memData.Free) / BYTES_PER_GB
+   47 | }
+   48 | 
+   49 | func generateSingleServerData(client *wshutil.WshRpc, connName string) {
+   50 | 	now := time.Now()
+   51 | 	values := make(map[string]float64)
+   52 | 	getCpuData(values)
+   53 | 	getMemData(values)
+   54 | 	tsData := wshrpc.TimeSeriesData{Ts: now.UnixMilli(), Values: values}
+   55 | 	event := wps.WaveEvent{
+   56 | 		Event:   wps.Event_SysInfo,
+   57 | 		Scopes:  []string{connName},
+   58 | 		Data:    tsData,
+   59 | 		Persist: 1024,
+   60 | 	}
+   61 | 	wshclient.EventPublishCommand(client, event, &wshrpc.RpcOpts{NoResponse: true})
+   62 | }
+   63 | 
+   64 | func RunSysInfoLoop(client *wshutil.WshRpc, connName string) {
+   65 | 	defer func() {
+   66 | 		log.Printf("sysinfo loop ended conn:%s\n", connName)
+   67 | 	}()
+   68 | 	for {
+   69 | 		generateSingleServerData(client, connName)
+   70 | 		time.Sleep(1 * time.Second)
+   71 | 	}
+   72 | }
+```
+
+### Related File: `pkg/wshrpc/wshrpcmeta.go` (at 4b7637fb17fb)
+```
+    1 | // Copyright 2025, Command Line Inc.
+    2 | // SPDX-License-Identifier: Apache-2.0
+    3 | 
+    4 | package wshrpc
+    5 | 
+    6 | import (
+    7 | 	"context"
+    8 | 	"fmt"
+    9 | 	"log"
+   10 | 	"reflect"
+   11 | 	"strings"
+   12 | )
+   13 | 
+   14 | type WshRpcMethodDecl struct {
+   15 | 	Command                 string
+   16 | 	CommandType             string
+   17 | 	MethodName              string
+   18 | 	CommandDataType         reflect.Type
+   19 | 	DefaultResponseDataType reflect.Type
+   20 | }
+   21 | 
+   22 | var contextRType = reflect.TypeOf((*context.Context)(nil)).Elem()
+   23 | var wshRpcInterfaceRType = reflect.TypeOf((*WshRpcInterface)(nil)).Elem()
+   24 | 
+   25 | func getWshCommandType(method reflect.Method) string {
+   26 | 	if method.Type.NumOut() == 1 {
+   27 | 		outType := method.Type.Out(0)
+   28 | 		if outType.Kind() == reflect.Chan {
+   29 | 			return RpcType_ResponseStream
+   30 | 		}
+   31 | 	}
+   32 | 	return RpcType_Call
+   33 | }
+   34 | 
+   35 | func getWshMethodResponseType(commandType string, method reflect.Method) reflect.Type {
+   36 | 	switch commandType {
+   37 | 	case RpcType_ResponseStream:
+   38 | 		if method.Type.NumOut() != 1 {
+   39 | 			panic(fmt.Sprintf("method %q has invalid number of return values for response stream", method.Name))
+   40 | 		}
+   41 | 		outType := method.Type.Out(0)
+   42 | 		if outType.Kind() != reflect.Chan {
+   43 | 			panic(fmt.Sprintf("method %q has invalid return type %s for response stream", method.Name, outType))
+   44 | 		}
+   45 | 		elemType := outType.Elem()
+   46 | 		if !strings.HasPrefix(elemType.Name(), "RespOrErrorUnion") {
+   47 | 			panic(fmt.Sprintf("method %q has invalid return element type %s for response stream (should be RespOrErrorUnion)", method.Name, elemType))
+   48 | 		}
+   49 | 		respField, found := elemType.FieldByName("Response")
+   50 | 		if !found {
+   51 | 			panic(fmt.Sprintf("method %q has invalid return element type %s for response stream (missing Response field)", method.Name, elemType))
+   52 | 		}
+   53 | 		return respField.Type
+   54 | 	case RpcType_Call:
+   55 | 		if method.Type.NumOut() > 1 {
+   56 | 			return method.Type.Out(0)
+   57 | 		}
+   58 | 		return nil
+   59 | 	default:
+   60 | 		panic(fmt.Sprintf("unsupported command type %q", commandType))
+   61 | 	}
+   62 | }
+   63 | 
+   64 | func generateWshCommandDecl(method reflect.Method) *WshRpcMethodDecl {
+   65 | 	if method.Type.NumIn() == 0 || method.Type.In(0) != contextRType {
+   66 | 		panic(fmt.Sprintf("method %q does not have context as first argument", method.Name))
+   67 | 	}
+   68 | 	cmdStr := method.Name
+   69 | 	decl := &WshRpcMethodDecl{}
+   70 | 	// remove Command suffix
+   71 | 	if !strings.HasSuffix(cmdStr, "Command") {
+   72 | 		panic(fmt.Sprintf("method %q does not have Command suffix", cmdStr))
+   73 | 	}
+   74 | 	cmdStr = cmdStr[:len(cmdStr)-len("Command")]
+   75 | 	decl.Command = strings.ToLower(cmdStr)
+   76 | 	decl.CommandType = getWshCommandType(method)
+   77 | 	decl.MethodName = method.Name
+   78 | 	var cdataType reflect.Type
+   79 | 	if method.Type.NumIn() > 1 {
+   80 | 		cdataType = method.Type.In(1)
+   81 | 	}
+   82 | 	decl.CommandDataType = cdataType
+   83 | 	decl.DefaultResponseDataType = getWshMethodResponseType(decl.CommandType, method)
+   84 | 	return decl
+   85 | }
+   86 | 
+   87 | func MakeMethodMapForImpl(impl any, declMap map[string]*WshRpcMethodDecl) map[string]reflect.Method {
+   88 | 	rtype := reflect.TypeOf(impl)
+   89 | 	rtnMap := make(map[string]reflect.Method)
+   90 | 	for midx := 0; midx < rtype.NumMethod(); midx++ {
+   91 | 		method := rtype.Method(midx)
+   92 | 		if !strings.HasSuffix(method.Name, "Command") {
+   93 | 			continue
+   94 | 		}
+   95 | 		commandName := strings.ToLower(method.Name[:len(method.Name)-len("Command")])
+   96 | 		decl := declMap[commandName]
+   97 | 		if decl == nil {
+   98 | 			log.Printf("WARNING: method %q does not match a command method", method.Name)
+   99 | 			continue
+  100 | 		}
+  101 | 		rtnMap[commandName] = method
+  102 | 	}
+  103 | 	return rtnMap
+  104 | 
+  105 | }
+  106 | 
+  107 | func GenerateWshCommandDeclMap() map[string]*WshRpcMethodDecl {
+  108 | 	rtype := wshRpcInterfaceRType
+  109 | 	rtnMap := make(map[string]*WshRpcMethodDecl)
+  110 | 	for midx := 0; midx < rtype.NumMethod(); midx++ {
+  111 | 		method := rtype.Method(midx)
+  112 | 		decl := generateWshCommandDecl(method)
+  113 | 		rtnMap[decl.Command] = decl
+  114 | 	}
+  115 | 	return rtnMap
+  116 | }
+```
+
+
+Review the Pull Request above and return ONLY the JSON object with your findings.

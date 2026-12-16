@@ -1,0 +1,59 @@
+{
+  "context": "diff_only",
+  "cost_usd_reported": null,
+  "effort": "low",
+  "elapsed_seconds": 18.024291038513184,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "Channel-wise checkpoints now fail during backend selection. This branch constructs a weight key with float32 scales and GroupShape(-1, 1), but CPUExpertsInt4 only accepts keys with bfloat16 scales, so none of its supported keys match. Add the channel-wise key to the backend's supported schemes and cover it through the oracle; the new raw-op test bypasses this check.",
+      "end_line": 109,
+      "path": "vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a8_int8.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 93
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The exact key lookup rejects concrete group sizes other than 32, 64, and 128. The generic key's GroupShape(1, -1) is not a wildcard in this membership test, and the caller constructs a key with the actual group size. For example, group size 256 now fails backend selection even though the old path passed it directly to the packer and it satisfies the stated multiple-of-32 constraint.",
+      "end_line": 93,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 86
+    },
+    {
+      "category": "Performance",
+      "comment": "The scalar Python loops dequantize about 75 million weight elements for a single case with N=768, K=2048, and E=16, with several PyTorch operations per element. That setup repeats for four token counts and two seeds. Vectorize the dequantization by broadcasting channel-wise scales or expanding group scales along the input dimension, then multiplying whole tensors.",
+      "end_line": 171,
+      "path": "tests/kernels/moe/test_cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 146
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The optional bias reference adds bias to every weight coefficient. That makes each projection contribute bias times the sum of its inputs instead of adding bias once per output channel. The current cases avoid the bug by passing has_bias=False; before adding bias coverage, apply bias after each reference matmul, or use F.linear with bias.",
+      "end_line": 171,
+      "path": "tests/kernels/moe/test_cpu_int4_moe.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 151
+    }
+  ],
+  "input_tokens": 13111,
+  "instance_id": "vllm-project__vllm#pr42789",
+  "language": "Python",
+  "model": "gpt-6.2-sol",
+  "n_findings": 4,
+  "output_tokens": 662,
+  "pack_sha256": "bf800b43d815296adb0b66066445a02be0ed921d12add0099155bd6347b07ec3",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 49,
+  "recorded_at": "2026-12-01T07:12:20.858427Z",
+  "replicate": 3,
+  "status": "DELIVERED"
+}

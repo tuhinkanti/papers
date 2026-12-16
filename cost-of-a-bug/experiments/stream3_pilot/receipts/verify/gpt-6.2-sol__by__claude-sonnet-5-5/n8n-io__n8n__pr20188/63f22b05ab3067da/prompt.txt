@@ -1,0 +1,224 @@
+=== CANDIDATE FINDING ===
+path: packages/cli/test/integration/users.api.test.ts
+lines: 774-795
+category: Code Defect
+severity: low
+comment: The `projectRelations` redaction assertion does not request the expansion, so it can pass even if members are allowed to see other users' project relations when they explicitly request them. Request `expand[]=projectRelations` and use another user with a known team-project membership to verify that the populated field is stripped.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: n8n-io/n8n
+- Language: TypeScript
+- PR Number: #20188
+- Title: chore(core): Restrict user properties returned based on global scope
+- Base Commit: ef550104cdceb8113381c24fabb63d7e0f6fa6a4
+- Review Commit: f523897785e1a45484b31c9bb16e66e060553601
+
+
+=== TARGET FILE DIFF (packages/cli/test/integration/users.api.test.ts) ===
+diff --git a/packages/cli/test/integration/users.api.test.ts b/packages/cli/test/integration/users.api.test.ts
+index e6db3f68..d329078a 100644
+--- a/packages/cli/test/integration/users.api.test.ts
++++ b/packages/cli/test/integration/users.api.test.ts
+@@ -630,7 +630,6 @@ describe('GET /users', () => {
+ 				const nonPendingUser = responseData.items.find((user) => user.id === member1.id);
+ 
+ 				expect(nonPendingUser).toBeDefined();
+-				expect(nonPendingUser!.isPending).toBe(false);
+ 				expect(nonPendingUser!.inviteAcceptUrl).toBeUndefined();
+ 			});
+ 		});
+@@ -770,6 +769,56 @@ describe('GET /users', () => {
+ 				await userRepository.delete({ id: user2.id });
+ 			});
+ 		});
++
++		describe('field restrictions based on user:create scope', () => {
++			test('should return limited fields for members without user:create scope', async () => {
++				const response = await memberAgent.get('/users').expect(200);
++
++				const users = response.body.data.items;
++
++				expect(users).toBeInstanceOf(Array);
++
++				// Verify that sensitive/admin fields are NOT present for members
++				users.forEach((user: any) => {
++					// Basic fields should be present
++					expect(user).toHaveProperty('id');
++
++					if (user.id !== member1.id) {
++						// Admin-only fields should NOT be present
++						expect(user).not.toHaveProperty('mfaEnabled');
++						expect(user).not.toHaveProperty('settings');
++						expect(user).not.toHaveProperty('personalizationAnswers');
++						expect(user).not.toHaveProperty('inviteAcceptUrl');
++						expect(user).not.toHaveProperty('lastActiveAt');
++						expect(user).not.toHaveProperty('isOwner');
++						expect(user).not.toHaveProperty('signInType');
++						expect(user).not.toHaveProperty('projectRelations');
++					} else {
++						// Admin-only fields should be present for own user
++						expect(user).toHaveProperty('mfaEnabled');
++						expect(user).toHaveProperty('settings');
++						expect(user).toHaveProperty('personalizationAnswers');
++						expect(user).toHaveProperty('lastActiveAt');
++						expect(user).toHaveProperty('isOwner');
++						expect(user).toHaveProperty('signInType');
++					}
++				});
++			});
++
++			test('should return full fields for owners/admins with user:create scope', async () => {
++				const response = await ownerAgent.get('/users').expect(200);
++
++				const users = response.body.data.items;
++
++				expect(users).toBeInstanceOf(Array);
++
++				// Verify that admin fields ARE present for owners
++				const userWithMfa = users.find((u: any) => u.email === 'member1@n8n.io');
++				expect(userWithMfa).toHaveProperty('mfaEnabled', true);
++				expect(userWithMfa).toHaveProperty('isOwner');
++				expect(userWithMfa).toHaveProperty('signInType');
++			});
++		});
+ 	});
+ });
+ 
+
+```
+
+
+=== SURROUNDING CODE WINDOW (packages/cli/test/integration/users.api.test.ts, lines 714-855) ===
+  714 |   714 | 			test('should sort by mfaEnabled:desc', async () => {
+  715 |   715 | 				const response = await ownerAgent
+  716 |   716 | 					.get('/users')
+  717 |   717 | 					.query('sortBy[]=mfaEnabled:desc')
+  718 |   718 | 					.expect(200);
+  719 |   719 | 
+  720 |   720 | 				expect(response.body.data.items).toHaveLength(4);
+  721 |   721 | 				expect(response.body.data.items[0].mfaEnabled).toBe(true);
+  722 |   722 | 				expect(response.body.data.items[1].mfaEnabled).toBe(true);
+  723 |   723 | 				expect(response.body.data.items[2].mfaEnabled).toBe(false);
+  724 |   724 | 				expect(response.body.data.items[3].mfaEnabled).toBe(false);
+  725 |   725 | 			});
+  726 |   726 | 
+  727 |   727 | 			test('should sort by firstName and lastName combined', async () => {
+  728 |   728 | 				const user1 = await createUser({
+  729 |   729 | 					role: { slug: 'global:member' },
+  730 |   730 | 					email: 'memberz1@n8n.io',
+  731 |   731 | 					firstName: 'ZZZFirstName',
+  732 |   732 | 					lastName: 'ZZZLastName',
+  733 |   733 | 				});
+  734 |   734 | 
+  735 |   735 | 				const user2 = await createUser({
+  736 |   736 | 					role: { slug: 'global:member' },
+  737 |   737 | 					email: 'memberz2@n8n.io',
+  738 |   738 | 					firstName: 'ZZZFirstName',
+  739 |   739 | 					lastName: 'ZZYLastName',
+  740 |   740 | 				});
+  741 |   741 | 
+  742 |   742 | 				const response = await ownerAgent
+  743 |   743 | 					.get('/users')
+  744 |   744 | 					.query('sortBy[]=firstName:desc&sortBy[]=lastName:desc')
+  745 |   745 | 					.expect(200);
+  746 |   746 | 
+  747 |   747 | 				expect(response.body.data.items).toHaveLength(6);
+  748 |   748 | 				expect(response.body.data.items[0].id).toBe(user1.id);
+  749 |   749 | 				expect(response.body.data.items[1].id).toBe(user2.id);
+  750 |   750 | 				expect(response.body.data.items[2].lastName).toBe('OwnerLastName');
+  751 |   751 | 				expect(response.body.data.items[3].lastName).toBe('Member2LastName');
+  752 |   752 | 				expect(response.body.data.items[4].lastName).toBe('Member1LastName');
+  753 |   753 | 				expect(response.body.data.items[5].lastName).toBe('AdminLastName');
+  754 |   754 | 
+  755 |   755 | 				const response1 = await ownerAgent
+  756 |   756 | 					.get('/users')
+  757 |   757 | 					.query('sortBy[]=firstName:asc&sortBy[]=lastName:asc')
+  758 |   758 | 					.expect(200);
+  759 |   759 | 
+  760 |   760 | 				expect(response1.body.data.items).toHaveLength(6);
+  761 |   761 | 				expect(response1.body.data.items[5].id).toBe(user1.id);
+  762 |   762 | 				expect(response1.body.data.items[4].id).toBe(user2.id);
+  763 |   763 | 				expect(response1.body.data.items[3].lastName).toBe('OwnerLastName');
+  764 |   764 | 				expect(response1.body.data.items[2].lastName).toBe('Member2LastName');
+  765 |   765 | 				expect(response1.body.data.items[1].lastName).toBe('Member1LastName');
+  766 |   766 | 				expect(response1.body.data.items[0].lastName).toBe('AdminLastName');
+  767 |   767 | 
+  768 |   768 | 				await userRepository.delete({ id: user1.id });
+  769 |   769 | 				await userRepository.delete({ id: user2.id });
+  770 |   770 | 			});
+  771 |   771 | 		});
+  772 |   772 | 
+  773 |   773 | 		describe('field restrictions based on user:create scope', () => {
+  774 |   774 | 			test('should return limited fields for members without user:create scope', async () => {
+  775 |   775 | 				const response = await memberAgent.get('/users').expect(200);
+  776 |   776 | 
+  777 |   777 | 				const users = response.body.data.items;
+  778 |   778 | 
+  779 |   779 | 				expect(users).toBeInstanceOf(Array);
+  780 |   780 | 
+  781 |   781 | 				// Verify that sensitive/admin fields are NOT present for members
+  782 |   782 | 				users.forEach((user: any) => {
+  783 |   783 | 					// Basic fields should be present
+  784 |   784 | 					expect(user).toHaveProperty('id');
+  785 |   785 | 
+  786 |   786 | 					if (user.id !== member1.id) {
+  787 |   787 | 						// Admin-only fields should NOT be present
+  788 |   788 | 						expect(user).not.toHaveProperty('mfaEnabled');
+  789 |   789 | 						expect(user).not.toHaveProperty('settings');
+  790 |   790 | 						expect(user).not.toHaveProperty('personalizationAnswers');
+  791 |   791 | 						expect(user).not.toHaveProperty('inviteAcceptUrl');
+  792 |   792 | 						expect(user).not.toHaveProperty('lastActiveAt');
+  793 |   793 | 						expect(user).not.toHaveProperty('isOwner');
+  794 |   794 | 						expect(user).not.toHaveProperty('signInType');
+  795 |   795 | 						expect(user).not.toHaveProperty('projectRelations');
+  796 |   796 | 					} else {
+  797 |   797 | 						// Admin-only fields should be present for own user
+  798 |   798 | 						expect(user).toHaveProperty('mfaEnabled');
+  799 |   799 | 						expect(user).toHaveProperty('settings');
+  800 |   800 | 						expect(user).toHaveProperty('personalizationAnswers');
+  801 |   801 | 						expect(user).toHaveProperty('lastActiveAt');
+  802 |   802 | 						expect(user).toHaveProperty('isOwner');
+  803 |   803 | 						expect(user).toHaveProperty('signInType');
+  804 |   804 | 					}
+  805 |   805 | 				});
+  806 |   806 | 			});
+  807 |   807 | 
+  808 |   808 | 			test('should return full fields for owners/admins with user:create scope', async () => {
+  809 |   809 | 				const response = await ownerAgent.get('/users').expect(200);
+  810 |   810 | 
+  811 |   811 | 				const users = response.body.data.items;
+  812 |   812 | 
+  813 |   813 | 				expect(users).toBeInstanceOf(Array);
+  814 |   814 | 
+  815 |   815 | 				// Verify that admin fields ARE present for owners
+  816 |   816 | 				const userWithMfa = users.find((u: any) => u.email === 'member1@n8n.io');
+  817 |   817 | 				expect(userWithMfa).toHaveProperty('mfaEnabled', true);
+  818 |   818 | 				expect(userWithMfa).toHaveProperty('isOwner');
+  819 |   819 | 				expect(userWithMfa).toHaveProperty('signInType');
+  820 |   820 | 			});
+  821 |   821 | 		});
+  822 |   822 | 	});
+  823 |   823 | });
+  824 |   824 | 
+  825 |   825 | describe('GET /users/:id/password-reset-link', () => {
+  826 |   826 | 	let owner: User;
+  827 |   827 | 	let admin: User;
+  828 |   828 | 	let member: User;
+  829 |   829 | 
+  830 |   830 | 	beforeAll(async () => {
+  831 |   831 | 		await testDb.truncate(['User']);
+  832 |   832 | 
+  833 |   833 | 		[owner, admin, member] = await Promise.all([createOwner(), createAdmin(), createMember()]);
+  834 |   834 | 	});
+  835 |   835 | 
+  836 |   836 | 	it('should allow owners to generate password reset links for admins and members', async () => {
+  837 |   837 | 		const ownerAgent = testServer.authAgentFor(owner);
+  838 |   838 | 		await ownerAgent.get(`/users/${owner.id}/password-reset-link`).expect(200);
+  839 |   839 | 		await ownerAgent.get(`/users/${admin.id}/password-reset-link`).expect(200);
+  840 |   840 | 		await ownerAgent.get(`/users/${member.id}/password-reset-link`).expect(200);
+  841 |   841 | 	});
+  842 |   842 | 
+  843 |   843 | 	it('should allow 
+
+Return ONLY the JSON verdict object (KEEP or DROP).

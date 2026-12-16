@@ -1,0 +1,86 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.0057287,
+  "effort": "medium",
+  "elapsed_seconds": 131.645,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "getFileExtension dereferences uri.getPath() without a null check. URI.getPath() returns null for opaque (non-hierarchical) URIs such as `urn:foo:bar` or `nsfile:file.csv` (no `//`), so any such input value will throw a NullPointerException instead of producing a validation error. This can surface as an unexpected 500 during input validation rather than a clean constraint violation. Guard against a null/empty path and treat it as \"no extension\".",
+      "end_line": 40,
+      "path": "core/src/main/java/io/kestra/core/models/flows/input/FileInput.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 36
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The extension is computed with lastIndexOf(\".\") over the entire path, not the basename, and only returns a single-dot suffix. Consequences: (1) a path like `/data.d/file` yields `.d/file`, which never matches and produces a misleading rejection; (2) multi-part extensions such as `.tar.gz` can never match on the backend (it computes `.gz`), while the UI uses `fileName.endsWith(type)` and would accept `.tar.gz` \u2014 so the frontend and backend disagree and a legitimately configured extension is rejected at execution time. Extract the basename (after the last '/') and compare suffixes against the allowed entries rather than a single last-dot substring.",
+      "end_line": 39,
+      "path": "core/src/main/java/io/kestra/core/models/flows/input/FileInput.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 38
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Only the URI-derived extension is lower-cased; the configured allowedFileExtensions entries are compared verbatim. A flow configured with `.CSV` (or `.Csv`) will be accepted by the UI, which lowercases the list (`acceptedTypes.toLowerCase().split(\",\")`), but rejected by the backend here because `.csv` is not in the list. Normalize both sides (e.g. lowercase the allowed list) so validation is consistently case-insensitive.",
+      "end_line": 49,
+      "path": "core/src/main/java/io/kestra/core/models/flows/input/FileInput.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 49
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "The Javadoc states every extension must start with a dot, but nothing enforces this. A flow author writing `csv` instead of `.csv` (or including an empty/null element) silently makes every file fail validation, and a null element would additionally cause an NPE in `String.join(\", \", allowedFileExtensions)` when the violation message is built. Consider validating the list format (e.g. in FileInputValidator or via a bean-validation constraint) and/or normalizing entries (prepend dot, trim, lowercase).",
+      "end_line": 31,
+      "path": "core/src/main/java/io/kestra/core/models/flows/input/FileInput.java",
+      "severity": "low",
+      "side": "right",
+      "start_line": 27
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The change silently rewrites the uploaded file name before storing it (`new File([file], sanitizedName, ...)`). This is out of scope for type validation and causes data loss/behavior changes: non-ASCII characters are stripped (e.g. `r\u00e9sum\u00e9.pdf` \u2192 `r_sum_.pdf`), distinct names can collide, and downstream tasks that rely on the original filename now see a different name. Note also that the second `.replace(/\\s+/g, \"_\")` is dead code because `\\s` is already covered by `[^a-zA-Z0-9.-]`. Prefer keeping the original File and only validating the extension instead of mutating the user's data.",
+      "end_line": 481,
+      "path": "ui/src/components/inputs/InputsForm.vue",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 472
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "Storing imported Vue component definitions (`DeleteOutline`, `Pencil`, `Plus`, `ContentSave`) inside `data()` makes Vue wrap them in reactive proxies; this triggers the 'Vue received a Component that was made a reactive object' warning and adds unnecessary overhead. Register them under `components` (as done for `ChevronUp`/`ChevronDown`/`ValidationError`) or wrap them with `markRaw`. The current mixed approach (some icons in `data`, others in `components`) is also inconsistent.",
+      "end_line": 344,
+      "path": "ui/src/components/inputs/InputsForm.vue",
+      "severity": "low",
+      "side": "right",
+      "start_line": 340
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "This new `.el-input-file` SCSS block duplicates the existing `.el-input-file` block defined earlier (around lines 724-736). Both target `.el-input-file .el-input__wrapper` with conflicting `padding` values, so the effective style depends solely on source order, making future edits error-prone. Consolidate the two blocks into one.",
+      "end_line": 880,
+      "path": "ui/src/components/inputs/InputsForm.vue",
+      "severity": "low",
+      "side": "right",
+      "start_line": 851
+    }
+  ],
+  "input_tokens": 16848,
+  "instance_id": "kestra-io__kestra#pr12176",
+  "language": "Java",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 7,
+  "output_tokens": 9444,
+  "pack_sha256": "50802ef37923f413c789bff606f5178bd0cdcccac8be6c3ab3c67ddf9002645f",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 34361,
+  "reasoning_tokens": 8223,
+  "recorded_at": "2026-12-01T12:38:53.701874Z",
+  "replicate": 2,
+  "status": "DELIVERED"
+}

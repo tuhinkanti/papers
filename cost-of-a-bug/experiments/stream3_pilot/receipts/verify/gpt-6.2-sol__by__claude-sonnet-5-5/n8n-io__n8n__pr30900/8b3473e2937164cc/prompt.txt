@@ -1,0 +1,177 @@
+=== CANDIDATE FINDING ===
+path: packages/@n8n/db/src/migrations/dsl/table.ts
+lines: 17-18
+category: Code Defect
+severity: medium
+comment: The new addEnumCheck API accepts an empty array, which generates `CHECK ("column" IN ())`. PostgreSQL rejects this syntax, while SQLite accepts it as an always-false check. Reject empty lists before issuing DDL so the same migration does not behave differently across databases.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: n8n-io/n8n
+- Language: TypeScript
+- PR Number: #30900
+- Title: feat(core): Add enum check helper to migration DSL
+- Base Commit: 875a8054f6d087f91b1cde8e20a122469eca18e5
+- Review Commit: 2d0e81b3293b09a90aab80cda9f00daba3bd7ca1
+
+
+=== TARGET FILE DIFF (packages/@n8n/db/src/migrations/dsl/table.ts) ===
+diff --git a/packages/@n8n/db/src/migrations/dsl/table.ts b/packages/@n8n/db/src/migrations/dsl/table.ts
+index 0285e88dc..1ca54fc29 100644
+--- a/packages/@n8n/db/src/migrations/dsl/table.ts
++++ b/packages/@n8n/db/src/migrations/dsl/table.ts
+@@ -5,24 +5,32 @@ import LazyPromise from 'p-lazy';
+ 
+ import { Column } from './column';
+ 
++function buildEnumCheck(
++	columnName: string,
++	values: string[],
++	prefix: string,
++	tableName: string,
++	driver: Driver,
++): TableCheck {
++	const checkName = `CHK_${prefix}${tableName}_${columnName}`;
++	const escapedColumnName = driver.escape(columnName);
++	const escapedValues = values.map((v) => `'${v.replace(/'/g, "''")}'`).join(', ');
++	const expression = `${escapedColumnName} IN (${escapedValues})`;
++	return new TableCheck({ name: checkName, expression });
++}
++
+ function buildEnumChecks(
+ 	columns: Column[],
+ 	prefix: string,
+ 	tableName: string,
+ 	driver: Driver,
+ ): TableCheck[] {
+-	const checks: TableCheck[] = [];
+-	for (const column of columns) {
+-		const enumCheck = column.getEnumCheck();
+-		if (enumCheck) {
+-			const checkName = `CHK_${prefix}${tableName}_${enumCheck.columnName}`;
+-			const escapedColumnName = driver.escape(enumCheck.columnName);
+-			const escapedValues = enumCheck.values.map((v) => `'${v.replace(/'/g, "''")}'`).join(', ');
+-			const expression = `${escapedColumnName} IN (${escapedValues})`;
+-			checks.push(new TableCheck({ name: checkName, expression }));
+-		}
+-	}
+-	return checks;
++	return columns
++		.map((column) => column.getEnumCheck())
++		.filter((enumCheck) => enumCheck !== undefined)
++		.map((enumCheck) =>
++			buildEnumCheck(enumCheck.columnName, enumCheck.values, prefix, tableName, driver),
++		);
+ }
+ 
+ abstract class TableOperation<R = void> extends LazyPromise<R> {
+@@ -286,3 +294,24 @@ export class DropEnumCheck extends TableOperation {
+ 		return await queryRunner.dropCheckConstraint(fullTableName, checkName);
+ 	}
+ }
++
++export class AddEnumCheck extends TableOperation {
++	constructor(
++		tableName: string,
++		protected columnName: string,
++		protected values: string[],
++		prefix: string,
++		queryRunner: QueryRunner,
++	) {
++		super(tableName, prefix, queryRunner);
++	}
++
++	async execute(queryRunner: QueryRunner) {
++		const { tableName, prefix, columnName, values } = this;
++		const { driver } = queryRunner.connection;
++		const fullTableName = `${prefix}${tableName}`;
++		return await queryRunner.createCheckConstraints(fullTableName, [
++			buildEnumCheck(columnName, values, prefix, tableName, driver),
++		]);
++	}
++}
+
+```
+
+
+=== SURROUNDING CODE WINDOW (packages/@n8n/db/src/migrations/dsl/table.ts, lines 1-78) ===
+    1 |     1 | import type { Driver, TableForeignKeyOptions, TableIndexOptions, QueryRunner } from '@n8n/typeorm';
+    2 |     2 | import { Table, TableCheck, TableColumn, TableForeignKey, TableUnique } from '@n8n/typeorm';
+    3 |     3 | import { UnexpectedError } from 'n8n-workflow';
+    4 |     4 | import LazyPromise from 'p-lazy';
+    5 |     5 | 
+    6 |     6 | import { Column } from './column';
+    7 |     7 | 
+    8 |     8 | function buildEnumCheck(
+    9 |     9 | 	columnName: string,
+   10 |    10 | 	values: string[],
+   11 |    11 | 	prefix: string,
+   12 |    12 | 	tableName: string,
+   13 |    13 | 	driver: Driver,
+   14 |    14 | ): TableCheck {
+   15 |    15 | 	const checkName = `CHK_${prefix}${tableName}_${columnName}`;
+   16 |    16 | 	const escapedColumnName = driver.escape(columnName);
+   17 |    17 | 	const escapedValues = values.map((v) => `'${v.replace(/'/g, "''")}'`).join(', ');
+   18 |    18 | 	const expression = `${escapedColumnName} IN (${escapedValues})`;
+   19 |    19 | 	return new TableCheck({ name: checkName, expression });
+   20 |    20 | }
+   21 |    21 | 
+   22 |    22 | function buildEnumChecks(
+   23 |    23 | 	columns: Column[],
+   24 |    24 | 	prefix: string,
+   25 |    25 | 	tableName: string,
+   26 |    26 | 	driver: Driver,
+   27 |    27 | ): TableCheck[] {
+   28 |    28 | 	return columns
+   29 |    29 | 		.map((column) => column.getEnumCheck())
+   30 |    30 | 		.filter((enumCheck) => enumCheck !== undefined)
+   31 |    31 | 		.map((enumCheck) =>
+   32 |    32 | 			buildEnumCheck(enumCheck.columnName, enumCheck.values, prefix, tableName, driver),
+   33 |    33 | 		);
+   34 |    34 | }
+   35 |    35 | 
+   36 |    36 | abstract class TableOperation<R = void> extends LazyPromise<R> {
+   37 |    37 | 	abstract execute(queryRunner: QueryRunner): Promise<R>;
+   38 |    38 | 
+   39 |    39 | 	constructor(
+   40 |    40 | 		protected tableName: string,
+   41 |    41 | 		protected prefix: string,
+   42 |    42 | 		queryRunner: QueryRunner,
+   43 |    43 | 	) {
+   44 |    44 | 		super((resolve, reject) => {
+   45 |    45 | 			void this.execute(queryRunner).then(resolve).catch(reject);
+   46 |    46 | 		});
+   47 |    47 | 	}
+   48 |    48 | }
+   49 |    49 | 
+   50 |    50 | export class CreateTable extends TableOperation {
+   51 |    51 | 	private columns: Column[] = [];
+   52 |    52 | 
+   53 |    53 | 	private indices = new Set<TableIndexOptions>();
+   54 |    54 | 
+   55 |    55 | 	private uniqueConstraints = new Set<TableUnique>();
+   56 |    56 | 
+   57 |    57 | 	private foreignKeys = new Set<TableForeignKeyOptions>();
+   58 |    58 | 
+   59 |    59 | 	private checks = new Set<TableCheck>();
+   60 |    60 | 
+   61 |    61 | 	withColumns(...columns: Column[]) {
+   62 |    62 | 		this.columns.push(...columns);
+   63 |    63 | 		return this;
+   64 |    64 | 	}
+   65 |    65 | 
+   66 |    66 | 	get withTimestamps() {
+   67 |    67 | 		this.columns.push(
+   68 |    68 | 			new Column('createdAt').timestamp().notNull.default('NOW()'),
+   69 |    69 | 			new Column('updatedAt').timestamp().notNull.default('NOW()'),
+   70 |    70 | 		);
+   71 |    71 | 		return this;
+   72 |    72 | 	}
+   73 |    73 | 
+   74 |    74 | 	get withCreatedAt() {
+   75 |    75 | 		this.columns.push(new Column('createdAt').timestampTimezone().notNull.default('NOW()'));
+   76 |    76 | 		return this;
+   77 |    77 | 	}
+   78 |    78 | 
+
+Return ONLY the JSON verdict object (KEEP or DROP).

@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: vllm-project__vllm#pr19756\n\n=== REFERENCE COMMENTS (4) ===\n[REF 0] path=vllm/model_executor/models/qwen2_vl.py lines=822-823 cat=Maintainability and Readability note=Hardcoded token limits (16384 for images, 98304 for videos) in `get_max_tokens_per_item` should be replaced with named constants to improve readability and maintainability.\n[REF 1] path=vllm/model_executor/models/qwen2_vl.py lines=822-823 cat=Code Defect note=`get_max_tokens_per_item()` now hard-codes max token counts for image/video. Please verify these values are correct for **Qwen2-VL** and match the intended *token* definition used by vLLM (i.e., number of vision tokens produced by the encoder after preprocessing), not context length or pixels. If these are off by a factor (e.g., frames vs tokens), it can either (a) allow inputs that later OOM, or (b) unnecessarily reject valid inputs / underutilize capacity. Consider deriving these from the HF config (vision grid/patch/merge sizes, max frames) or referencing a shared constant used elsewhere to avoid silent drift.\n[REF 2] path=vllm/multimodal/processing.py lines=1104-1104 cat=Maintainability and Readability note=The docstring for `get_max_tokens_per_item` lacks precision regarding the scope of token limits. It should specify \"per item\" as suggested in the review comment to accurately describe that the method returns maximum tokens per individual item rather than global modality limits.\n[REF 3] path=vllm/multimodal/profiling.py lines=256-258 cat=Code Defect note=The implementation incorrectly returns per-modality max tokens without aggregating to the required total max tokens (sum of max tokens per modality multiplied by counts).  \n- Video modality handling is broken due to removal of `_get_dummy_mm_inputs` call, which uses sequence length to determine maximum frames.\n\n=== CANDIDATE FINDINGS (2) ===\n[FINDING 0] path=vllm/multimodal/profiling.py lines=256-258 cat=Code Defect comment=The fast path ignores `mm_counts`. For Qwen2-VL, a caller requesting only images now also gets a 98,304-token video entry. The previous path passed the requested counts into dummy-input generation before counting tokens. Preserve that selection when returning precomputed counts so callers do not budget for modalities they excluded.\n[FINDING 1] path=vllm/model_executor/models/qwen2_vl.py lines=822-823 cat=Code Defect comment=The fixed token counts are returned without checking the active processor's limits. If those limits differ from the ones used to derive the constants, profiling can overestimate smaller inputs or underestimate the largest input the processor can produce. Derive the bounds from the active processor settings, or use the constants only when those settings match and fall back to dummy profiling otherwise.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "3bf486c4bd54d75dc0d649e170e90a9bcd1f8dc771b90189833f2b05482b5a24",
+  "transport": "opencode-go-http"
+}

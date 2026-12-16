@@ -1,0 +1,37 @@
+Pull Request: elastic__elasticsearch#pr118895
+
+=== REFERENCE COMMENTS (6) ===
+[REF 0] path=server/src/main/java/org/elasticsearch/lucene/search/uhighlight/CustomFieldHighlighter.java lines=116-116 cat=Maintainability and Readability note=Minor clarity: `getNotNull()` is called after a null-check, but it returns a primitive `int` and can never be null. The name reads like it might perform a nullability check/throw. Consider renaming to something like `get()`/`value()`/`asInt()` (or at least aligning naming across usages) to reduce confusion for future readers.
+
+```suggestion
+            off = new LimitedOffsetsEnum(off, queryMaxAnalyzedOffset.value());
+```
+[REF 1] path=server/src/main/java/org/elasticsearch/lucene/search/uhighlight/QueryMaxAnalyzedOffset.java lines=15-18 cat=Code Defect note=There appears to be a mismatch between the comment indicating special handling for negative values and the actual constructor implementation which directly assigns the value. Either the comment should be updated or the constructor should implement the described behavior.
+
+[REF 2] path=server/src/main/java/org/elasticsearch/lucene/search/uhighlight/QueryMaxAnalyzedOffset.java lines=27-29 cat=Maintainability and Readability note=Confusing method name: The name `getNotNull()` is misleading because: 1) It returns a primitive int which cannot be null anyway, 2) The QueryMaxAnalyzedOffset instance itself could be null (when `create` returns null), potentially causing NPE when calling this method, 3) The name doesn't clearly convey what value is being returned. Consider renaming to something more descriptive like `getValue()` or `getMaxAnalyzedOffset()`.
+
+[REF 3] path=server/src/main/java/org/elasticsearch/search/fetch/subphase/highlight/AbstractHighlighterBuilder.java lines=568-568 cat=Code Defect note=The current validation condition for `maxAnalyzedOffset` incorrectly allows 0, which is invalid as highlighting zero characters is nonsensical and may cause undefined behavior. The condition should reject 0 while permitting -1 (special default) and positive integers.
+[REF 4] path=server/src/main/java/org/elasticsearch/search/fetch/subphase/highlight/PlainHighlighter.java lines=111-118 cat=Maintainability and Readability note=`QueryMaxAnalyzedOffset.create(...)` returns `null` when the query param is unset. That part is fine, but the current code mixes wrapper-vs-null semantics in a confusing way:
+
+- In the `if` guard, `queryMaxAnalyzedOffset == null || queryMaxAnalyzedOffset.getNotNull() > maxAnalyzedOffset` is logically equivalent to the previous Integer-based check, but it obscures intent and invites mistakes.
+- `wrapAnalyzer(...)` takes a `QueryMaxAnalyzedOffset` yet still checks for null; this is OK functionally, but the naming (`maxAnalyzedOffset`) suggests a primitive/int, and makes it easy to accidentally call `getNotNull()` without guarding in future edits.
+
+Suggestion: keep an `Integer` variable for the query param and only construct the wrapper when non-null (or rename the wrapper variable to `queryMaxAnalyzedOffsetWrapper` / `queryMaxOffset`), so nullability is obvious and `getNotNull()` is only used on a clearly non-null reference.
+
+```suggestion
+        final Integer queryMaxAnalyzedOffset = fieldContext.field.fieldOptions().maxAnalyzedOffset();
+        final QueryMaxAnalyzedOffset queryMaxAnalyzedOffsetWrapper = QueryMaxAnalyzedOffset.create(queryMaxAnalyzedOffset, maxAnalyzedOffset);
+        Analyzer analyzer = wrapAnalyzer(
+            context.getSearchExecutionContext().getIndexAnalyzer(f -> Lucene.KEYWORD_ANALYZER),
+            queryMaxAnalyzedOffsetWrapper
+        );
+```
+[REF 5] path=server/src/main/java/org/elasticsearch/lucene/search/uhighlight/CustomUnifiedHighlighter.java lines=128-128 cat=Maintainability and Readability note=This condition relies on Java's short-circuit evaluation to prevent a NullPointerException when queryMaxAnalyzedOffset is null. If the order of conditions changes or the logic is modified, this could lead to runtime exceptions. Consider making the null check more explicit for better readability and maintainability.
+
+
+=== CANDIDATE FINDINGS (3) ===
+[FINDING 0] path=server/src/test/java/org/elasticsearch/search/fetch/subphase/highlight/HighlightBuilderTests.java lines=580-583 cat=Code Defect comment=The parse-failure test still samples from -100 through 0, but the new validation accepts both -1 and 0. If either is selected, parsing succeeds and the expected-exception assertion fails. Restrict the invalid range to -100 through -2 and test the newly accepted values separately.
+[FINDING 1] path=server/src/main/java/org/elasticsearch/search/fetch/subphase/highlight/AbstractHighlighterBuilder.java lines=567-570 cat=Code Defect comment=The builder now accepts -1 and 0, but writeTo still sends them unchanged to every transport version. An older node reads the value through maxAnalyzedOffset(), whose previous implementation rejects both values, so a request accepted by an upgraded node can fail during deserialization on an older node. Add a transport-version check for the newly supported values, or a downgrade that preserves their behavior.
+[FINDING 2] path=rest-api-spec/src/yamlRestTest/resources/rest-api-spec/test/search.highlight/30_max_analyzed_offset.yml lines=133-133 cat=Code Defect comment=The test now requires the new error message, but its feature check still allows any cluster with gte_v7.12.0. Older eligible nodes reject -10 with the previous message, so the test fails even though the request is correctly rejected. Gate the new message on the version that supports -1, or assert only the status and exception types shared by both versions.
+
+Return ONLY the JSON object with semantic matches.

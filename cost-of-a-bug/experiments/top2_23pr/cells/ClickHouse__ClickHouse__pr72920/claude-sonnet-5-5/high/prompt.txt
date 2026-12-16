@@ -1,0 +1,700 @@
+# Pull Request Under Review
+- Repository: ClickHouse/ClickHouse
+- Language: C++
+- PR Number: #72920
+- Title: (unavailable)
+- Base Commit: 8a04621f436a36b35346ff474fb980469b61647d
+- Review Commit: d67628cd7e7aeeba2a60bea273c5cfc08714120c
+
+## Unified Diff
+```diff
+diff --git a/src/Processors/Executors/ExecutorTasks.cpp b/src/Processors/Executors/ExecutorTasks.cpp
+index abc45077..c9c87eae 100644
+--- a/src/Processors/Executors/ExecutorTasks.cpp
++++ b/src/Processors/Executors/ExecutorTasks.cpp
+@@ -40,6 +40,7 @@ void ExecutorTasks::tryWakeUpAnyOtherThreadWithTasks(ExecutionThreadContext & se
+         else
+             thread_to_wake = threads_queue.popAny();
+ 
++        idle_threads--;
+         if (thread_to_wake >= use_threads)
+             throw Exception(ErrorCodes::LOGICAL_ERROR, "Non-empty queue without allocated thread");
+ 
+@@ -110,6 +111,7 @@ void ExecutorTasks::tryGetTask(ExecutionThreadContext & context)
+ 
+         /// Enqueue thread into stack of waiting threads.
+         threads_queue.push(context.thread_number);
++        idle_threads++;
+     }
+ 
+     context.wait(finished);
+@@ -158,6 +160,7 @@ void ExecutorTasks::init(size_t num_threads_, size_t use_threads_, bool profile_
+ {
+     num_threads = num_threads_;
+     use_threads = use_threads_;
++    idle_threads = 0;
+     threads_queue.init(num_threads);
+     task_queue.init(num_threads);
+ 
+@@ -228,6 +231,7 @@ void ExecutorTasks::processAsyncTasks()
+             if (threads_queue.has(task.thread_num))
+             {
+                 threads_queue.pop(task.thread_num);
++                idle_threads--;
+                 executor_contexts[task.thread_num]->wakeUp();
+             }
+         }
+diff --git a/src/Processors/Executors/ExecutorTasks.h b/src/Processors/Executors/ExecutorTasks.h
+index e551ec19..5751237c 100644
+--- a/src/Processors/Executors/ExecutorTasks.h
++++ b/src/Processors/Executors/ExecutorTasks.h
+@@ -38,6 +38,9 @@ class ExecutorTasks
+     /// Started thread count (allocated by `ConcurrencyControl`). Can increase during execution up to `num_threads`.
+     size_t use_threads = 0;
+ 
++    /// Number of idle threads, changed with threads_queue.size().
++    std::atomic_size_t idle_threads = 0;
++
+     /// This is the total number of waited async tasks which are not executed yet.
+     /// sum(executor_contexts[i].async_tasks.size())
+     size_t num_waiting_async_tasks = 0;
+@@ -45,6 +48,8 @@ class ExecutorTasks
+     /// A set of currently waiting threads.
+     ThreadsQueue threads_queue;
+ 
++    const static size_t TOO_MANY_IDLE_THRESHOLD = 4;
++
+ public:
+     using Stack = std::stack<UInt64>;
+     /// This queue can grow a lot and lead to OOM. That is why we use non-default
+@@ -67,6 +72,8 @@ public:
+ 
+     void processAsyncTasks();
+ 
++    bool shouldSpawn() const { return idle_threads <= TOO_MANY_IDLE_THRESHOLD; }
++
+     ExecutionThreadContext & getThreadContext(size_t thread_num) { return *executor_contexts[thread_num]; }
+ };
+ 
+diff --git a/src/Processors/Executors/PipelineExecutor.cpp b/src/Processors/Executors/PipelineExecutor.cpp
+index 55f09b9d..03924c15 100644
+--- a/src/Processors/Executors/PipelineExecutor.cpp
++++ b/src/Processors/Executors/PipelineExecutor.cpp
+@@ -364,13 +364,12 @@ void PipelineExecutor::initializeExecution(size_t num_threads, bool concurrency_
+         /// To avoid counting them in ConcurrencyControl, we create dummy slot allocation.
+         cpu_slots = grantSlots(num_threads);
+     }
+-    size_t use_threads = cpu_slots->grantedCount();
+ 
+     Queue queue;
+     Queue async_queue;
+     graph->initializeExecution(queue, async_queue);
+ 
+-    tasks.init(num_threads, use_threads, profile_processors, trace_processors, read_progress_callback.get());
++    tasks.init(num_threads, 1, profile_processors, trace_processors, read_progress_callback.get());
+     tasks.fill(queue, async_queue);
+ 
+     if (num_threads > 1)
+@@ -379,7 +378,15 @@ void PipelineExecutor::initializeExecution(size_t num_threads, bool concurrency_
+ 
+ void PipelineExecutor::spawnThreads()
+ {
+-    while (auto slot = cpu_slots->tryAcquire())
++    std::unique_lock lock(spawn_lock, std::try_to_lock);
++    if (!lock.owns_lock())
++    {
++        /// Someone is already spawning threads, skip.
++        return;
++    }
++
++    AcquiredSlotPtr slot;
++    while (tasks.shouldSpawn() && (slot = cpu_slots->tryAcquire()))
+     {
+         size_t thread_num = threads.fetch_add(1);
+ 
+diff --git a/src/Processors/Executors/PipelineExecutor.h b/src/Processors/Executors/PipelineExecutor.h
+index 79d0a29d..f9a9ba63 100644
+--- a/src/Processors/Executors/PipelineExecutor.h
++++ b/src/Processors/Executors/PipelineExecutor.h
+@@ -85,6 +85,7 @@ private:
+     AcquiredSlotPtr single_thread_cpu_slot; // cpu slot for single-thread mode to work using executeStep()
+     std::unique_ptr<ThreadPool> pool;
+     std::atomic_size_t threads = 0;
++    std::mutex spawn_lock;
+ 
+     /// Flag that checks that initializeExecution was called.
+     bool is_execution_initialized = false;
+diff --git a/tests/integration/test_concurrent_threads_soft_limit/test.py b/tests/integration/test_concurrent_threads_soft_limit/test.py
+index 5fdd0fb8..b298667f 100644
+--- a/tests/integration/test_concurrent_threads_soft_limit/test.py
++++ b/tests/integration/test_concurrent_threads_soft_limit/test.py
+@@ -70,7 +70,7 @@ def test_concurrent_threads_soft_limit_default(started_cluster):
+         node1,
+         "test_concurrent_threads_soft_limit_1",
+         "ConcurrencyControlSlotsAcquired",
+-        lambda x: x == 100,
++        lambda x: x >= 1 and x <= 100,
+     )
+     assert_profile_event(
+         node1,
+@@ -78,12 +78,11 @@ def test_concurrent_threads_soft_limit_default(started_cluster):
+         "ConcurrencyControlQueriesDelayed",
+         lambda x: x == 0,
+     )
+-    assert (
+-        node1.query(
+-            "select length(thread_ids) from system.query_log where current_database = currentDatabase() and type = 'QueryFinish' and query_id = 'test_concurrent_threads_soft_limit_1' order by query_start_time_microseconds desc limit 1"
+-        )
+-        == "102\n"
+-    )
++    s_count = node1.query(
++        "select length(thread_ids) from system.query_log where current_database = currentDatabase() and type = 'QueryFinish' and query_id = 'test_concurrent_threads_soft_limit_1' order by query_start_time_microseconds desc limit 1"
++    ).strip()
++    count = int(s_count) if s_count else 0
++    assert count >= 3 and count <= 102
+ 
+ 
+ def test_use_concurrency_control_default(started_cluster):
+@@ -136,13 +135,13 @@ def test_concurrent_threads_soft_limit_defined_50(started_cluster):
+         node2,
+         "test_concurrent_threads_soft_limit_2",
+         "ConcurrencyControlSlotsDelayed",
+-        lambda x: x == 50,
++        lambda x: x >= 50,
+     )
+     assert_profile_event(
+         node2,
+         "test_concurrent_threads_soft_limit_2",
+         "ConcurrencyControlSlotsAcquired",
+-        lambda x: x == 50,
++        lambda x: x >= 1 and x <= 50,
+     )
+     assert_profile_event(
+         node2,
+@@ -150,12 +149,11 @@ def test_concurrent_threads_soft_limit_defined_50(started_cluster):
+         "ConcurrencyControlQueriesDelayed",
+         lambda x: x == 1,
+     )
+-    assert (
+-        node2.query(
+-            "select length(thread_ids) from system.query_log where current_database = currentDatabase() and type = 'QueryFinish' and query_id = 'test_concurrent_threads_soft_limit_2' order by query_start_time_microseconds desc limit 1"
+-        )
+-        == "52\n"
+-    )
++    s_count = node2.query(
++        "select length(thread_ids) from system.query_log where current_database = currentDatabase() and type = 'QueryFinish' and query_id = 'test_concurrent_threads_soft_limit_2' order by query_start_time_microseconds desc limit 1"
++    ).strip()
++    count = int(s_count) if s_count else 0
++    assert count >= 3 and count <= 52
+ 
+ 
+ def test_use_concurrency_control_soft_limit_defined_50(started_cluster):
+diff --git a/tests/queries/0_stateless/01415_overlimiting_threads_for_repica_bug.sql b/tests/queries/0_stateless/01415_overlimiting_threads_for_repica_bug.sql
+index 16faeb23..5ca2e9a3 100644
+--- a/tests/queries/0_stateless/01415_overlimiting_threads_for_repica_bug.sql
++++ b/tests/queries/0_stateless/01415_overlimiting_threads_for_repica_bug.sql
+@@ -8,4 +8,4 @@ set prefer_localhost_replica = 1;
+ select sum(number) from remote('127.0.0.{1|2}', numbers_mt(1000000)) group by number % 2 order by number % 2;
+ 
+ system flush logs;
+-select length(thread_ids) >= 16 from system.query_log where current_database = currentDatabase() and event_date >= today() - 1 and lower(query) like '%select sum(number) from remote(_127.0.0.{1|2}_, numbers_mt(1000000)) group by number %' and type = 'QueryFinish' order by query_start_time desc limit 1;
++select length(thread_ids) >= 1 from system.query_log where current_database = currentDatabase() and event_date >= today() - 1 and lower(query) like '%select sum(number) from remote(_127.0.0.{1|2}_, numbers_mt(1000000)) group by number %' and type = 'QueryFinish' order by query_start_time desc limit 1;
+diff --git a/tests/queries/0_stateless/02015_global_in_threads.sh b/tests/queries/0_stateless/02015_global_in_threads.sh
+index 174be1af..9fd29244 100755
+--- a/tests/queries/0_stateless/02015_global_in_threads.sh
++++ b/tests/queries/0_stateless/02015_global_in_threads.sh
+@@ -8,4 +8,4 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ 
+ ${CLICKHOUSE_CLIENT} --log_queries=1 --max_threads=32 --use_concurrency_control=0 --query_id "2015_${CLICKHOUSE_DATABASE}_query" -q "select count() from remote('127.0.0.{2,3}', numbers(10)) where number global in (select number % 5 from numbers_mt(1000000))"
+ ${CLICKHOUSE_CLIENT} -q "system flush logs"
+-${CLICKHOUSE_CLIENT} -q "select length(thread_ids) >= 32 from system.query_log where event_date >= yesterday() and query_id = '2015_${CLICKHOUSE_DATABASE}_query' and type = 'QueryFinish' and current_database = currentDatabase()"
++${CLICKHOUSE_CLIENT} -q "select length(thread_ids) >= 1 from system.query_log where event_date >= yesterday() and query_id = '2015_${CLICKHOUSE_DATABASE}_query' and type = 'QueryFinish' and current_database = currentDatabase()"
+diff --git a/tests/queries/0_stateless/02845_threads_count_in_distributed_queries.sql.j2 b/tests/queries/0_stateless/02845_threads_count_in_distributed_queries.sql.j2
+index 0b9cf496..0fe61491 100644
+--- a/tests/queries/0_stateless/02845_threads_count_in_distributed_queries.sql.j2
++++ b/tests/queries/0_stateless/02845_threads_count_in_distributed_queries.sql.j2
+@@ -102,7 +102,7 @@ WITH
+         toUnixTimestamp64Micro(event_time_microseconds)
+     ) as peak_threads
+ SELECT
+-    if(peak_threads >= 77, 'ok', 'too few threads: ' || toString(peak_threads) ) AS result
++    if(peak_threads >= 1, 'ok', 'too few threads: ' || toString(peak_threads) ) AS result
+ FROM system.query_thread_log
+ WHERE
+     event_time > now() - 60
+@@ -216,8 +216,8 @@ WITH
+         toUnixTimestamp64Micro(event_time_microseconds)
+     ) as peak_threads
+ SELECT
+-    if(peak_threads >= 95, 'ok', 'too few threads: ' || toString(peak_threads) ) AS result
+-     -- we have 95 parts
++    if(peak_threads >= 1, 'ok', 'too few threads: ' || toString(peak_threads) ) AS result
++     -- we have 95 parts, but avoid spawning too much idles threads
+ FROM system.query_thread_log
+ WHERE
+     event_time > now() - 60
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `src/Processors/Executors/ExecutorTasks.cpp` (at d67628cd7e7a)
+```
+    1 | #include <Processors/Executors/ExecutorTasks.h>
+    2 | 
+    3 | namespace DB
+    4 | {
+    5 | 
+    6 | namespace ErrorCodes
+    7 | {
+    8 |     extern const int LOGICAL_ERROR;
+    9 | }
+   10 | 
+   11 | void ExecutorTasks::finish()
+   12 | {
+   13 |     {
+   14 |         std::lock_guard lock(mutex);
+   15 |         finished = true;
+   16 |         async_task_queue.finish();
+   17 |     }
+   18 | 
+   19 |     std::lock_guard guard(executor_contexts_mutex);
+   20 | 
+   21 |     for (auto & context : executor_contexts)
+   22 |         context->wakeUp();
+   23 | }
+   24 | 
+   25 | void ExecutorTasks::rethrowFirstThreadException()
+   26 | {
+   27 |     for (auto & executor_context : executor_contexts)
+   28 |         executor_context->rethrowExceptionIfHas();
+   29 | }
+   30 | 
+   31 | void ExecutorTasks::tryWakeUpAnyOtherThreadWithTasks(ExecutionThreadContext & self, std::unique_lock<std::mutex> & lock)
+   32 | {
+   33 |     if (!task_queue.empty() && !threads_queue.empty() && !finished)
+   34 |     {
+   35 |         size_t next_thread = self.thread_number + 1 >= use_threads ? 0 : (self.thread_number + 1);
+   36 |         auto thread_to_wake = task_queue.getAnyThreadWithTasks(next_thread);
+   37 | 
+   38 |         if (threads_queue.has(thread_to_wake))
+   39 |             threads_queue.pop(thread_to_wake);
+   40 |         else
+   41 |             thread_to_wake = threads_queue.popAny();
+   42 | 
+   43 |         idle_threads--;
+   44 |         if (thread_to_wake >= use_threads)
+   45 |             throw Exception(ErrorCodes::LOGICAL_ERROR, "Non-empty queue without allocated thread");
+   46 | 
+   47 |         lock.unlock();
+   48 |         executor_contexts[thread_to_wake]->wakeUp();
+   49 |     }
+   50 | }
+   51 | 
+   52 | void ExecutorTasks::tryGetTask(ExecutionThreadContext & context)
+   53 | {
+   54 |     {
+   55 |         std::unique_lock lock(mutex);
+   56 | 
+   57 |     #if defined(OS_LINUX)
+   58 |         if (num_threads == 1)
+   59 |         {
+   60 |             if (auto res = async_task_queue.tryGetReadyTask(lock))
+   61 |             {
+   62 |                 context.setTask(static_cast<ExecutingGraph::Node *>(res.data));
+   63 |                 return;
+   64 |             }
+   65 |         }
+   66 |     #endif
+   67 | 
+   68 |         /// Try get async task assigned to this thread or any other task from queue.
+   69 |         if (auto * async_task = context.tryPopAsyncTask())
+   70 |         {
+   71 |             context.setTask(async_task);
+   72 |             --num_waiting_async_tasks;
+   73 |         }
+   74 |         else if (!task_queue.empty())
+   75 |             context.setTask(task_queue.pop(context.thread_number));
+   76 | 
+   77 |         /// Task found.
+   78 |         if (context.hasTask())
+   79 |         {
+   80 |             /// We have to wake up at least one thread if there are pending tasks.
+   81 |             /// That thread will wake up other threads during its `tryGetTask()` call if any.
+   82 |             tryWakeUpAnyOtherThreadWithTasks(context, lock);
+   83 |             return;
+   84 |         }
+   85 | 
+   86 |         /// This thread has no tasks to do and is going to wait.
+   87 |         /// Finish execution if this was the last active thread.
+   88 |         if (threads_queue.size() + 1 == use_threads && async_task_queue.empty() && num_waiting_async_tasks == 0)
+   89 |         {
+   90 |             lock.unlock();
+   91 |             finish();
+   92 |             return;
+   93 |         }
+   94 | 
+   95 |     #if defined(OS_LINUX)
+   96 |         if (num_threads == 1)
+   97 |         {
+   98 |             /// If we execute in single thread, wait for async tasks here.
+   99 |             auto res = async_task_queue.wait(lock);
+  100 |             if (!res)
+  101 |             {
+  102 |                 if (finished)
+  103 |                     return;
+  104 |                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Empty task was returned from async task queue");
+  105 |             }
+  106 | 
+  107 |             context.setTask(static_cast<ExecutingGraph::Node *>(res.data));
+  108 |             return;
+  109 |         }
+  110 |     #endif
+  111 | 
+  112 |         /// Enqueue thread into stack of waiting threads.
+  113 |         threads_queue.push(context.thread_number);
+  114 |         idle_threads++;
+  115 |     }
+  116 | 
+  117 |     context.wait(finished);
+  118 | }
+  119 | 
+  120 | void ExecutorTasks::pushTasks(Queue & queue, Queue & async_queue, ExecutionThreadContext & context)
+  121 | {
+  122 |     context.setTask(nullptr);
+  123 | 
+  124 |     /// Take local task from queue if has one.
+  125 |     if (!queue.empty() && !context.hasAsyncTasks()
+  126 |         && context.num_scheduled_local_tasks < ExecutionThreadContext::max_scheduled_local_tasks)
+  127 |     {
+  128 |         ++context.num_scheduled_local_tasks;
+  129 |         context.setTask(queue.front());
+  130 |         queue.pop();
+  131 |     }
+  132 |     else
+  133 |         context.num_scheduled_local_tasks = 0;
+  134 | 
+  135 |     if (!queue.empty() || !async_queue.empty())
+  136 |     {
+  137 |         std::unique_lock lock(mutex);
+  138 | 
+  139 | #if defined(OS_LINUX)
+  140 |         while (!async_queue.empty() && !finished)
+  141 |         {
+  142 |             int fd = async_queue.front()->processor->schedule();
+  143 |             async_task_queue.addTask(context.thread_number, async_queue.front(), fd);
+  144 |             async_queue.pop();
+  145 |         }
+  146 | #endif
+  147 | 
+  148 |         while (!queue.empty() && !finished)
+  149 |         {
+  150 |             task_queue.push(queue.front(), context.thread_number);
+  151 |             queue.pop();
+  152 |         }
+  153 | 
+  154 |         /// Wake up at least one thread that will wake up other threads if required
+  155 |         tryWakeUpAnyOtherThreadWithTasks(context, lock);
+  156 |     }
+  157 | }
+  158 | 
+  159 | void ExecutorTasks::init(size_t num_threads_, size_t use_threads_, bool profile_processors, bool trace_processors, ReadProgressCallback * callback)
+  160 | {
+  161 |     num_threads = num_threads_;
+  162 |     use_threads = use_threads_;
+  163 |     idle_threads = 0;
+  164 |     threads_queue.init(num_threads);
+  165 |     task_queue.init(num_threads);
+  166 | 
+  167 |     {
+  168 |         std::lock_guard guard(executor_contexts_mutex);
+  169 | 
+  170 |         executor_contexts.reserve(num_threads);
+  171 |         for (size_t i = 0; i < num_threads; ++i)
+  172 |             executor_contexts.emplace_back(std::make_unique<ExecutionThreadContext>(i, profile_processors, trace_processors, callback));
+  173 |     }
+  174 | }
+  175 | 
+  176 | void ExecutorTasks::fill(Queue & queue, [[maybe_unused]] Queue & async_queue)
+  177 | {
+  178 |     std::lock_guard lock(mutex);
+  179 | 
+  180 |     size_t next_thread = 0;
+  181 | #if defined(OS_LINUX)
+  182 |     while (!async_queue.empty())
+  183 |     {
+  184 |         int fd = async_queue.front()->processor->schedule();
+  185 |         async_task_queue.addTask(next_thread, async_queue.front(), fd);
+  186 |         async_queue.pop();
+  187 | 
+  188 |         ++next_thread;
+  189 | 
+  190 |         /// It is important to keep queues empty for threads that are not started yet.
+  191 |         /// Otherwise that thread can be selected by `tryWakeUpAnyOtherThreadWithTasks()`, leading to deadlock.
+  192 |         if (next_thread >= use_threads)
+  193 |             next_thread = 0;
+  194 |     }
+  195 | #endif
+  196 | 
+  197 |     while (!queue.empty())
+  198 |     {
+  199 |         task_queue.push(queue.front(), next_thread);
+  200 |         queue.pop();
+  201 | 
+  202 |         ++next_thread;
+  203 | 
+  204 |         /// It is important to keep queues empty for threads that are not started yet.
+  205 |         /// Otherwise that thread can be selected by `tryWakeUpAnyOtherThreadWithTasks()`, leading to deadlock.
+  206 |         if (next_thread >= use_threads)
+  207 |             next_thread = 0;
+  208 |     }
+  209 | }
+  210 | 
+  211 | void ExecutorTasks::upscale(size_t use_threads_)
+  212 | {
+  213 |     std::lock_guard lock(mutex);
+  214 |     use_threads = std::max(use_threads, use_threads_);
+  215 | }
+  216 | 
+  217 | void ExecutorTasks::processAsyncTasks()
+  218 | {
+  219 | #if defined(OS_LINUX)
+  220 |     {
+  221 |         /// Wait for async tasks.
+  222 |         std::unique_lock lock(mutex);
+  223 |         while (auto task = async_task_queue.wait(lock))
+  224 |         {
+  225 |             auto * node = static_cast<ExecutingGraph::Node *>(task.data);
+  226 |             node->processor->onAsyncJobReady();
+  227 | 
+  228 |             executor_contexts[task.thread_num]->pushAsyncTask(node);
+  229 |             ++num_waiting_async_tasks;
+  230 | 
+  231 |             if (threads_queue.has(task.thread_num))
+  232 |             {
+  233 |                 threads_queue.pop(task.thread_num);
+  234 |                 idle_threads--;
+  235 |                 executor_contexts[task.thread_num]->wakeUp();
+  236 |             }
+  237 |         }
+  238 |     }
+  239 | #endif
+  240 | }
+  241 | 
+  242 | }
+```
+
+### File: `src/Processors/Executors/ExecutorTasks.h` (at d67628cd7e7a)
+```
+    1 | #pragma once
+    2 | 
+    3 | #include <Processors/Executors/ExecutionThreadContext.h>
+    4 | #include <Processors/Executors/PollingQueue.h>
+    5 | #include <Processors/Executors/ThreadsQueue.h>
+    6 | #include <Processors/Executors/TasksQueue.h>
+    7 | #include <stack>
+    8 | 
+    9 | namespace DB
+   10 | {
+   11 | 
+   12 | /// Manage tasks which are ready for execution. Used in PipelineExecutor.
+   13 | class ExecutorTasks
+   14 | {
+   15 |     /// If query is finished (or cancelled).
+   16 |     std::atomic_bool finished = false;
+   17 | 
+   18 |     /// Contexts for every executing thread.
+   19 |     std::vector<std::unique_ptr<ExecutionThreadContext>> executor_contexts;
+   20 |     /// This mutex protects only executor_contexts vector. Needed to avoid race between init() and finish().
+   21 |     std::mutex executor_contexts_mutex;
+   22 | 
+   23 |     /// Common mutex for all the following fields.
+   24 |     std::mutex mutex;
+   25 | 
+   26 |     /// Queue with pointers to tasks. Each thread will concurrently read from it until finished flag is set.
+   27 |     /// Stores processors need to be prepared. Preparing status is already set for them.
+   28 |     TaskQueue<ExecutingGraph::Node> task_queue;
+   29 | 
+   30 |     /// Queue which stores tasks where processors returned Async status after prepare.
+   31 |     /// If multiple threads are used, main thread will wait for async tasks.
+   32 |     /// For single thread, will wait for async tasks only when task_queue is empty.
+   33 |     PollingQueue async_task_queue;
+   34 | 
+   35 |     /// Maximum amount of threads. Constant after initialization, based on `max_threads` setting.
+   36 |     size_t num_threads = 0;
+   37 | 
+   38 |     /// Started thread count (allocated by `ConcurrencyControl`). Can increase during execution up to `num_threads`.
+   39 |     size_t use_threads = 0;
+   40 | 
+   41 |     /// Number of idle threads, changed with threads_queue.size().
+   42 |     std::atomic_size_t idle_threads = 0;
+   43 | 
+   44 |     /// This is the total number of waited async tasks which are not executed yet.
+   45 |     /// sum(executor_contexts[i].async_tasks.size())
+   46 |     size_t num_waiting_async_tasks = 0;
+   47 | 
+   48 |     /// A set of currently waiting threads.
+   49 |     ThreadsQueue threads_queue;
+   50 | 
+   51 |     const static size_t TOO_MANY_IDLE_THRESHOLD = 4;
+   52 | 
+   53 | public:
+   54 |     using Stack = std::stack<UInt64>;
+   55 |     /// This queue can grow a lot and lead to OOM. That is why we use non-default
+   56 |     /// allocator for container which throws exceptions in operator new
+   57 |     using DequeWithMemoryTracker = std::deque<ExecutingGraph::Node *, AllocatorWithMemoryTracking<ExecutingGraph::Node *>>;
+   58 |     using Queue = std::queue<ExecutingGraph::Node *, DequeWithMemoryTracker>;
+   59 | 
+   60 |     void finish();
+   61 |     bool isFinished() const { return finished; }
+   62 | 
+   63 |     void rethrowFirstThreadException();
+   64 | 
+   65 |     void tryWakeUpAnyOtherThreadWithTasks(ExecutionThreadContext & self, std::unique_lock<std::mutex> & lock);
+   66 |     void tryGetTask(ExecutionThreadContext & context);
+   67 |     void pushTasks(Queue & queue, Queue & async_queue, ExecutionThreadContext & context);
+   68 | 
+   69 |     void init(size_t num_threads_, size_t use_threads_, bool profile_processors, bool trace_processors, ReadProgressCallback * callback);
+   70 |     void fill(Queue & queue, Queue & async_queue);
+   71 |     void upscale(size_t use_threads_);
+   72 | 
+   73 |     void processAsyncTasks();
+   74 | 
+   75 |     bool shouldSpawn() const { return idle_threads <= TOO_MANY_IDLE_THRESHOLD; }
+   76 | 
+   77 |     ExecutionThreadContext & getThreadContext(size_t thread_num) { return *executor_contexts[thread_num]; }
+   78 | };
+   79 | 
+   80 | }
+```
+
+### File: `src/Processors/Executors/PipelineExecutor.cpp` (at d67628cd7e7a)
+```
+    1 | #include <IO/WriteBufferFromString.h>
+    2 | #include "Common/ISlotControl.h"
+    3 | #include <Common/ThreadPool.h>
+    4 | #include <Common/CurrentThread.h>
+    5 | #include <Common/CurrentMetrics.h>
+    6 | #include <Common/setThreadName.h>
+    7 | #include <Processors/Executors/PipelineExecutor.h>
+    8 | #include <Processors/Executors/ExecutingGraph.h>
+    9 | #include <QueryPipeline/printPipeline.h>
+   10 | #include <QueryPipeline/ReadProgressCallback.h>
+   11 | #include <Processors/ISource.h>
+   12 | #include <Interpreters/ProcessList.h>
+   13 | #include <Common/scope_guard_safe.h>
+   14 | #include <Common/Exception.h>
+   15 | #include <Common/OpenTelemetryTraceContext.h>
+   16 | #include <Core/Settings.h>
+   17 | 
+   18 | #ifndef NDEBUG
+   19 |     #include <Common/Stopwatch.h>
+   20 | #endif
+   21 | 
+   22 | 
+   23 | namespace CurrentMetrics
+   24 | {
+   25 |     extern const Metric QueryPipelineExecutorThreads;
+   26 |     extern const Metric QueryPipelineExecutorThreadsActive;
+   27 |     extern const Metric QueryPipelineExecutorThreadsScheduled;
+   28 | }
+   29 | 
+   30 | namespace DB
+   31 | {
+   32 | namespace Setting
+   33 | {
+   34 |     extern const SettingsBool log_processors_profiles;
+   35 |     extern const SettingsBool opentelemetry_trace_processors;
+   36 |     extern const SettingsSeconds max_execution_time;
+   37 | }
+   38 | 
+   39 | namespace ErrorCodes
+   40 | {
+   41 |     extern const int LOGICAL_ERROR;
+   42 | }
+   43 | 
+   44 | 
+   45 | PipelineExecutor::PipelineExecutor(std::shared_ptr<Processors> & processors, QueryStatusPtr elem)
+   46 |     : process_list_element(std::move(elem))
+   47 | {
+   48 |     if (process_list_element)
+   49 |     {
+   50 |         profile_processors = process_list_element->getContext()->getSettingsRef()[Setting::log_processors_profiles];
+   51 |         trace_processors = process_list_element->getContext()->getSettingsRef()[Setting::opentelemetry_trace_processors];
+   52 |     }
+   53 |     try
+   54 |     {
+   55 |         graph = std::make_unique<ExecutingGraph>(processors, profile_processors);
+   56 |     }
+   57 |     catch (Exception & exception)
+   58 |     {
+   59 |         /// If exception was thrown while pipeline initialization, it means that query pipeline was not build correctly.
+   60 |         /// It is logical error, and we need more information about pipeline.
+   61 |         WriteBufferFromOwnString buf;
+   62 |         printPipeline(*processors, buf);
+   63 |         buf.finalize();
+   64 |         exception.addMessage("Query pipeline:\n" + buf.str());
+   65 | 
+   66 |         throw;
+   67 |     }
+   68 |     if (process_list_element)
+   69 |     {
+   70 |         // Add the pipeline to the QueryStatus at the end to avoid issues if other things throw
+   71 |         // as that would leave the executor "linked"
+   72 |         process_list_element->addPipelineExecutor(this);
+   73 |     }
+   74 | }
+   75 | 
+   76 | PipelineExecutor::~PipelineExecutor()
+   77 | {
+   78 |     if (process_list_element)
+   79 |         process_list_element->removePipelineExecutor(this);
+   80 | }
+   81 | 
+   82 | const Processors & PipelineExecutor::getProcessors() const
+   83 | {
+   84 |     return graph->getProcessors();
+   85 | }
+   86 | 
+   87 | void PipelineExecutor::cancel(ExecutionStatus reason)
+   88 | {
+   89 |     /// It is allowed to cancel not started query by user.
+   90 |     if (reason == ExecutionStatus::CancelledByUser)
+   91 |         tryUpdateExecutionStatus(ExecutionStatus::NotStarted, reason);
+   92 | 
+   93 |     tryUpdateExecutionStatus(ExecutionStatus::Executing, reason);
+   94 |     finish();
+   95 |     graph->cancel();
+   96 | }
+   97 | 
+   98 | void PipelineExecutor::cancelReading()
+   99 | {
+  100 |     if (!cancelled_reading)
+  101 |     {
+  102 |         cancelled_reading = true;
+  103 |         graph->cancel(/*cancel_all_processors*/ false);
+  104 |     }
+  105 | }
+  106 | 
+  107 | void PipelineExecutor::finish()
+  108 | {
+  109 |     tasks.finish();
+  110 | }
+  111 | 
+  112 | bool PipelineExecutor::tryUpdateExecutionStatus(ExecutionStatus expected, ExecutionStatus desired)
+  113 | {
+  114 |     return execution_status.compare_exchange_strong(expected, desired);
+  115 | }
+  116 | 
+  117 | void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)
+  118 | {
+  119 |     checkTimeLimit();
+  120 |     num_threads = std::max<size_t>(num_threads, 1);
+  121 | 
+  122 |     OpenTelemetry::SpanHolder span("PipelineExecutor::execute()");
+  123 |     span.addAttribute("clickhouse.thread_num", num_threads);
+  124 | 
+  125 |     try
+  126 |     {
+  127 |         executeImpl(num_threads, concurrency_control);
+  128 | 
+  129 |         /// Execution can be stop

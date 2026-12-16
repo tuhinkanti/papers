@@ -1,0 +1,2964 @@
+# Pull Request Under Review
+- Repository: microsoft/typescript-go
+- Language: Go
+- PR Number: #4106
+- Title: Add BigInt fallback for decorator metadata below ES2020
+- Base Commit: 804eb7a1a1a9b0722af207412921cc025dfbbd5a
+- Review Commit: 500bdaa7b578f1c69a23e5f05fc1c4451348440e
+
+## Unified Diff
+```diff
+diff --git a/internal/transformers/tstransforms/metadata.go b/internal/transformers/tstransforms/metadata.go
+index 89574d0d7f..58f5e2d04b 100644
+--- a/internal/transformers/tstransforms/metadata.go
++++ b/internal/transformers/tstransforms/metadata.go
+@@ -15,6 +15,7 @@ type MetadataTransformer struct {
+ 	resolver         printer.EmitResolver
+ 
+ 	serializer          *metadataSerializer
++	languageVersion     core.ScriptTarget
+ 	strictNullChecks    bool
+ 	parent              *ast.Node
+ 	currentLexicalScope *ast.Node
+@@ -24,6 +25,7 @@ func NewMetadataTransformer(opt *transformers.TransformOptions) *transformers.Tr
+ 	tx := &MetadataTransformer{
+ 		legacyDecorators: opt.CompilerOptions.ExperimentalDecorators.IsTrue(),
+ 		resolver:         opt.EmitResolver,
++		languageVersion:  opt.CompilerOptions.GetEmitScriptTarget(),
+ 		strictNullChecks: opt.CompilerOptions.GetStrictOptionValue(opt.CompilerOptions.StrictNullChecks),
+ 	}
+ 	return tx.NewTransformer(tx.visit, opt.Context)
+@@ -52,7 +54,7 @@ func (tx *MetadataTransformer) visit(node *ast.Node) *ast.Node {
+ 		defer tx.setParent(nil)
+ 		tx.currentLexicalScope = node
+ 		defer tx.setCurrentLexicalScope(nil)
+-		tx.serializer = newMetadataSerializer(tx.resolver, tx.Factory(), tx.EmitContext(), tx.strictNullChecks)
++		tx.serializer = newMetadataSerializer(tx.resolver, tx.Factory(), tx.EmitContext(), tx.languageVersion, tx.strictNullChecks)
+ 		updated := tx.Visitor().VisitEachChild(node)
+ 		tx.EmitContext().AddEmitHelper(updated, tx.EmitContext().ReadEmitHelpers()...)
+ 		return updated
+diff --git a/internal/transformers/tstransforms/typeserializer.go b/internal/transformers/tstransforms/typeserializer.go
+index d95296b3ab..8e20930a73 100644
+--- a/internal/transformers/tstransforms/typeserializer.go
++++ b/internal/transformers/tstransforms/typeserializer.go
+@@ -2,6 +2,7 @@ package tstransforms
+ 
+ import (
+ 	"github.com/microsoft/typescript-go/internal/ast"
++	"github.com/microsoft/typescript-go/internal/core"
+ 	"github.com/microsoft/typescript-go/internal/debug"
+ 	"github.com/microsoft/typescript-go/internal/printer"
+ 	"github.com/microsoft/typescript-go/internal/transformers"
+@@ -9,6 +10,7 @@ import (
+ 
+ type metadataSerializer struct {
+ 	resolver         printer.EmitResolver
++	languageVersion  core.ScriptTarget
+ 	strictNullChecks bool
+ 	f                *printer.NodeFactory
+ 	ec               *printer.EmitContext
+@@ -21,8 +23,8 @@ type metadataSerializerContext struct {
+ 	serializingConditionalTypeBranch bool
+ }
+ 
+-func newMetadataSerializer(resolver printer.EmitResolver, f *printer.NodeFactory, ec *printer.EmitContext, strictNullChecks bool) *metadataSerializer {
+-	return &metadataSerializer{resolver: resolver, f: f, ec: ec, strictNullChecks: strictNullChecks}
++func newMetadataSerializer(resolver printer.EmitResolver, f *printer.NodeFactory, ec *printer.EmitContext, languageVersion core.ScriptTarget, strictNullChecks bool) *metadataSerializer {
++	return &metadataSerializer{resolver: resolver, languageVersion: languageVersion, f: f, ec: ec, strictNullChecks: strictNullChecks}
+ }
+ 
+ func (s *metadataSerializer) setContext(ctx metadataSerializerContext) {
+@@ -203,7 +205,7 @@ func (s *metadataSerializer) serializeTypeNode(node *ast.Node) *ast.Node {
+ 	case ast.KindNumberKeyword:
+ 		return s.f.NewIdentifier("Number")
+ 	case ast.KindBigIntKeyword:
+-		return s.f.NewIdentifier("BigInt") // !!! todo: fallback for targets < es2020
++		return s.serializeBigIntConstructor()
+ 	case ast.KindSymbolKeyword:
+ 		return s.f.NewIdentifier("Symbol")
+ 	case ast.KindTypeReference:
+@@ -305,7 +307,7 @@ func (s *metadataSerializer) serializeLiteralOfLiteralTypeNode(node *ast.Node) *
+ 	case ast.KindNumericLiteral:
+ 		return s.f.NewIdentifier("Number")
+ 	case ast.KindBigIntLiteral:
+-		return s.f.NewIdentifier("BigInt") // !!! todo: fallback for targets < es2020
++		return s.serializeBigIntConstructor()
+ 	case ast.KindTrueKeyword, ast.KindFalseKeyword:
+ 		return s.f.NewIdentifier("Boolean")
+ 	case ast.KindNullKeyword:
+@@ -352,7 +354,7 @@ func (s *metadataSerializer) serializeTypeReferenceNode(node *ast.TypeReferenceN
+ 		return s.f.NewVoidZeroExpression()
+ 
+ 	case printer.TypeReferenceSerializationKindBigIntLikeType:
+-		return s.f.NewIdentifier("BigInt")
++		return s.serializeBigIntConstructor()
+ 
+ 	case printer.TypeReferenceSerializationKindBooleanType:
+ 		return s.f.NewIdentifier("Boolean")
+@@ -383,6 +385,19 @@ func (s *metadataSerializer) serializeTypeReferenceNode(node *ast.TypeReferenceN
+ 	}
+ }
+ 
++func (s *metadataSerializer) serializeBigIntConstructor() *ast.Node {
++	if s.languageVersion >= core.ScriptTargetES2020 {
++		return s.f.NewIdentifier("BigInt")
++	}
++	return s.f.NewConditionalExpression(
++		s.f.NewTypeCheck(s.f.NewIdentifier("BigInt"), "function"),
++		s.f.NewToken(ast.KindQuestionToken),
++		s.f.NewIdentifier("BigInt"),
++		s.f.NewToken(ast.KindColonToken),
++		s.f.NewIdentifier("Object"),
++	)
++}
++
+ /**
+ * Serializes an entity name as an expression for decorator type metadata.
+ * @param node The entity name to serialize.
+diff --git a/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).js b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).js
+new file mode 100644
+index 0000000000..0cc859b5e8
+--- /dev/null
++++ b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).js
+@@ -0,0 +1,27 @@
++//// [tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts] ////
++
++//// [emitDecoratorMetadataBigIntFallback.ts]
++declare function dec(...args: any[]): any;
++
++class C {
++    @dec prop!: bigint;
++}
++
++
++//// [emitDecoratorMetadataBigIntFallback.js]
++"use strict";
++var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
++    var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
++    if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
++    else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
++    return c > 3 && r && Object.defineProperty(target, key, r), r;
++};
++var __metadata = (this && this.__metadata) || function (k, v) {
++    if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
++};
++class C {
++}
++__decorate([
++    dec,
++    __metadata("design:type", typeof BigInt === "function" ? BigInt : Object)
++], C.prototype, "prop", void 0);
+diff --git a/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).symbols b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).symbols
+new file mode 100644
+index 0000000000..f1e1d58de0
+--- /dev/null
++++ b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).symbols
+@@ -0,0 +1,15 @@
++//// [tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts] ////
++
++=== emitDecoratorMetadataBigIntFallback.ts ===
++declare function dec(...args: any[]): any;
++>dec : Symbol(dec, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 0))
++>args : Symbol(args, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 21))
++
++class C {
++>C : Symbol(C, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 42))
++
++    @dec prop!: bigint;
++>dec : Symbol(dec, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 0))
++>prop : Symbol(C.prop, Decl(emitDecoratorMetadataBigIntFallback.ts, 2, 9))
++}
++
+diff --git a/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).types b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).types
+new file mode 100644
+index 0000000000..ab3d1e4dd8
+--- /dev/null
++++ b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).types
+@@ -0,0 +1,15 @@
++//// [tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts] ////
++
++=== emitDecoratorMetadataBigIntFallback.ts ===
++declare function dec(...args: any[]): any;
++>dec : (...args: any[]) => any
++>args : any[]
++
++class C {
++>C : C
++
++    @dec prop!: bigint;
++>dec : (...args: any[]) => any
++>prop : bigint
++}
++
+diff --git a/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).js b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).js
+new file mode 100644
+index 0000000000..a474412b8e
+--- /dev/null
++++ b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).js
+@@ -0,0 +1,27 @@
++//// [tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts] ////
++
++//// [emitDecoratorMetadataBigIntFallback.ts]
++declare function dec(...args: any[]): any;
++
++class C {
++    @dec prop!: bigint;
++}
++
++
++//// [emitDecoratorMetadataBigIntFallback.js]
++"use strict";
++var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
++    var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
++    if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
++    else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
++    return c > 3 && r && Object.defineProperty(target, key, r), r;
++};
++var __metadata = (this && this.__metadata) || function (k, v) {
++    if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
++};
++class C {
++}
++__decorate([
++    dec,
++    __metadata("design:type", BigInt)
++], C.prototype, "prop", void 0);
+diff --git a/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).symbols b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).symbols
+new file mode 100644
+index 0000000000..f1e1d58de0
+--- /dev/null
++++ b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).symbols
+@@ -0,0 +1,15 @@
++//// [tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts] ////
++
++=== emitDecoratorMetadataBigIntFallback.ts ===
++declare function dec(...args: any[]): any;
++>dec : Symbol(dec, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 0))
++>args : Symbol(args, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 21))
++
++class C {
++>C : Symbol(C, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 42))
++
++    @dec prop!: bigint;
++>dec : Symbol(dec, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 0))
++>prop : Symbol(C.prop, Decl(emitDecoratorMetadataBigIntFallback.ts, 2, 9))
++}
++
+diff --git a/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).types b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).types
+new file mode 100644
+index 0000000000..ab3d1e4dd8
+--- /dev/null
++++ b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).types
+@@ -0,0 +1,15 @@
++//// [tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts] ////
++
++=== emitDecoratorMetadataBigIntFallback.ts ===
++declare function dec(...args: any[]): any;
++>dec : (...args: any[]) => any
++>args : any[]
++
++class C {
++>C : C
++
++    @dec prop!: bigint;
++>dec : (...args: any[]) => any
++>prop : bigint
++}
++
+diff --git a/testdata/tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts b/testdata/tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts
+new file mode 100644
+index 0000000000..7d3b53adc7
+--- /dev/null
++++ b/testdata/tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts
+@@ -0,0 +1,9 @@
++// @target: es2015, es2020
++// @experimentalDecorators: true
++// @emitDecoratorMetadata: true
++
++declare function dec(...args: any[]): any;
++
++class C {
++    @dec prop!: bigint;
++}
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `internal/transformers/tstransforms/metadata.go` (at 500bdaa7b578)
+```
+    1 | package tstransforms
+    2 | 
+    3 | import (
+    4 | 	"github.com/microsoft/typescript-go/internal/ast"
+    5 | 	"github.com/microsoft/typescript-go/internal/core"
+    6 | 	"github.com/microsoft/typescript-go/internal/printer"
+    7 | 	"github.com/microsoft/typescript-go/internal/transformers"
+    8 | )
+    9 | 
+   10 | const USE_NEW_TYPE_METADATA_FORMAT = false
+   11 | 
+   12 | type MetadataTransformer struct {
+   13 | 	transformers.Transformer
+   14 | 	legacyDecorators bool
+   15 | 	resolver         printer.EmitResolver
+   16 | 
+   17 | 	serializer          *metadataSerializer
+   18 | 	languageVersion     core.ScriptTarget
+   19 | 	strictNullChecks    bool
+   20 | 	parent              *ast.Node
+   21 | 	currentLexicalScope *ast.Node
+   22 | }
+   23 | 
+   24 | func NewMetadataTransformer(opt *transformers.TransformOptions) *transformers.Transformer {
+   25 | 	tx := &MetadataTransformer{
+   26 | 		legacyDecorators: opt.CompilerOptions.ExperimentalDecorators.IsTrue(),
+   27 | 		resolver:         opt.EmitResolver,
+   28 | 		languageVersion:  opt.CompilerOptions.GetEmitScriptTarget(),
+   29 | 		strictNullChecks: opt.CompilerOptions.GetStrictOptionValue(opt.CompilerOptions.StrictNullChecks),
+   30 | 	}
+   31 | 	return tx.NewTransformer(tx.visit, opt.Context)
+   32 | }
+   33 | 
+   34 | func (tx *MetadataTransformer) visit(node *ast.Node) *ast.Node {
+   35 | 	if (node.SubtreeFacts() & ast.SubtreeContainsDecorators) == 0 {
+   36 | 		return node
+   37 | 	}
+   38 | 
+   39 | 	switch node.Kind {
+   40 | 	case ast.KindClassDeclaration:
+   41 | 		return tx.visitClassDeclaration(node.AsClassDeclaration())
+   42 | 	case ast.KindClassExpression:
+   43 | 		return tx.visitClassExpression(node.AsClassExpression())
+   44 | 	case ast.KindPropertyDeclaration:
+   45 | 		return tx.visitPropertyDeclaration(node.AsPropertyDeclaration())
+   46 | 	case ast.KindMethodDeclaration:
+   47 | 		return tx.visitMethodDeclaration(node.AsMethodDeclaration())
+   48 | 	case ast.KindSetAccessor:
+   49 | 		return tx.visitSetAccessor(node.AsSetAccessorDeclaration())
+   50 | 	case ast.KindGetAccessor:
+   51 | 		return tx.visitGetAccessor(node.AsGetAccessorDeclaration())
+   52 | 	case ast.KindSourceFile:
+   53 | 		tx.parent = nil
+   54 | 		defer tx.setParent(nil)
+   55 | 		tx.currentLexicalScope = node
+   56 | 		defer tx.setCurrentLexicalScope(nil)
+   57 | 		tx.serializer = newMetadataSerializer(tx.resolver, tx.Factory(), tx.EmitContext(), tx.languageVersion, tx.strictNullChecks)
+   58 | 		updated := tx.Visitor().VisitEachChild(node)
+   59 | 		tx.EmitContext().AddEmitHelper(updated, tx.EmitContext().ReadEmitHelpers()...)
+   60 | 		return updated
+   61 | 	case ast.KindModuleBlock, ast.KindBlock, ast.KindCaseBlock:
+   62 | 		oldScope := tx.currentLexicalScope
+   63 | 		tx.currentLexicalScope = node
+   64 | 		defer tx.setCurrentLexicalScope(oldScope)
+   65 | 		return tx.Visitor().VisitEachChild(node)
+   66 | 	default:
+   67 | 		return tx.Visitor().VisitEachChild(node)
+   68 | 	}
+   69 | }
+   70 | 
+   71 | func (tx *MetadataTransformer) setParent(node *ast.Node) {
+   72 | 	tx.parent = node
+   73 | }
+   74 | 
+   75 | func (tx *MetadataTransformer) setCurrentLexicalScope(node *ast.Node) {
+   76 | 	tx.currentLexicalScope = node
+   77 | }
+   78 | 
+   79 | func (tx *MetadataTransformer) visitClassExpression(node *ast.ClassExpression) *ast.Node {
+   80 | 	oldParent := tx.parent
+   81 | 	tx.parent = node.AsNode()
+   82 | 	defer tx.setParent(oldParent)
+   83 | 
+   84 | 	if !ast.ClassOrConstructorParameterIsDecorated(tx.legacyDecorators, node.AsNode()) {
+   85 | 		return tx.Visitor().VisitEachChild(node.AsNode())
+   86 | 	}
+   87 | 	modifiers := tx.injectClassTypeMetadata(tx.Visitor().VisitModifiers(node.Modifiers()), node.AsNode())
+   88 | 	return tx.Factory().UpdateClassExpression(
+   89 | 		node,
+   90 | 		modifiers,
+   91 | 		tx.Visitor().VisitNode(node.Name()),
+   92 | 		tx.Visitor().VisitNodes(node.TypeParameters),
+   93 | 		tx.Visitor().VisitNodes(node.HeritageClauses),
+   94 | 		tx.Visitor().VisitNodes(node.Members),
+   95 | 	)
+   96 | }
+   97 | 
+   98 | func (tx *MetadataTransformer) visitClassDeclaration(node *ast.ClassDeclaration) *ast.Node {
+   99 | 	oldParent := tx.parent
+  100 | 	tx.parent = node.AsNode()
+  101 | 	defer tx.setParent(oldParent)
+  102 | 
+  103 | 	if !ast.ClassOrConstructorParameterIsDecorated(tx.legacyDecorators, node.AsNode()) {
+  104 | 		return tx.Visitor().VisitEachChild(node.AsNode())
+  105 | 	}
+  106 | 	modifiers := tx.injectClassTypeMetadata(tx.Visitor().VisitModifiers(node.Modifiers()), node.AsNode())
+  107 | 	return tx.Factory().UpdateClassDeclaration(
+  108 | 		node,
+  109 | 		modifiers,
+  110 | 		tx.Visitor().VisitNode(node.Name()),
+  111 | 		tx.Visitor().VisitNodes(node.TypeParameters),
+  112 | 		tx.Visitor().VisitNodes(node.HeritageClauses),
+  113 | 		tx.Visitor().VisitNodes(node.Members),
+  114 | 	)
+  115 | }
+  116 | 
+  117 | func (tx *MetadataTransformer) visitPropertyDeclaration(node *ast.PropertyDeclaration) *ast.Node {
+  118 | 	if !ast.HasDecorators(node.AsNode()) {
+  119 | 		return tx.Visitor().VisitEachChild(node.AsNode())
+  120 | 	}
+  121 | 
+  122 | 	modifiers := tx.injectClassElementTypeMetadata(tx.Visitor().VisitModifiers(node.Modifiers()), node.AsNode(), tx.parent)
+  123 | 	return tx.Factory().UpdatePropertyDeclaration(
+  124 | 		node,
+  125 | 		modifiers,
+  126 | 		tx.Visitor().VisitNode(node.Name()),
+  127 | 		tx.Visitor().VisitNode(node.PostfixToken),
+  128 | 		tx.Visitor().VisitNode(node.Type),
+  129 | 		tx.Visitor().VisitNode(node.Initializer),
+  130 | 	)
+  131 | }
+  132 | 
+  133 | func (tx *MetadataTransformer) visitMethodDeclaration(node *ast.MethodDeclaration) *ast.Node {
+  134 | 	if !ast.HasDecorators(node.AsNode()) && len(getDecoratorsOfParameters(node.AsNode())) == 0 {
+  135 | 		return tx.Visitor().VisitEachChild(node.AsNode())
+  136 | 	}
+  137 | 
+  138 | 	modifiers := tx.injectClassElementTypeMetadata(tx.Visitor().VisitModifiers(node.Modifiers()), node.AsNode(), tx.parent)
+  139 | 	return tx.Factory().UpdateMethodDeclaration(
+  140 | 		node,
+  141 | 		modifiers,
+  142 | 		tx.Visitor().VisitNode(node.AsteriskToken),
+  143 | 		tx.Visitor().VisitNode(node.Name()),
+  144 | 		tx.Visitor().VisitNode(node.PostfixToken),
+  145 | 		tx.Visitor().VisitNodes(node.TypeParameters),
+  146 | 		tx.Visitor().VisitNodes(node.Parameters),
+  147 | 		tx.Visitor().VisitNode(node.Type),
+  148 | 		tx.Visitor().VisitNode(node.FullSignature),
+  149 | 		tx.Visitor().VisitNode(node.Body),
+  150 | 	)
+  151 | }
+  152 | 
+  153 | func (tx *MetadataTransformer) visitSetAccessor(node *ast.SetAccessorDeclaration) *ast.Node {
+  154 | 	if !ast.HasDecorators(node.AsNode()) && len(getDecoratorsOfParameters(node.AsNode())) == 0 {
+  155 | 		return tx.Visitor().VisitEachChild(node.AsNode())
+  156 | 	}
+  157 | 
+  158 | 	modifiers := tx.injectClassElementTypeMetadata(tx.Visitor().VisitModifiers(node.Modifiers()), node.AsNode(), tx.parent)
+  159 | 	return tx.Factory().UpdateSetAccessorDeclaration(
+  160 | 		node,
+  161 | 		modifiers,
+  162 | 		tx.Visitor().VisitNode(node.Name()),
+  163 | 		tx.Visitor().VisitNodes(node.TypeParameters),
+  164 | 		tx.Visitor().VisitNodes(node.Parameters),
+  165 | 		tx.Visitor().VisitNode(node.Type),
+  166 | 		tx.Visitor().VisitNode(node.FullSignature),
+  167 | 		tx.Visitor().VisitNode(node.Body),
+  168 | 	)
+  169 | }
+  170 | 
+  171 | func (tx *MetadataTransformer) visitGetAccessor(node *ast.GetAccessorDeclaration) *ast.Node {
+  172 | 	if !ast.HasDecorators(node.AsNode()) {
+  173 | 		return tx.Visitor().VisitEachChild(node.AsNode())
+  174 | 	}
+  175 | 
+  176 | 	modifiers := tx.injectClassElementTypeMetadata(tx.Visitor().VisitModifiers(node.Modifiers()), node.AsNode(), tx.parent)
+  177 | 	return tx.Factory().UpdateGetAccessorDeclaration(
+  178 | 		node,
+  179 | 		modifiers,
+  180 | 		tx.Visitor().VisitNode(node.Name()),
+  181 | 		tx.Visitor().VisitNodes(node.TypeParameters),
+  182 | 		tx.Visitor().VisitNodes(node.Parameters),
+  183 | 		tx.Visitor().VisitNode(node.Type),
+  184 | 		tx.Visitor().VisitNode(node.FullSignature),
+  185 | 		tx.Visitor().VisitNode(node.Body),
+  186 | 	)
+  187 | }
+  188 | 
+  189 | func (tx *MetadataTransformer) injectClassTypeMetadata(list *ast.ModifierList, node *ast.Node) *ast.ModifierList {
+  190 | 	metadata := tx.getTypeMetadata(node, node)
+  191 | 	if len(metadata) > 0 {
+  192 | 		var originalNodes []*ast.Node
+  193 | 		if list != nil {
+  194 | 			originalNodes = list.Nodes
+  195 | 		}
+  196 | 		if len(originalNodes) == 0 {
+  197 | 			res := tx.Factory().NewModifierList(metadata)
+  198 | 			if list != nil {
+  199 | 				res.Loc = list.Loc
+  200 | 			}
+  201 | 			return res
+  202 | 		}
+  203 | 		var modifiersArray []*ast.Node
+  204 | 		if ast.IsModifier(originalNodes[0]) && (originalNodes[0].Kind == ast.KindDefaultKeyword || originalNodes[0].Kind == ast.KindExportKeyword) {
+  205 | 			modifiersArray = append(modifiersArray, originalNodes[0])
+  206 | 			if len(originalNodes) > 1 && (originalNodes[1].Kind == ast.KindDefaultKeyword || originalNodes[1].Kind == ast.KindExportKeyword) {
+  207 | 				modifiersArray = append(modifiersArray, originalNodes[1])
+  208 | 			}
+  209 | 		}
+  210 | 		restStart := len(modifiersArray)
+  211 | 		decos := core.Filter(originalNodes, ast.IsDecorator)
+  212 | 		modifiersArray = append(modifiersArray, decos...)
+  213 | 		modifiersArray = append(modifiersArray, metadata...)
+  214 | 		otherModifiers := core.Filter(originalNodes[restStart:], ast.IsModifier)
+  215 | 		modifiersArray = append(modifiersArray, otherModifiers...)
+  216 | 		res := tx.Factory().NewModifierList(modifiersArray)
+  217 | 		res.Loc = list.Loc
+  218 | 		return res
+  219 | 	}
+  220 | 	return list
+  221 | }
+  222 | 
+  223 | func (tx *MetadataTransformer) injectClassElementTypeMetadata(list *ast.ModifierList, node *ast.Node, container *ast.Node) *ast.ModifierList {
+  224 | 	if !ast.IsClassLike(container) {
+  225 | 		return list
+  226 | 	}
+  227 | 	if !ast.ClassElementOrClassElementParameterIsDecorated(tx.legacyDecorators, node, container) {
+  228 | 		return list
+  229 | 	}
+  230 | 	metadata := tx.getTypeMetadata(node, container)
+  231 | 	if len(metadata) > 0 {
+  232 | 		var originalNodes []*ast.Node
+  233 | 		if list != nil {
+  234 | 			originalNodes = list.Nodes
+  235 | 		}
+  236 | 		if len(originalNodes) == 0 {
+  237 | 			res := tx.Factory().NewModifierList(metadata)
+  238 | 			if list != nil {
+  239 | 				res.Loc = list.Loc
+  240 | 			}
+  241 | 			return res
+  242 | 		}
+  243 | 		var modifiersArray []*ast.Node
+  244 | 		decos := core.Filter(originalNodes, ast.IsDecorator)
+  245 | 		modifiersArray = append(modifiersArray, decos...)
+  246 | 		modifiersArray = append(modifiersArray, metadata...)
+  247 | 		modifiers := core.Filter(originalNodes, ast.IsModifier)
+  248 | 		modifiersArray = append(modifiersArray, modifiers...)
+  249 | 		res := tx.Factory().NewModifierList(modifiersArray)
+  250 | 		res.Loc = list.Loc
+  251 | 		return res
+  252 | 	}
+  253 | 	return list
+  254 | }
+  255 | 
+  256 | /**
+  257 |  * Gets optional type metadata for a declaration.
+  258 |  *
+  259 |  * @param node The declaration node.
+  260 |  */
+  261 | func (tx *MetadataTransformer) getTypeMetadata(node *ast.Node, container *ast.Node) []*ast.Node {
+  262 | 	// Decorator metadata is not yet supported for ES decorators.
+  263 | 	if !tx.legacyDecorators {
+  264 | 		return nil
+  265 | 	}
+  266 | 	if USE_NEW_TYPE_METADATA_FORMAT {
+  267 | 		return tx.getNewTypeMetadata(node, container)
+  268 | 	}
+  269 | 	return tx.getOldTypeMetadata(node, container)
+  270 | }
+  271 | 
+  272 | func (tx *MetadataTransformer) getOldTypeMetadata(node *ast.Node, container *ast.Node) []*ast.Node {
+  273 | 	var decorators []*ast.Node
+  274 | 	if tx.shouldAddTypeMetadata(node) {
+  275 | 		typeMetadata := tx.Factory().NewMetadataHelper("design:type", tx.serializer.SerializeTypeOfNode(metadataSerializerContext{currentLexicalScope: tx.currentLexicalScope, currentNameScope: container}, node, container))
+  276 | 		decorators = append(decorators, tx.Factory().NewDecorator(typeMetadata))
+  277 | 	}
+  278 | 	if tx.shouldAddParamTypesMetadata(node) {
+  279 | 		paramTypesMetadata := tx.Factory().NewMetadataHelper("design:paramtypes", tx.serializer.SerializeParameterTypesOfNode(metadataSerializerContext{currentLexicalScope: tx.currentLexicalScope, currentNameScope: container}, node, container))
+  280 | 		decorators = append(decorators, tx.Factory().NewDecorator(paramTypesMetadata))
+  281 | 	}
+  282 | 	if tx.shouldAddReturnTypeMetadata(node) {
+  283 | 		returnTypeMetadata := tx.Factory().NewMetadataHelper("design:returntype", tx.serializer.SerializeReturnTypeOfNode(metadataSerializerContext{currentLexicalScope: tx.currentLexicalScope, currentNameScope: container}, node))
+  284 | 		decorators = append(decorators, tx.Factory().NewDecorator(returnTypeMetadata))
+  285 | 	}
+  286 | 	return decorators
+  287 | }
+  288 | 
+  289 | func (tx *MetadataTransformer) getNewTypeMetadata(node *ast.Node, container *ast.Node) []*ast.Node {
+  290 | 	var properties []*ast.Node
+  291 | 	if tx.shouldAddTypeMetadata(node) {
+  292 | 		properties = append(properties, tx.Factory().NewPropertyAssignment(
+  293 | 			nil,
+  294 | 			tx.Factory().NewIdentifier("type"),
+  295 | 			nil,
+  296 | 			nil,
+  297 | 			tx.Factory().NewArrowFunction(
+  298 | 				nil,
+  299 | 				nil,
+  300 | 				tx.Factory().NewNodeList([]*ast.Node{}),
+  301 | 				nil,
+  302 | 				nil,
+  303 | 				tx.Factory().NewToken(ast.KindEqualsGreaterThanToken),
+  304 | 				tx.serializer.SerializeTypeOfNode(metadataSerializerContext{currentLexicalScope: tx.currentLexicalScope, currentNameScope: container}, node, container),
+  305 | 			),
+  306 | 		))
+  307 | 	}
+  308 | 	if tx.shouldAddParamTypesMetadata(node) {
+  309 | 		properties = append(properties, tx.Factory().NewPropertyAssignment(
+  310 | 			nil,
+  311 | 			tx.Factory().NewIdentifier("paramTypes"),
+  312 | 			nil,
+  313 | 			nil,
+  314 | 			tx.Factory().NewArrowFunction(
+  315 | 				nil,
+  316 | 				nil,
+  317 | 				tx.Factory().NewNodeList([]*ast.Node{}),
+  318 | 				nil,
+  319 | 				nil,
+  320 | 				tx.Factory().NewToken(ast.KindEqualsGreaterThanToken),
+  321 | 				tx.serializer.SerializeParameterTypesOfNode(metadataSerializerContext{currentLexicalScope: tx.currentLexicalScope, currentNameScope: container}, node, container),
+  322 | 			),
+  323 | 		))
+  324 | 	}
+  325 | 	if tx.shouldAddReturnTypeMetadata(node) {
+  326 | 		properties = append(properties, tx.Factory().NewPropertyAssignment(
+  327 | 			nil,
+  328 | 			tx.Factory().NewIdentifier("returnType"),
+  329 | 			nil,
+  330 | 			nil,
+  331 | 			tx.Factory().NewArrowFunction(
+  332 | 				nil,
+  333 | 				nil,
+  334 | 				tx.Factory().NewNodeList([]*ast.Node{}),
+  335 | 				nil,
+  336 | 				nil,
+  337 | 				tx.Factory().NewToken(ast.KindEqualsGreaterThanToken),
+  338 | 				tx.serializer.SerializeReturnTypeOfNode(metadataSerializerContext{currentLexicalScope: tx.currentLexicalScope, currentNameScope: container}, node),
+  339 | 			),
+  340 | 		))
+  341 | 	}
+  342 | 	if len(properties) > 0 {
+  343 | 		typeInfoMetadata := tx.Factory().NewMetadataHelper("design:typeinfo", tx.Factory().NewObjectLiteralExpression(tx.Factory().NewNodeList(properties), true))
+  344 | 		return []*ast.Node{tx.Factory().NewDecorator(typeInfoMetadata)}
+  345 | 	}
+  346 | 	return nil
+  347 | }
+  348 | 
+  349 | /**
+  350 | * Determines whether to emit the "design:type" metadata based on the node's kind.
+  351 | * The caller should have already tested whether the node has decorators and whether the
+  352 | * emitDecoratorMetadata compiler option is set.
+  353 | *
+  354 | * @param node The node to test.
+  355 |  */
+  356 | func (tx *MetadataTransformer) shouldAddTypeMetadata(node *ast.Node) bool {
+  357 | 	switch node.Kind {
+  358 | 	case ast.KindMethodDeclaration, ast.KindGetAccessor, ast.KindSetAccessor, ast.KindPropertyDeclaration:
+  359 | 		return true
+  360 | 	}
+  361 | 	return false
+  362 | }
+  363 | 
+  364 | /**
+  365 | * Determines whether to emit the "design:returntype" metadata based on the node's kind.
+  366 | * The caller should have already tested whether the node has decorators and whether the
+  367 | * emitDecoratorMetadata compiler option is set.
+  368 | *
+  369 | * @param node The node to test.
+  370 |  */
+  371 | func (tx *MetadataTransformer) shouldAddReturnTypeMetadata(node *ast.Node) bool {
+  372 | 	return node.Kind == ast.KindMethodDeclaration
+  373 | }
+  374 | 
+  375 | /**
+  376 | * Determines whether to emit the "design:paramtypes" metadata based on the node's kind.
+  377 | * The caller should have already tested whether the node has decorators and whether the
+  378 | * emitDecoratorMetadata compiler option is set.
+  379 | *
+  380 | * @param node The node to test.
+  381 |  */
+  382 | func (tx *MetadataTransformer) shouldAddParamTypesMetadata(node *ast.Node) bool {
+  383 | 	switch node.Kind {
+  384 | 	case ast.KindClassDeclaration, ast.KindClassExpression:
+  385 | 		return ast.GetFirstConstructorWithBody(node) != nil
+  386 | 	case ast.KindMethodDeclaration, ast.KindGetAccessor, ast.KindSetAccessor:
+  387 | 		return true
+  388 | 	}
+  389 | 	return false
+  390 | }
+```
+
+### File: `internal/transformers/tstransforms/typeserializer.go` (at 500bdaa7b578)
+```
+    1 | package tstransforms
+    2 | 
+    3 | import (
+    4 | 	"github.com/microsoft/typescript-go/internal/ast"
+    5 | 	"github.com/microsoft/typescript-go/internal/core"
+    6 | 	"github.com/microsoft/typescript-go/internal/debug"
+    7 | 	"github.com/microsoft/typescript-go/internal/printer"
+    8 | 	"github.com/microsoft/typescript-go/internal/transformers"
+    9 | )
+   10 | 
+   11 | type metadataSerializer struct {
+   12 | 	resolver         printer.EmitResolver
+   13 | 	languageVersion  core.ScriptTarget
+   14 | 	strictNullChecks bool
+   15 | 	f                *printer.NodeFactory
+   16 | 	ec               *printer.EmitContext
+   17 | 	c                metadataSerializerContext
+   18 | }
+   19 | 
+   20 | type metadataSerializerContext struct {
+   21 | 	currentLexicalScope              *ast.Node
+   22 | 	currentNameScope                 *ast.Node
+   23 | 	serializingConditionalTypeBranch bool
+   24 | }
+   25 | 
+   26 | func newMetadataSerializer(resolver printer.EmitResolver, f *printer.NodeFactory, ec *printer.EmitContext, languageVersion core.ScriptTarget, strictNullChecks bool) *metadataSerializer {
+   27 | 	return &metadataSerializer{resolver: resolver, languageVersion: languageVersion, f: f, ec: ec, strictNullChecks: strictNullChecks}
+   28 | }
+   29 | 
+   30 | func (s *metadataSerializer) setContext(ctx metadataSerializerContext) {
+   31 | 	s.c = ctx
+   32 | }
+   33 | 
+   34 | func (s *metadataSerializer) SerializeTypeOfNode(ctx metadataSerializerContext, node *ast.Node, container *ast.Node) *ast.Node {
+   35 | 	oldCtx := s.c
+   36 | 	s.c = ctx
+   37 | 	defer s.setContext(oldCtx)
+   38 | 	return s.serializeTypeOfNode(node, container)
+   39 | }
+   40 | 
+   41 | func (s *metadataSerializer) SerializeParameterTypesOfNode(ctx metadataSerializerContext, node *ast.Node, container *ast.Node) *ast.Node {
+   42 | 	oldCtx := s.c
+   43 | 	s.c = ctx
+   44 | 	defer s.setContext(oldCtx)
+   45 | 	return s.serializeParameterTypesOfNode(node, container)
+   46 | }
+   47 | 
+   48 | func (s *metadataSerializer) SerializeReturnTypeOfNode(ctx metadataSerializerContext, node *ast.Node) *ast.Node {
+   49 | 	oldCtx := s.c
+   50 | 	s.c = ctx
+   51 | 	defer s.setContext(oldCtx)
+   52 | 	return s.serializeReturnTypeOfNode(node)
+   53 | }
+   54 | 
+   55 | func GetSetAccessorValueParameter(node *ast.SetAccessorDeclaration) *ast.Node {
+   56 | 	if node != nil && len(node.Parameters.Nodes) > 0 {
+   57 | 		if len(node.Parameters.Nodes) >= 2 && ast.IsThisParameter(node.Parameters.Nodes[0]) {
+   58 | 			return node.Parameters.Nodes[1]
+   59 | 		}
+   60 | 		return node.Parameters.Nodes[0]
+   61 | 	}
+   62 | 	return nil
+   63 | }
+   64 | 
+   65 | /**
+   66 |  * Get the type annotation for the value parameter.
+   67 |  *
+   68 |  * @internal
+   69 |  */
+   70 | func getSetAccessorTypeAnnotationNode(node *ast.SetAccessorDeclaration) *ast.Node {
+   71 | 	p := GetSetAccessorValueParameter(node)
+   72 | 	if p != nil && p.Type() != nil {
+   73 | 		return p.Type()
+   74 | 	}
+   75 | 	return nil
+   76 | }
+   77 | 
+   78 | func getAccessorTypeNode(node *ast.Node, container *ast.Node) *ast.Node {
+   79 | 	accessors := ast.GetAllAccessorDeclarations(container.Members(), node)
+   80 | 	if accessors.SetAccessor != nil {
+   81 | 		return getSetAccessorTypeAnnotationNode(accessors.SetAccessor)
+   82 | 	}
+   83 | 	if accessors.GetAccessor != nil {
+   84 | 		return accessors.GetAccessor.Type
+   85 | 	}
+   86 | 	return nil
+   87 | }
+   88 | 
+   89 | /**
+   90 | * Serializes the type of a node for use with decorator type metadata.
+   91 | * @param node The node that should have its type serialized.
+   92 |  */
+   93 | func (s *metadataSerializer) serializeTypeOfNode(node *ast.Node, container *ast.Node) *ast.Node {
+   94 | 	switch node.Kind {
+   95 | 	case ast.KindPropertyDeclaration, ast.KindParameter:
+   96 | 		return s.serializeTypeNode(node.Type())
+   97 | 	case ast.KindGetAccessor, ast.KindSetAccessor:
+   98 | 		return s.serializeTypeNode(getAccessorTypeNode(node, container))
+   99 | 	case ast.KindClassDeclaration, ast.KindClassExpression, ast.KindMethodDeclaration:
+  100 | 		return s.f.NewIdentifier("Function")
+  101 | 	default:
+  102 | 		return s.f.NewVoidZeroExpression()
+  103 | 	}
+  104 | }
+  105 | 
+  106 | /**
+  107 | * Serializes the type of a node for use with decorator type metadata.
+  108 | * @param node The node that should have its type serialized.
+  109 |  */
+  110 | func (s *metadataSerializer) serializeParameterTypesOfNode(node *ast.Node, container *ast.Node) *ast.Node {
+  111 | 	var valueDeclaration *ast.Node
+  112 | 	if ast.IsClassLike(node) {
+  113 | 		valueDeclaration = ast.GetFirstConstructorWithBody(node)
+  114 | 	} else if ast.IsFunctionLike(node) && ast.NodeIsPresent(node.Body()) {
+  115 | 		valueDeclaration = node
+  116 | 	}
+  117 | 
+  118 | 	if valueDeclaration == nil {
+  119 | 		return s.f.NewArrayLiteralExpression(s.f.NewNodeList([]*ast.Node{}), false)
+  120 | 	}
+  121 | 
+  122 | 	var expressions []*ast.Node
+  123 | 	parameters := getParametersOfDecoratedDeclaration(valueDeclaration, container)
+  124 | 	for i, parameter := range parameters.Nodes {
+  125 | 		if i == 0 && ast.IsIdentifier(parameter.Name()) && parameter.Name().Text() == "this" {
+  126 | 			continue
+  127 | 		}
+  128 | 		if parameter.AsParameterDeclaration().DotDotDotToken != nil {
+  129 | 			expressions = append(expressions, s.serializeTypeNode(ast.GetRestParameterElementType(parameter.Type())))
+  130 | 		} else {
+  131 | 			expressions = append(expressions, s.serializeTypeOfNode(parameter, container))
+  132 | 		}
+  133 | 	}
+  134 | 	return s.f.NewArrayLiteralExpression(s.f.NewNodeList(expressions), false)
+  135 | }
+  136 | 
+  137 | func getParametersOfDecoratedDeclaration(node *ast.Node, container *ast.Node) *ast.NodeList {
+  138 | 	if container != nil && node.Kind == ast.KindGetAccessor {
+  139 | 		acc := ast.GetAllAccessorDeclarations(container.Members(), node)
+  140 | 		if acc.SetAccessor != nil {
+  141 | 			return acc.SetAccessor.Parameters
+  142 | 		}
+  143 | 	}
+  144 | 	return node.ParameterList()
+  145 | }
+  146 | 
+  147 | /**
+  148 | * Serializes the return type of a node for use with decorator type metadata.
+  149 | * @param node The node that should have its return type serialized.
+  150 |  */
+  151 | func (s *metadataSerializer) serializeReturnTypeOfNode(node *ast.Node) *ast.Node {
+  152 | 	if ast.IsFunctionLike(node) && node.Type() != nil {
+  153 | 		return s.serializeTypeNode(node.Type())
+  154 | 	} else if ast.IsAsyncFunction(node) {
+  155 | 		return s.f.NewIdentifier("Promise")
+  156 | 	}
+  157 | 	return s.f.NewVoidZeroExpression()
+  158 | }
+  159 | 
+  160 | /**
+  161 | * Serializes a type node for use with decorator type metadata.
+  162 | *
+  163 | * Types are serialized in the following fashion:
+  164 | * - Void types point to "undefined" (e.g. "void 0")
+  165 | * - Function and Constructor types point to the global "Function" constructor.
+  166 | * - Interface types with a call or construct signature types point to the global
+  167 | *   "Function" constructor.
+  168 | * - Array and Tuple types point to the global "Array" constructor.
+  169 | * - Type predicates and booleans point to the global "Boolean" constructor.
+  170 | * - String literal types and strings point to the global "String" constructor.
+  171 | * - Enum and number types point to the global "Number" constructor.
+  172 | * - Symbol types point to the global "Symbol" constructor.
+  173 | * - Type references to classes (or class-like variables) point to the constructor for the class.
+  174 | * - Anything else points to the global "Object" constructor.
+  175 | *
+  176 | * @param node The type node to serialize.
+  177 |  */
+  178 | func (s *metadataSerializer) serializeTypeNode(node *ast.Node) *ast.Node {
+  179 | 	if node == nil {
+  180 | 		return s.f.NewIdentifier("Object")
+  181 | 	}
+  182 | 
+  183 | 	node = ast.SkipTypeParentheses(node)
+  184 | 
+  185 | 	switch node.Kind {
+  186 | 	case ast.KindVoidKeyword, ast.KindUndefinedKeyword, ast.KindNeverKeyword:
+  187 | 		return s.f.NewVoidZeroExpression()
+  188 | 	case ast.KindFunctionType, ast.KindConstructorType:
+  189 | 		return s.f.NewIdentifier("Function")
+  190 | 	case ast.KindArrayType, ast.KindTupleType:
+  191 | 		return s.f.NewIdentifier("Array")
+  192 | 	case ast.KindTypePredicate:
+  193 | 		if node.AsTypePredicateNode().AssertsModifier != nil {
+  194 | 			return s.f.NewVoidZeroExpression()
+  195 | 		}
+  196 | 		return s.f.NewIdentifier("Boolean")
+  197 | 	case ast.KindBooleanKeyword:
+  198 | 		return s.f.NewIdentifier("Boolean")
+  199 | 	case ast.KindTemplateLiteralType, ast.KindStringKeyword:
+  200 | 		return s.f.NewIdentifier("String")
+  201 | 	case ast.KindObjectKeyword:
+  202 | 		return s.f.NewIdentifier("Object")
+  203 | 	case ast.KindLiteralType:
+  204 | 		return s.serializeLiteralOfLiteralTypeNode(node.AsLiteralTypeNode().Literal)
+  205 | 	case ast.KindNumberKeyword:
+  206 | 		return s.f.NewIdentifier("Number")
+  207 | 	case ast.KindBigIntKeyword:
+  208 | 		return s.serializeBigIntConstructor()
+  209 | 	case ast.KindSymbolKeyword:
+  210 | 		return s.f.NewIdentifier("Symbol")
+  211 | 	case ast.KindTypeReference:
+  212 | 		return s.serializeTypeReferenceNode(node.AsTypeReferenceNode())
+  213 | 	case ast.KindIntersectionType:
+  214 | 		return s.serializeUnionOrIntersectionConstituents(node.AsIntersectionTypeNode().Types.Nodes, true)
+  215 | 	case ast.KindUnionType:
+  216 | 		return s.serializeUnionOrIntersectionConstituents(node.AsUnionTypeNode().Types.Nodes, false)
+  217 | 	case ast.KindConditionalType:
+  218 | 		oldState := s.c.serializingConditionalTypeBranch
+  219 | 		s.c.serializingConditionalTypeBranch = true
+  220 | 		defer func() { s.c.serializingConditionalTypeBranch = oldState }()
+  221 | 		return s.serializeUnionOrIntersectionConstituents([]*ast.Node{node.AsConditionalTypeNode().TrueType, node.AsConditionalTypeNode().FalseType}, false)
+  222 | 	case ast.KindTypeOperator:
+  223 | 		if node.AsTypeOperatorNode().Operator == ast.KindReadonlyKeyword {
+  224 | 			return s.serializeTypeNode(node.Type())
+  225 | 		}
+  226 | 		// TODO: why is `unique symbol` not handled as `Symbol`? This falls back to `Object`
+  227 | 	case ast.KindTypeQuery, ast.KindIndexedAccessType, ast.KindMappedType, ast.KindTypeLiteral, ast.KindAnyKeyword, ast.KindUnknownKeyword, ast.KindThisType, ast.KindImportType:
+  228 | 		break
+  229 | 
+  230 | 	// handle JSDoc types from an invalid parse
+  231 | 	case ast.KindJSDocAllType, ast.KindJSDocVariadicType:
+  232 | 		break
+  233 | 	case ast.KindJSDocNullableType, ast.KindJSDocNonNullableType, ast.KindJSDocOptionalType:
+  234 | 		return s.serializeTypeNode(node.Type())
+  235 | 	default:
+  236 | 		debug.FailBadSyntaxKind(node)
+  237 | 		return nil
+  238 | 	}
+  239 | 	return s.f.NewIdentifier("Object")
+  240 | }
+  241 | 
+  242 | func (s *metadataSerializer) serializeUnionOrIntersectionConstituents(types []*ast.Node, isIntersection bool) *ast.Node {
+  243 | 	// Note when updating logic here also update `getEntityNameForDecoratorMetadata` in checker.ts so that aliases can be marked as referenced
+  244 | 	var serializedType *ast.Node
+  245 | 	for _, typeNode := range types {
+  246 | 		typeNode = ast.SkipTypeParentheses(typeNode)
+  247 | 		if typeNode.Kind == ast.KindNeverKeyword {
+  248 | 			if isIntersection {
+  249 | 				return s.f.NewVoidZeroExpression() // Reduce to `never` in an intersection
+  250 | 			}
+  251 | 			continue // Elide `never` in a union
+  252 | 		}
+  253 | 
+  254 | 		if typeNode.Kind == ast.KindUnknownKeyword {
+  255 | 			if !isIntersection {
+  256 | 				return s.f.NewIdentifier("Object") // Reduce to `unknown` in a union
+  257 | 			}
+  258 | 			continue // Elide `unknown` in an intersection
+  259 | 		}
+  260 | 
+  261 | 		if typeNode.Kind == ast.KindAnyKeyword {
+  262 | 			return s.f.NewIdentifier("Object") // Reduce to `any` in a union or intersection
+  263 | 		}
+  264 | 
+  265 | 		if !s.strictNullChecks && ((ast.IsLiteralTypeNode(typeNode) && typeNode.AsLiteralTypeNode().Literal.Kind == ast.KindNullKeyword) || typeNode.Kind == ast.KindUndefinedKeyword) {
+  266 | 			continue // Elide null and undefined from unions for metadata, just like what we did prior to the implementation of strict null checks
+  267 | 		}
+  268 | 
+  269 | 		serializedConstituent := s.serializeTypeNode(typeNode)
+  270 | 		if ast.IsIdentifier(serializedConstituent) && serializedConstituent.AsIdentifier().Text == "Object" {
+  271 | 			// One of the individual is global object, return immediately
+  272 | 			return serializedConstituent
+  273 | 		}
+  274 | 
+  275 | 		// If there exists union that is not `void 0` expression, check if the the common type is identifier.
+  276 | 		// anything more complex and we will just default to Object
+  277 | 		if serializedType != nil {
+  278 | 			// Different types
+  279 | 			if !s.equateSerializedTypeNodes(serializedType, serializedConstituent) {
+  280 | 				return s.f.NewIdentifier("Object")
+  281 | 			}
+  282 | 		} else {
+  283 | 			// Initialize the union type
+  284 | 			serializedType = serializedConstituent
+  285 | 		}
+  286 | 	}
+  287 | 
+  288 | 	// If we were able to find common type, use it
+  289 | 	if serializedType != nil {
+  290 | 		return serializedType
+  291 | 	}
+  292 | 	return s.f.NewVoidZeroExpression() // Fallback is only hit if all union constituents are null/undefined/never
+  293 | }
+  294 | 
+  295 | func (s *metadataSerializer) serializeLiteralOfLiteralTypeNode(node *ast.Node) *ast.Node {
+  296 | 	switch node.Kind {
+  297 | 	case ast.KindStringLiteral, ast.KindNoSubstitutionTemplateLiteral:
+  298 | 		return s.f.NewIdentifier("String")
+  299 | 	case ast.KindPrefixUnaryExpression:
+  300 | 		operand := node.AsPrefixUnaryExpression().Operand
+  301 | 		switch operand.Kind {
+  302 | 		case ast.KindNumericLiteral, ast.KindBigIntLiteral:
+  303 | 			return s.serializeLiteralOfLiteralTypeNode(operand)
+  304 | 		default:
+  305 | 			debug.FailBadSyntaxKind(operand)
+  306 | 		}
+  307 | 	case ast.KindNumericLiteral:
+  308 | 		return s.f.NewIdentifier("Number")
+  309 | 	case ast.KindBigIntLiteral:
+  310 | 		return s.serializeBigIntConstructor()
+  311 | 	case ast.KindTrueKeyword, ast.KindFalseKeyword:
+  312 | 		return s.f.NewIdentifier("Boolean")
+  313 | 	case ast.KindNullKeyword:
+  314 | 		return s.f.NewVoidZeroExpression()
+  315 | 	default:
+  316 | 		debug.FailBadSyntaxKind(node)
+  317 | 		return nil
+  318 | 	}
+  319 | 	return nil
+  320 | }
+  321 | 
+  322 | /**
+  323 | * Serializes a TypeReferenceNode to an appropriate JS constructor value for use with decorator type metadata.
+  324 | * @param node The type reference node.
+  325 |  */
+  326 | func (s *metadataSerializer) serializeTypeReferenceNode(node *ast.TypeReferenceNode) *ast.Node {
+  327 | 	serialScope := s.c.currentNameScope
+  328 | 	if serialScope == nil {
+  329 | 		serialScope = s.c.currentLexicalScope
+  330 | 	}
+  331 | 	kind := s.resolver.GetTypeReferenceSerializationKind(s.ec.ParseNode(node.TypeName), s.ec.ParseNode(serialScope))
+  332 | 	switch kind {
+  333 | 	case printer.TypeReferenceSerializationKindUnknown:
+  334 | 		// From conditional type type reference that cannot be resolved is Similar to any or unknown
+  335 | 		if s.c.serializingConditionalTypeBranch {
+  336 | 			return s.f.NewIdentifier("Object")
+  337 | 		}
+  338 | 
+  339 | 		serialized := s.serializeEntityNameAsExpressionFallback(node.TypeName)
+  340 | 		temp := s.f.NewTempVariable()
+  341 | 		s.ec.AddVariableDeclaration(temp)
+  342 | 		return s.f.NewConditionalExpression(
+  343 | 			s.f.NewTypeCheck(s.f.NewAssignmentExpression(temp, serialized), "function"),
+  344 | 			s.f.NewToken(ast.KindQuestionToken),
+  345 | 			temp,
+  346 | 			s.f.NewToken(ast.KindColonToken),
+  347 | 			s.f.NewIdentifier("Object"),
+  348 | 		)
+  349 | 
+  350 | 	case printer.TypeReferenceSerializationKindTypeWithConstructSignatureAndValue:
+  351 | 		return s.serializeEntityNameAsExpression(node.TypeName)
+  352 | 
+  353 | 	case printer.TypeReferenceSerializationKindVoidNullableOrNeverType:
+  354 | 		return s.f.NewVoidZeroExpression()
+  355 | 
+  356 | 	case printer.TypeReferenceSerializationKindBigIntLikeType:
+  357 | 		return s.serializeBigIntConstructor()
+  358 | 
+  359 | 	case printer.TypeReferenceSerializationKindBooleanType:
+  360 | 		return s.f.NewIdentifier("Boolean")
+  361 | 
+  362 | 	case printer.TypeReferenceSerializationKindNumberLikeType:
+  363 | 		return s.f.NewIdentifier("Number")
+  364 | 
+  365 | 	case printer.TypeReferenceSerializationKindStringLikeType:
+  366 | 		return s.f.NewIdentifier("String")
+  367 | 
+  368 | 	case printer.TypeReferenceSerializationKindArrayLikeType:
+  369 | 		return s.f.NewIdentifier("Array")
+  370 | 
+  371 | 	case printer.TypeReferenceSerializationKindESSymbolType:
+  372 | 		return s.f.NewIdentifier("Symbol")
+  373 | 
+  374 | 	case printer.TypeReferenceSerializationKindTypeWithCallSignature:
+  375 | 		return s.f.NewIdentifier("Function")
+  376 | 
+  377 | 	case printer.TypeReferenceSerializationKindPromise:
+  378 | 		return s.f.NewIdentifier("Promise")
+  379 | 
+  380 | 	case printer.TypeReferenceSerializationKindObjectType:
+  381 | 		return s.f.NewIdentifier("Object")
+  382 | 	default:
+  383 | 		debug.AssertNever(kind, "unknown type reference serialization kind")
+  384 | 		return nil
+  385 | 	}
+  386 | }
+  387 | 
+  388 | func (s *metadataSerializer) serializeBigIntConstructor() *ast.Node {
+  389 | 	if s.languageVersion >= core.ScriptTargetES2020 {
+  390 | 		return s.f.NewIdentifier("BigInt")
+  391 | 	}
+  392 | 	return s.f.NewConditionalExpression(
+  393 | 		s.f.NewTypeCheck(s.f.NewIdentifier("BigInt"), "function"),
+  394 | 		s.f.NewToken(ast.KindQuestionToken),
+  395 | 		s.f.NewIdentifier("BigInt"),
+  396 | 		s.f.NewToken(ast.KindColonToken),
+  397 | 		s.f.NewIdentifier("Object"),
+  398 | 	)
+  399 | }
+  400 | 
+  401 | /**
+  402 | * Serializes an entity name as an expression for decorator type metadata.
+  403 | * @param node The entity name to serialize.
+  404 |  */
+  405 | func (s *metadataSerializer) serializeEntityNameAsExpression(node *ast.EntityName) *ast.Node {
+  406 | 	switch node.Kind {
+  407 | 	case ast.KindIdentifier:
+  408 | 		// Create a clone of the name with a new parent, and treat it as if it were
+  409 | 		// a source tree node for the purposes of the checker.
+  410 | 		name := node.Clone(s.f)
+  411 | 		name.Loc = node.Loc
+  412 | 		s.ec.UnsetOriginal(name)                              // make this identifier emulate a parse node, making it behave correctly when inspected by the module transforms
+  413 | 		name.Parent = s.ec.ParseNode(s.c.currentLexicalScope) //nolint:customlint // ensure the parent is set to a parse tree node.
+  414 | 		return name
+  415 | 	case ast.KindQualifiedName:
+  416 | 		return s.serializeQualifiedNameAsExpression(node.AsQualifiedName())
+  417 | 	}
+  418 | 	return nil
+  419 | }
+  420 | 
+  421 | /**
+  422 | * Serializes an qualified name as an expression for decorator type metadata.
+  423 | * @param node The qualified name to serialize.
+  424 |  */
+  425 | func (s *metadataSerializer) serializeQualifiedNameAsExpression(node *ast.QualifiedName) *ast.Node {
+  426 | 	return s.f.NewPropertyAccessExpression(s.serializeEntityNameAsExpression(node.Left), nil, node.Right, ast.NodeFlagsNone)
+  427 | }
+  428 | 
+  429 | /**
+  430 | * Serializes an entity name which may not exist at runtime, but whose access shouldn't throw
+  431 | * @param node The entity name to serialize.
+  432 |  */
+  433 | func (s *metadataSerializer) serializeEntityNameAsExpressionFallback(node *ast.EntityName) *ast.Node {
+  434 | 	if node.Kind == ast.KindIdentifier {
+  435 | 		// A -> typeof A !== "undefined" && A
+  436 | 		copied := s.serializeEntityNameAsExpression(node)
+  437 | 		return s.createCheckedValue(copied, copied)
+  438 | 	}
+  439 | 	if node.AsQualifiedName().Left.Kind == ast.KindIdentifier {
+  440 | 		// A.B -> typeof A !== "undefined" && A.B
+  441 | 		return s.createCheckedValue(s.serializeEntityNameAsExpression(node.AsQualifiedName().Left), s.serializeEntityNameAsExpression(node))
+  442 | 	}
+  443 | 	// A.B.C -> typeof A !== "undefined" && (_a = A.B) !== void 0 && _a.C
+  444 | 	left := s.serializeEntityNameAsExpressionFallback(node.AsQualifiedName().Left)
+  445 | 	temp := s.f.NewTempVariable()
+  446 | 	s.ec.AddVariableDeclaration(temp)
+  447 | 	return s.f.NewLogicalANDExpression(
+  448 | 		s.f.NewLogicalANDExpression(
+  449 | 			left.AsBinaryExpression().Left,
+  450 | 			s.f.NewStrictInequalityExpression(s.f.NewAssignmentExpression(temp, left.AsBinaryExpression().Right), s.f.NewVoidZeroExpression()),
+  451 | 		),
+  452 | 		s.f.NewPropertyAccessExpression(temp, nil, node.AsQualifiedName().Right, ast.NodeFlagsNone),
+  453 | 	)
+  454 | }
+  455 | 
+  456 | /**
+  457 | * Produces an expression that results in `right` if `left` is not undefined at runtime:
+  458 | *
+  459 | * ```
+  460 | * typeof left !== "undefined" && right
+  461 | * ```
+  462 | *
+  463 | * We use `typeof L !== "undefined"` (rather than `L !== undefined`) since `L` may not be declared.
+  464 | * It's acceptable for this expression to result in `false` at runtime, as the result is intended to be
+  465 | * further checked by any containing expression.
+  466 |  */
+  467 | func (s *metadataSerializer) createCheckedValue(left *ast.Node, right *ast.Node) *ast.Node {
+  468 | 	return s.f.NewLogicalANDExpression(
+  469 | 		s.f.NewStrictInequalityExpression(s.f.NewTypeOfExpression(left), s.f.NewStringLiteral("undefined", ast.TokenFlagsNone)),
+  470 | 		right,
+  471 | 	)
+  472 | }
+  473 | 
+  474 | func (s *metadataSerializer) equateSerializedTypeNodes(left *ast.Node, right *ast.Node) bool {
+  475 | 	// temp vars used in fallback
+  476 | 	if transformers.IsGeneratedIdentifier(s.ec, left) {
+  477 | 		return transformers.IsGeneratedIdentifier(s.ec, right)
+  478 | 	}
+  479 | 	// entity names
+  480 | 	if ast.IsIdentifier(left) {
+  481 | 		return ast.IsIdentifier(right) && left.Text() == right.Text()
+  482 | 	}
+  483 | 	if ast.IsPropertyAccessExpression(left) {
+  484 | 		return ast.IsPropertyAccessExpression(right) && s.equateSerializedTypeNodes(left.Expression(), right.Expression()) && s.equateSerializedTypeNodes(left.Name(), right.Name())
+  485 | 	}
+  486 | 	// `void 0`
+  487 | 	if ast.IsVoidExpression(left) {
+  488 | 		return ast.IsVoidExpression(right) && ast.IsNumericLiteral(left.Expression()) && ast.IsNumericLiteral(right.Expression()) && left.Expression().Text() == "0" && right.Expression().Text() == "0"
+  489 | 	}
+  490 | 	// `"undefined"` or `"function"` in `typeof` checks
+  491 | 	if ast.IsStringLiteral(left) {
+  492 | 		return ast.IsStringLiteral(right) && left.Text() == right.Text()
+  493 | 	}
+  494 | 	// used in `typeof` checks for fallback
+  495 | 	if ast.IsTypeOfExpression(left) {
+  496 | 		return ast.IsTypeOfExpression(right) && s.equateSerializedTypeNodes(left.Expression(), right.Expression())
+  497 | 	}
+  498 | 	// parens in `typeof` checks with temps
+  499 | 	if ast.IsParenthesizedExpression(left) {
+  500 | 		return ast.IsParenthesizedExpression(right) && s.equateSerializedTypeNodes(left.Expression(), right.Expression())
+  501 | 	}
+  502 | 	// conditionals used in fallback
+  503 | 	if ast.IsConditionalExpression(left) {
+  504 | 		return ast.IsConditionalExpression(right) && s.equateSerializedTypeNodes(left.AsConditionalExpression().Condition, right.AsConditionalExpression().Condition) && s.equateSerializedTypeNodes(left.AsConditionalExpression().WhenTrue, right.AsConditionalExpression().WhenTrue) && s.equateSerializedTypeNodes(left.AsConditionalExpression().WhenFalse, right.AsConditionalExpression().WhenFalse)
+  505 | 	}
+  506 | 	// logical binary and assignments used in fallback
+  507 | 	if ast.IsBinaryExpression(left) {
+  508 | 		return ast.IsBinaryExpression(right) && left.AsBinaryExpression().OperatorToken.Kind == right.AsBinaryExpression().OperatorToken.Kind && s.equateSerializedTypeNodes(left.AsBinaryExpression().Left, right.AsBinaryExpression().Left) && s.equateSerializedTypeNodes(left.AsBinaryExpression().Right, right.AsBinaryExpression().Right)
+  509 | 	}
+  510 | 	return false
+  511 | }
+```
+
+### File: `testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).js` (at 500bdaa7b578)
+```
+    1 | //// [tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts] ////
+    2 | 
+    3 | //// [emitDecoratorMetadataBigIntFallback.ts]
+    4 | declare function dec(...args: any[]): any;
+    5 | 
+    6 | class C {
+    7 |     @dec prop!: bigint;
+    8 | }
+    9 | 
+   10 | 
+   11 | //// [emitDecoratorMetadataBigIntFallback.js]
+   12 | "use strict";
+   13 | var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
+   14 |     var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
+   15 |     if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
+   16 |     else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
+   17 |     return c > 3 && r && Object.defineProperty(target, key, r), r;
+   18 | };
+   19 | var __metadata = (this && this.__metadata) || function (k, v) {
+   20 |     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
+   21 | };
+   22 | class C {
+   23 | }
+   24 | __decorate([
+   25 |     dec,
+   26 |     __metadata("design:type", typeof BigInt === "function" ? BigInt : Object)
+   27 | ], C.prototype, "prop", void 0);
+```
+
+### File: `testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).symbols` (at 500bdaa7b578)
+```
+    1 | //// [tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts] ////
+    2 | 
+    3 | === emitDecoratorMetadataBigIntFallback.ts ===
+    4 | declare function dec(...args: any[]): any;
+    5 | >dec : Symbol(dec, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 0))
+    6 | >args : Symbol(args, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 21))
+    7 | 
+    8 | class C {
+    9 | >C : Symbol(C, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 42))
+   10 | 
+   11 |     @dec prop!: bigint;
+   12 | >dec : Symbol(dec, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 0))
+   13 | >prop : Symbol(C.prop, Decl(emitDecoratorMetadataBigIntFallback.ts, 2, 9))
+   14 | }
+   15 | 
+```
+
+### File: `testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).types` (at 500bdaa7b578)
+```
+    1 | //// [tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts] ////
+    2 | 
+    3 | === emitDecoratorMetadataBigIntFallback.ts ===
+    4 | declare function dec(...args: any[]): any;
+    5 | >dec : (...args: any[]) => any
+    6 | >args : any[]
+    7 | 
+    8 | class C {
+    9 | >C : C
+   10 | 
+   11 |     @dec prop!: bigint;
+   12 | >dec : (...args: any[]) => any
+   13 | >prop : bigint
+   14 | }
+   15 | 
+```
+
+### File: `testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).js` (at 500bdaa7b578)
+```
+    1 | //// [tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts] ////
+    2 | 
+    3 | //// [emitDecoratorMetadataBigIntFallback.ts]
+    4 | declare function dec(...args: any[]): any;
+    5 | 
+    6 | class C {
+    7 |     @dec prop!: bigint;
+    8 | }
+    9 | 
+   10 | 
+   11 | //// [emitDecoratorMetadataBigIntFallback.js]
+   12 | "use strict";
+   13 | var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
+   14 |     var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
+   15 |     if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
+   16 |     else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
+   17 |     return c > 3 && r && Object.defineProperty(target, key, r), r;
+   18 | };
+   19 | var __metadata = (this && this.__metadata) || function (k, v) {
+   20 |     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
+   21 | };
+   22 | class C {
+   23 | }
+   24 | __decorate([
+   25 |     dec,
+   26 |     __metadata("design:type", BigInt)
+   27 | ], C.prototype, "prop", void 0);
+```
+
+### File: `testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).symbols` (at 500bdaa7b578)
+```
+    1 | //// [tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts] ////
+    2 | 
+    3 | === emitDecoratorMetadataBigIntFallback.ts ===
+    4 | declare function dec(...args: any[]): any;
+    5 | >dec : Symbol(dec, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 0))
+    6 | >args : Symbol(args, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 21))
+    7 | 
+    8 | class C {
+    9 | >C : Symbol(C, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 42))
+   10 | 
+   11 |     @dec prop!: bigint;
+   12 | >dec : Symbol(dec, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 0))
+   13 | >prop : Symbol(C.prop, Decl(emitDecoratorMetadataBigIntFallback.ts, 2, 9))
+   14 | }
+   15 | 
+```
+
+### File: `testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).types` (at 500bdaa7b578)
+```
+    1 | //// [tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts] ////
+    2 | 
+    3 | === emitDecoratorMetadataBigIntFallback.ts ===
+    4 | declare function dec(...args: any[]): any;
+    5 | >dec : (...args: any[]) => any
+    6 | >args : any[]
+    7 | 
+    8 | class C {
+    9 | >C : C
+   10 | 
+   11 |     @dec prop!: bigint;
+   12 | >dec : (...args: any[]) => any
+   13 | >prop : bigint
+   14 | }
+   15 | 
+```
+
+### File: `testdata/tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts` (at 500bdaa7b578)
+```
+    1 | // @target: es2015, es2020
+    2 | // @experimentalDecorators: true
+    3 | // @emitDecoratorMetadata: true
+    4 | 
+    5 | declare function dec(...args: any[]): any;
+    6 | 
+    7 | class C {
+    8 |     @dec prop!: bigint;
+    9 | }
+```
+
+## 1-Hop Related Repository Files (at Review Commit)
+### Related File: `internal/transformers/tstransforms/importelision.go` (at 500bdaa7b578)
+```
+    1 | package tstransforms
+    2 | 
+    3 | import (
+    4 | 	"github.com/microsoft/typescript-go/internal/ast"
+    5 | 	"github.com/microsoft/typescript-go/internal/core"
+    6 | 	"github.com/microsoft/typescript-go/internal/printer"
+    7 | 	"github.com/microsoft/typescript-go/internal/transformers"
+    8 | )
+    9 | 
+   10 | type ImportElisionTransformer struct {
+   11 | 	transformers.Transformer
+   12 | 	compilerOptions   *core.CompilerOptions
+   13 | 	currentSourceFile *ast.SourceFile
+   14 | 	emitResolver      printer.EmitResolver
+   15 | }
+   16 | 
+   17 | func NewImportElisionTransformer(opt *transformers.TransformOptions) *transformers.Transformer {
+   18 | 	compilerOptions := opt.CompilerOptions
+   19 | 	emitContext := opt.Context
+   20 | 	if compilerOptions.VerbatimModuleSyntax.IsTrue() {
+   21 | 		panic("ImportElisionTransformer should not be used with VerbatimModuleSyntax")
+   22 | 	}
+   23 | 	tx := &ImportElisionTransformer{compilerOptions: compilerOptions, emitResolver: opt.EmitResolver}
+   24 | 	return tx.NewTransformer(tx.visit, emitContext)
+   25 | }
+   26 | 
+   27 | func (tx *ImportElisionTransformer) visit(node *ast.Node) *ast.Node {
+   28 | 	switch node.Kind {
+   29 | 	case ast.KindImportEqualsDeclaration:
+   30 | 		if ast.IsExternalModuleImportEqualsDeclaration(node) {
+   31 | 			if !tx.shouldEmitAliasDeclaration(node) {
+   32 | 				return nil
+   33 | 			}
+   34 | 		} else {
+   35 | 			if !tx.shouldEmitImportEqualsDeclaration(node.AsImportEqualsDeclaration()) {
+   36 | 				return nil
+   37 | 			}
+   38 | 		}
+   39 | 		return tx.Visitor().VisitEachChild(node)
+   40 | 	case ast.KindImportDeclaration:
+   41 | 		n := node.AsImportDeclaration()
+   42 | 		// Do not elide a side-effect only import declaration.
+   43 | 		//  import "foo";
+   44 | 		if n.ImportClause != nil {
+   45 | 			importClause := tx.Visitor().VisitNode(n.ImportClause)
+   46 | 			if importClause == nil {
+   47 | 				return nil
+   48 | 			}
+   49 | 			return tx.Factory().UpdateImportDeclaration(n, n.Modifiers(), importClause, n.ModuleSpecifier, tx.Visitor().VisitNode(n.Attributes))
+   50 | 		}
+   51 | 		return tx.Visitor().VisitEachChild(node)
+   52 | 	case ast.KindImportClause:
+   53 | 		n := node.AsImportClause()
+   54 | 		name := core.IfElse(tx.shouldEmitAliasDeclaration(node), n.Name(), nil)
+   55 | 		namedBindings := tx.Visitor().VisitNode(n.NamedBindings)
+   56 | 		if name == nil && namedBindings == nil {
+   57 | 			// all import bindings were elided
+   58 | 			return nil
+   59 | 		}
+   60 | 		return tx.Factory().UpdateImportClause(n, n.PhaseModifier, name, namedBindings)
+   61 | 	case ast.KindNamespaceImport:
+   62 | 		if !tx.shouldEmitAliasDeclaration(node) {
+   63 | 			// elide unused imports
+   64 | 			return nil
+   65 | 		}
+   66 | 		return node
+   67 | 	case ast.KindNamedImports:
+   68 | 		n := node.AsNamedImports()
+   69 | 		elements := tx.Visitor().VisitNodes(n.Elements)
+   70 | 		if len(elements.Nodes) == 0 {
+   71 | 			// all import specifiers were elided
+   72 | 			return nil
+   73 | 		}
+   74 | 		return tx.Factory().UpdateNamedImports(n, elements)
+   75 | 	case ast.KindImportSpecifier:
+   76 | 		if !tx.shouldEmitAliasDeclaration(node) {
+   77 | 			// elide type-only or unused imports
+   78 | 			return nil
+   79 | 		}
+   80 | 		return node
+   81 | 	case ast.KindExportAssignment:
+   82 | 		if !tx.compilerOptions.VerbatimModuleSyntax.IsTrue() && !tx.isValueAliasDeclaration(node) {
+   83 | 			// elide unused import
+   84 | 			return nil
+   85 | 		}
+   86 | 		return tx.Visitor().VisitEachChild(node)
+   87 | 	case ast.KindExportDeclaration:
+   88 | 		n := node.AsExportDeclaration()
+   89 | 		var exportClause *ast.Node
+   90 | 		if n.ExportClause != nil {
+   91 | 			exportClause = tx.Visitor().VisitNode(n.ExportClause)
+   92 | 			if exportClause == nil {
+   93 | 				// all export bindings were elided
+   94 | 				return nil
+   95 | 			}
+   96 | 		}
+   97 | 		return tx.Factory().UpdateExportDeclaration(n, nil /*modifiers*/, false /*isTypeOnly*/, exportClause, tx.Visitor().VisitNode(n.ModuleSpecifier), tx.Visitor().VisitNode(n.Attributes))
+   98 | 	case ast.KindNamedExports:
+   99 | 		n := node.AsNamedExports()
+  100 | 		elements := tx.Visitor().VisitNodes(n.Elements)
+  101 | 		if len(elements.Nodes) == 0 {
+  102 | 			// all export specifiers were elided
+  103 | 			return nil
+  104 | 		}
+  105 | 		return tx.Factory().UpdateNamedExports(n, elements)
+  106 | 	case ast.KindExportSpecifier:
+  107 | 		if !tx.isValueAliasDeclaration(node) {
+  108 | 			// elide unused export
+  109 | 			return nil
+  110 | 		}
+  111 | 		return node
+  112 | 	case ast.KindSourceFile:
+  113 | 		savedCurrentSourceFile := tx.currentSourceFile
+  114 | 		tx.currentSourceFile = node.AsSourceFile()
+  115 | 		node = tx.Visitor().VisitEachChild(node)
+  116 | 		tx.currentSourceFile = savedCurrentSourceFile
+  117 | 		return node
+  118 | 	case ast.KindModuleDeclaration, ast.KindModuleBlock:
+  119 | 		return tx.Visitor().VisitEachChild(node)
+  120 | 	default:
+  121 | 		return node
+  122 | 	}
+  123 | }
+  124 | 
+  125 | func (tx *ImportElisionTransformer) shouldEmitAliasDeclaration(node *ast.Node) bool {
+  126 | 	return ast.IsInJSFile(node) || tx.isReferencedAliasDeclaration(node)
+  127 | }
+  128 | 
+  129 | func (tx *ImportElisionTransformer) shouldEmitImportEqualsDeclaration(node *ast.ImportEqualsDeclaration) bool {
+  130 | 	// preserve old compiler's behavior: emit import declaration (even if we do not consider them referenced) when
+  131 | 	// - current file is not external module
+  132 | 	// - import declaration is top level and target is value imported by entity name
+  133 | 	return tx.shouldEmitAliasDeclaration(node.AsNode()) || (!ast.IsExternalModule(tx.currentSourceFile) && tx.isTopLevelValueImportEqualsWithEntityName(node.AsNode()))
+  134 | }
+  135 | 
+  136 | func (tx *ImportElisionTransformer) isReferencedAliasDeclaration(node *ast.Node) bool {
+  137 | 	node = tx.EmitContext().ParseNode(node)
+  138 | 	return node == nil || tx.emitResolver.IsReferencedAliasDeclaration(node)
+  139 | }
+  140 | 
+  141 | func (tx *ImportElisionTransformer) isValueAliasDeclaration(node *ast.Node) bool {
+  142 | 	node = tx.EmitContext().ParseNode(node)
+  143 | 	return node == nil || tx.emitResolver.IsValueAliasDeclaration(node)
+  144 | }
+  145 | 
+  146 | func (tx *ImportElisionTransformer) isTopLevelValueImportEqualsWithEntityName(node *ast.Node) bool {
+  147 | 	node = tx.EmitContext().ParseNode(node)
+  148 | 	return node != nil && tx.emitResolver.IsTopLevelValueImportEqualsWithEntityName(node)
+  149 | }
+```
+
+### Related File: `internal/transformers/tstransforms/legacydecorators.go` (at 500bdaa7b578)
+```
+    1 | package tstransforms
+    2 | 
+    3 | import (
+    4 | 	"github.com/microsoft/typescript-go/internal/ast"
+    5 | 	"github.com/microsoft/typescript-go/internal/binder"
+    6 | 	"github.com/microsoft/typescript-go/internal/collections"
+    7 | 	"github.com/microsoft/typescript-go/internal/core"
+    8 | 	"github.com/microsoft/typescript-go/internal/printer"
+    9 | 	"github.com/microsoft/typescript-go/internal/transformers"
+   10 | )
+   11 | 
+   12 | type LegacyDecoratorsTransformer struct {
+   13 | 	transformers.Transformer
+   14 | 	languageVersion   core.ScriptTarget
+   15 | 	referenceResolver binder.ReferenceResolver
+   16 | 
+   17 | 	/**
+   18 | 	 * A map that keeps track of aliases created for classes with decorators to avoid issues
+   19 | 	 * with the double-binding behavior of classes.
+   20 | 	 */
+   21 | 	classAliases     map[*ast.Node]*ast.Node
+   22 | 	enclosingClasses []*ast.ClassDeclaration
+   23 | }
+   24 | 
+   25 | func NewLegacyDecoratorsTransformer(opt *transformers.TransformOptions) *transformers.Transformer {
+   26 | 	tx := &LegacyDecoratorsTransformer{languageVersion: opt.CompilerOptions.GetEmitScriptTarget(), referenceResolver: opt.Resolver}
+   27 | 	return tx.NewTransformer(tx.visit, opt.Context)
+   28 | }
+   29 | 
+   30 | func (tx *LegacyDecoratorsTransformer) visit(node *ast.Node) *ast.Node {
+   31 | 	// we have to visit all identifiers in classes, just in case they require substitution
+   32 | 	if (node.SubtreeFacts()&ast.SubtreeContainsDecorators) == 0 && len(tx.enclosingClasses) == 0 {
+   33 | 		return node
+   34 | 	}
+   35 | 
+   36 | 	switch node.Kind {
+   37 | 	case ast.KindIdentifier:
+   38 | 		return tx.visitIdentifier(node.AsIdentifier())
+   39 | 	case ast.KindPropertyAccessExpression:
+   40 | 		return tx.visitPropertyAccessExpression(node.AsPropertyAccessExpression())
+   41 | 	case ast.KindDecorator:
+   42 | 		// Decorators are elided. They will be emitted as part of `visitClassDeclaration`.
+   43 | 		return nil
+   44 | 	case ast.KindClassDeclaration:
+   45 | 		return tx.visitClassDeclaration(node.AsClassDeclaration())
+   46 | 	case ast.KindClassExpression:
+   47 | 		return tx.visitClassExpression(node.AsClassExpression())
+   48 | 	case ast.KindConstructor:
+   49 | 		return tx.visitConstructorDeclaration(node.AsConstructorDeclaration())
+   50 | 	case ast.KindMethodDeclaration:
+   51 | 		return tx.visitMethodDeclaration(node.AsMethodDeclaration())
+   52 | 	case ast.KindSetAccessor:
+   53 | 		return tx.visitSetAccessorDeclaration(node.AsSetAccessorDeclaration())
+   54 | 	case ast.KindGetAccessor:
+   55 | 		return tx.visitGetAccessorDeclaration(node.AsGetAccessorDeclaration())
+   56 | 	case ast.KindPropertyDeclaration:
+   57 | 		return tx.visitPropertyDeclaration(node.AsPropertyDeclaration())
+   58 | 	case ast.KindParameter:
+   59 | 		return tx.visitParamerDeclaration(node.AsParameterDeclaration())
+   60 | 	case ast.KindSourceFile:
+   61 | 		tx.classAliases = make(map[*ast.Node]*ast.Node)
+   62 | 		tx.enclosingClasses = nil
+   63 | 		result := tx.Visitor().VisitEachChild(node)
+   64 | 		tx.EmitContext().AddEmitHelper(result, tx.EmitContext().ReadEmitHelpers()...)
+   65 | 		tx.classAliases = nil
+   66 | 		tx.enclosingClasses = nil
+   67 | 		return result
+   68 | 	default:
+   69 | 		return tx.Visitor().VisitEachChild(node)
+   70 | 	}
+   71 | }
+   72 | 
+   73 | func (tx *LegacyDecoratorsTransformer) visitIdentifier(node *ast.Identifier) *ast.Node {
+   74 | 	// takes the place of `substituteIdentifier` in the strada transform
+   75 | 	for _, d := range tx.enclosingClasses {
+   76 | 		if _, ok := tx.classAliases[d.AsNode()]; ok && tx.referenceResolver.GetReferencedValueDeclaration(tx.EmitContext().MostOriginal(node.AsNode())) == tx.EmitContext().MostOriginal(d.AsNode()) {
+   77 | 			return tx.classAliases[d.AsNode()]
+   78 | 		}
+   79 | 	}
+   80 | 	return node.AsNode()
+   81 | }
+   82 | 
+   83 | func (tx *LegacyDecoratorsTransformer) visitPropertyAccessExpression(node *ast.PropertyAccessExpression) *ast.Node {
+   84 | 	// Visit the expression but not the name, since property access names should not be substituted.
+   85 | 	// Strada's onSubstituteNode only fires for EmitHint.Expression, which excludes the
+   86 | 	// .name of PropertyAccessExpression.
+   87 | 	expression := tx.Visitor().VisitNode(node.Expression)
+   88 | 	if expression != node.Expression {
+   89 | 		return tx.Factory().UpdatePropertyAccessExpression(node, expression, node.QuestionDotToken, node.Name(), node.Flags)
+   90 | 	}
+   91 | 	return node.AsNode()
+   92 | }
+   93 | 
+   94 | func elideNodes(f *printer.NodeFactory, nodes *ast.NodeList) *ast.NodeList {
+   95 | 	if nodes == nil {
+   96 | 		return nil
+   97 | 	}
+   98 | 	if len(nodes.Nodes) == 0 {
+   99 | 		return nodes
+  100 | 	}
+  101 | 	replacement := f.NewNodeList([]*ast.Node{})
+  102 | 	replacement.Loc = nodes.Loc
+  103 | 	return replacement
+  104 | }
+  105 | 
+  106 | func elideModifiers(f *printer.NodeFactory, nodes *ast.ModifierList) *ast.ModifierList {
+  107 | 	if nodes == nil {
+  108 | 		return nil
+  109 | 	}
+  110 | 	if len(nodes.Nodes) == 0 {
+  111 | 		return nodes
+  112 | 	}
+  113 | 	replacement := f.NewModifierList([]*ast.Node{})
+  114 | 	replacement.Loc = nodes.Loc
+  115 | 	return replacement
+  116 | }
+  117 | 
+  118 | func (tx *LegacyDecoratorsTransformer) finishClassElement(updated *ast.Node, original *ast.Node) *ast.Node {
+  119 | 	if updated != original {
+  120 | 		// While we emit the source map for the node after skipping decorators and modifiers,
+  121 | 		// we need to emit the comments for the original range.
+  122 | 		tx.EmitContext().SetCommentRange(updated, original.Loc)
+  123 | 		tx.EmitContext().SetSourceMapRange(updated, transformers.MoveRangePastModifiers(original))
+  124 | 	}
+  125 | 	return updated
+  126 | }
+  127 | 
+  128 | func (tx *LegacyDecoratorsTransformer) visitParamerDeclaration(node *ast.ParameterDeclaration) *ast.Node {
+  129 | 	updated := tx.Factory().UpdateParameterDeclaration(
+  130 | 		node,
+  131 | 		elideModifiers(tx.Factory(), node.Modifiers()),
+  132 | 		node.DotDotDotToken,
+  133 | 		tx.Visitor().VisitNode(node.Name()),
+  134 | 		nil,
+  135 | 		nil,
+  136 | 		tx.Visitor().VisitNode(node.Initializer),
+  137 | 	)
+  138 | 	if updated != node.AsNode() {
+  139 | 		// While we emit the source map for the node after skipping decorators and modifiers,
+  140 | 		// we need to emit the comments for the original range.
+  141 | 		tx.EmitContext().SetCommentRange(updated, node.Loc)
+  142 | 		newLoc := transformers.MoveRangePastModifiers(node.AsNode())
+  143 | 		updated.Loc = newLoc
+  144 | 		tx.EmitContext().SetSourceMapRange(updated, newLoc)
+  145 | 		tx.EmitContext().SetEmitFlags(updated.Name(), printer.EFNoTrailingSourceMap)
+  146 | 	}
+  147 | 	return updated
+  148 | }
+  149 | 
+  150 | // visitPropertyNameOfClassElement visits the property name of a class element,
+  151 | // for use when emitting property initializers. For a computed property on a node
+  152 | // with decorators, a temporary value is stored for later use.
+  153 | func (tx *LegacyDecoratorsTransformer) visitPropertyNameOfClassElement(member *ast.Node) *ast.Node {
+  154 | 	name := member.Name()
+  155 | 	if ast.IsComputedPropertyName(name) && ast.HasDecorators(member) {
+  156 | 		expression := tx.Visitor().VisitNode(name.AsComputedPropertyName().Expression)
+  157 | 		innerExpression := ast.SkipPartiallyEmittedExpressions(expression)
+  158 | 		if !transformers.IsSimpleInlineableExpression(innerExpression) {
+  159 | 			generatedName := tx.Factory().NewGeneratedNameForNode(name)
+  160 | 			tx.EmitContext().AddVariableDeclaration(generatedName)
+  161 | 			return tx.Factory().UpdateComputedPropertyName(name.AsComputedPropertyName(), tx.Factory().NewAssignmentExpression(generatedName.AsNode(), expression))
+  162 | 		}
+  163 | 	}
+  164 | 	return tx.Visitor().VisitNode(name)
+  165 | }
+  166 | 
+  167 | func (tx *LegacyDecoratorsTransformer) visitPropertyDeclaration(node *ast.PropertyDeclaration) *ast.Node {
+  168 | 	if (node.Flags & ast.NodeFlagsAmbient) != 0 {
+  169 | 		return nil
+  170 | 	}
+  171 | 	if ast.HasSyntacticModifier(node.AsNode(), ast.ModifierFlagsAmbient|ast.ModifierFlagsAbstract) {
+  172 | 		return nil
+  173 | 	}
+  174 | 
+  175 | 	return tx.finishClassElement(
+  176 | 		tx.Factory().UpdatePropertyDeclaration(
+  177 | 			node,
+  178 | 			tx.Visitor().VisitModifiers(node.Modifiers()),
+  179 | 			tx.visitPropertyNameOfClassElement(node.AsNode()),
+  180 | 			nil,
+  181 | 			nil,
+  182 | 			tx.Visitor().VisitNode(node.Initializer),
+  183 | 		),
+  184 | 		node.AsNode(),
+  185 | 	)
+  186 | }
+  187 | 
+  188 | func (tx *LegacyDecoratorsTransformer) visitGetAccessorDeclaration(node *ast.GetAccessorDeclaration) *ast.Node {
+  189 | 	return tx.finishClassElement(
+  190 | 		tx.Factory().UpdateGetAccessorDeclaration(
+  191 | 			node,
+  192 | 			tx.Visitor().VisitModifiers(node.Modifiers()),
+  193 | 			tx.visitPropertyNameOfClassElement(node.AsNode()),
+  194 | 			nil,
+  195 | 			tx.Visitor().VisitNodes(node.Parameters),
+  196 | 			nil,
+  197 | 			nil,
+  198 | 			tx.Visitor().VisitNode(node.Body),
+  199 | 		),
+  200 | 		node.AsNode(),
+  201 | 	)
+  202 | }
+  203 | 
+  204 | func (tx *LegacyDecoratorsTransformer) visitSetAccessorDeclaration(node *ast.SetAccessorDeclaration) *ast.Node {
+  205 | 	return tx.finishClassElement(
+  206 | 		tx.Factory().UpdateSetAccessorDeclaration(
+  207 | 			node,
+  208 | 			tx.Visitor().VisitModifiers(node.Modifiers()),
+  209 | 			tx.visitPropertyNameOfClassElement(node.AsNode()),
+  210 | 			nil,
+  211 | 			tx.Visitor().VisitNodes(node.Parameters),
+  212 | 			nil,
+  213 | 			nil,
+  214 | 			tx.Visitor().VisitNode(node.Body),
+  215 | 		),
+  216 | 		node.AsNode(),
+  217 | 	)
+  218 | }
+  219 | 
+  220 | func (tx *LegacyDecoratorsTransformer) visitMethodDeclaration(node *ast.MethodDeclaration) *ast.Node {
+  221 | 	return tx.finishClassElement(
+  222 | 		tx.Factory().UpdateMethodDeclaration(
+  223 | 			node,
+  224 | 			tx.Visitor().VisitModifiers(node.Modifiers()),
+  225 | 			node.AsteriskToken,
+  226 | 			tx.visitPropertyNameOfClassElement(node.AsNode()),
+  227 | 			nil,
+  228 | 			nil,
+  229 | 			tx.Visitor().VisitNodes(node.Parameters),
+  230 | 			nil,
+  231 | 			nil,
+  232 | 			tx.Visitor().VisitNode(node.Body),
+  233 | 		),
+  234 | 		node.AsNode(),
+  235 | 	)
+  236 | }
+  237 | 
+  238 | func (tx *LegacyDecoratorsTransformer) visitConstructorDeclaration(node *ast.ConstructorDeclaration) *ast.Node {
+  239 | 	return tx.Factory().UpdateConstructorDeclaration(
+  240 | 		node,
+  241 | 		tx.Visitor().VisitModifiers(node.Modifiers()),
+  242 | 		nil,
+  243 | 		tx.Visitor().VisitNodes(node.Parameters),
+  244 | 		nil,
+  245 | 		nil,
+  246 | 		tx.Visitor().VisitNode(node.Body),
+  247 | 	)
+  248 | }
+  249 | 
+  250 | func (tx *LegacyDecoratorsTransformer) visitClassExpression(node *ast.ClassExpression) *ast.Node {
+  251 | 	// Legacy decorators were not supported on class expressions
+  252 | 	return tx.Factory().UpdateClassExpression(
+  253 | 		node,
+  254 | 		tx.Visitor().VisitModifiers(node.Modifiers()),
+  255 | 		node.Name(),
+  256 | 		nil,
+  257 | 		tx.Visitor().VisitNodes(node.HeritageClauses),
+  258 | 		tx.Visitor().VisitNodes(node.Members),
+  259 | 	)
+  260 | }
+  261 | 
+  262 | func (tx *LegacyDecoratorsTransformer) visitClassDeclaration(node *ast.ClassDeclaration) *ast.Node {
+  263 | 	decorated := ast.ClassOrConstructorParameterIsDecorated(true, node.AsNode())
+  264 | 	if !(decorated || ast.ChildIsDecorated(true, node.AsNode(), nil)) {
+  265 | 		return tx.Visitor().VisitEachChild(node.AsNode())
+  266 | 	}
+  267 | 
+  268 | 	if decorated {
+  269 | 		return tx.transformClassDeclarationWithClassDecorators(node, node.Name())
+  270 | 	}
+  271 | 	return tx.transformClassDeclarationWithoutClassDecorators(node, node.Name())
+  272 | }
+  273 | 
+  274 | /**
+  275 | * Transforms a non-decorated class declaration.
+  276 | *
+  277 | * @param node A ClassDeclaration node.
+  278 | * @param name The name of the class.
+  279 |  */
+  280 | func (tx *LegacyDecoratorsTransformer) transformClassDeclarationWithoutClassDecorators(node *ast.ClassDeclaration, name *ast.DeclarationName) *ast.Node {
+  281 | 	//  ${modifiers} class ${name} ${heritageClauses} {
+  282 | 	//      ${members}
+  283 | 	//  }
+  284 | 	modifiers := tx.Visitor().VisitModifiers(node.Modifiers())
+  285 | 	heritageClauses := tx.Visitor().VisitNodes(node.HeritageClauses)
+  286 | 	initialMembers := tx.Visitor().VisitNodes(node.Members)
+  287 | 	members, decorationStatements := tx.transformDecoratorsOfClassElements(node, initialMembers)
+  288 | 
+  289 | 	if name == nil && len(decorationStatements) > 0 {
+  290 | 		name = tx.Factory().NewGeneratedNameForNode(node.AsNode())
+  291 | 	}
+  292 | 
+  293 | 	updated := tx.Factory().UpdateClassDeclaration(
+  294 | 		node,
+  295 | 		modifiers,
+  296 | 		name,
+  297 | 		nil,
+  298 | 		heritageClauses,
+  299 | 		members,
+  300 | 	)
+  301 | 
+  302 | 	if len(decorationStatements) == 0 {
+  303 | 		return updated
+  304 | 	}
+  305 | 	return tx.Factory().NewSyntaxList(append([]*ast.Node{updated}, decorationStatements...))
+  306 | }
+  307 | 
+  308 | func (tx *LegacyDecoratorsTransformer) popEnclosingClass() {
+  309 | 	tx.enclosingClasses = tx.enclosingClasses[:len(tx.enclosingClasses)-1]
+  310 | }
+  311 | 
+  312 | func (tx *LegacyDecoratorsTransformer) pushEnclosingClass(cls *ast.ClassDeclaration) {
+  313 | 	tx.enclosingClasses = append(tx.enclosingClasses, cls)
+  314 | }
+  315 | 
+  316 | /**
+  317 | * Transforms a decorated class declaration and appends the resulting statements. If
+  318 | * the class requires an alias to avoid issues with double-binding, the alias is returned.
+  319 |  */
+  320 | func (tx *LegacyDecoratorsTransformer) transformClassDeclarationWithClassDecorators(node *ast.ClassDeclaration, name *ast.DeclarationName) *ast.Node {
+  321 | 	// When we emit an ES6 class that has a class decorator, we must tailor the
+  322 | 	// emit to certain specific cases.
+  323 | 	//
+  324 | 	// In the simplest case, we emit the class declaration as a let declaration, and
+  325 | 	// evaluate decorators after the close of the class body:
+  326 | 	//
+  327 | 	//  [Example 1]
+  328 | 	//  ---------------------------------------------------------------------
+  329 | 	//  TypeScript                      | Javascript
+  330 | 	//  ---------------------------------------------------------------------
+  331 | 	//  @dec                            | let C = class C {
+  332 | 	//  class C {                       | }
+  333 | 	//  }                               | C = __decorate([dec], C);
+  334 | 	//  ---------------------------------------------------------------------
+  335 | 	//  @dec                            | let C = class C {
+  336 | 	//  export class C {                | }
+  337 | 	//  }                               | C = __decorate([dec], C);
+  338 | 	//                                  | export { C };
+  339 | 	//  ---------------------------------------------------------------------
+  340 | 	//
+  341 | 	// If a class declaration contains a reference to itself *inside* of the class body,
+  342 | 	// this introduces two bindings to the class: One outside of the class body, and one
+  343 | 	// inside of the class body. If we apply decorators as in [Example 1] above, there
+  344 | 	// is the possibility that the decorator `dec` will return a new value for the
+  345 | 	// constructor, which would result in the binding inside of the class no longer
+  346 | 	// pointing to the same reference as the binding outside of the class.
+  347 | 	//
+  348 | 	// As a result, we must instead rewrite all references to the class *inside* of the
+  349 | 	// class body to instead point to a local temporary alias for the class:
+  350 | 	//
+  351 | 	//  [Example 2]
+  352 | 	//  ---------------------------------------------------------------------
+  353 | 	//  TypeScript                      | Javascript
+  354 | 	//  ---------------------------------------------------------------------
+  355 | 	//  @dec                            | let C = C_1 = class C {
+  356 | 	//  class C {                       |   static x() { return C_1.y; }
+  357 | 	//    static x() { return C.y; }    | }
+  358 | 	//    static y = 1;                 | C.y = 1;
+  359 | 	//  }                               | C = C_1 = __decorate([dec], C);
+  360 | 	//                                  | var C_1;
+  361 | 	//  ---------------------------------------------------------------------
+  362 | 	//  @dec                            | let C = class C {
+  363 | 	//  export class C {                |   static x() { return C_1.y; }
+  364 | 	//    static x() { return C.y; }    | }
+  365 | 	//    static y = 1;                 | C.y = 1;
+  366 | 	//  }                               | C = C_1 = __decorate([dec], C);
+  367 | 	//                                  | export { C };
+  368 | 	//                                  | var C_1;
+  369 | 	//  ---------------------------------------------------------------------
+  370 | 	//
+  371 | 	// If a class declaration is the default export of a module, we instead emit
+  372 | 	// the export after the decorated declaration:
+  373 | 	//
+  374 | 	//  [Example 3]
+  375 | 	//  ---------------------------------------------------------------------
+  376 | 	//  TypeScript                      | Javascript
+  377 | 	//  ---------------------------------------------------------------------
+  378 | 	//  @dec                            | let default_1 = class {
+  379 | 	//  export default class {          | }
+  380 | 	//  }                               | default_1 = __decorate([dec], default_1);
+  381 | 	//                                  | export default default_1;
+  382 | 	//  ---------------------------------------------------------------------
+  383 | 	//  @dec                            | let C = class C {
+  384 | 	//  export default class C {        | }
+  385 | 	//  }                               | C = __decorate([dec], C);
+  386 | 	//                                  | export default C;
+  387 | 	//  ---------------------------------------------------------------------
+  388 | 	//
+  389 | 	// If the class declaration is the default export and a reference to itself
+  390 | 	// inside of the class body, we must emit both an alias for the class *and*
+  391 | 	// move the export after the declaration:
+  392 | 	//
+  393 | 	//  [Example 4]
+  394 | 	//  ---------------------------------------------------------------------
+  395 | 	//  TypeScript                      | Javascript
+  396 | 	//  ---------------------------------------------------------------------
+  397 | 	//  @dec                            | let C = class C {
+  398 | 	//  export default class C {        |   static x() { return C_1.y; }
+  399 | 	//    static x() { return C.y; }    | }
+  400 | 	//    static y = 1;                 | C.y = 1;
+  401 | 	//  }                               | C = C_1 = __decorate([dec], C);
+  402 | 	//                                  | export default C;
+  403 | 	//                                  | var C_1;
+  404 | 	//  ---------------------------------------------------------------------
+  405 | 	//
+  406 | 
+  407 | 	isExport := ast.HasSyntacticModifier(node.AsNode(), ast.ModifierFlagsExport)
+  408 | 	isDefault := ast.HasSyntacticModifier(node.AsNode(), ast.ModifierFlagsDefault)
+  409 | 	var modifiers *ast.ModifierList
+  410 | 	if node.Modifiers() != nil && len(node.Modifiers().Nodes) > 0 {
+  411 | 		modifierNodes := core.Filter(node.Modifiers().Nodes, isNotExportOrDefaultOrDecorator)
+  412 | 		if len(modifierNodes) != len(node.Modifiers().Nodes) {
+  413 | 			modifiers = tx.Factory().NewModifierList(modifierNodes)
+  414 | 			modifiers.Loc = node.Modifiers().Loc
+  415 | 		} else {
+  416 | 			modifiers = node.Modifiers()
+  417 | 		}
+  418 | 	}
+  419 | 
+  420 | 	location := transformers.MoveRangePastModifiers(node.AsNode())
+  421 | 	classAlias := tx.getClassAliasIfNeeded(node)
+  422 | 	if classAlias != nil {
+  423 | 		tx.pushEnclosingClass(node)
+  424 | 		defer tx.popEnclosingClass()
+  425 | 	}
+  426 | 
+  427 | 	// When we used to transform to ES5/3 this would be moved inside an IIFE and should reference the name
+  428 | 	// without any block-scoped variable collision handling - but we don't support that anymore, so we always
+  429 | 	// use the local name for the class
+  430 | 	declName := tx.Factory().GetLocalNameEx(node.AsNode(), printer.AssignedNameOptions{AllowComments: false, AllowSourceMaps: true})
+  431 | 
+  432 | 	//  ... = class ${name} ${heritageClauses} {
+  433 | 	//      ${members}
+  434 | 	//  }
+  435 | 	heritageClauses := tx.Visitor().VisitNodes(node.HeritageClauses)
+  436 | 	members := tx.Visitor().VisitNodes(node.Members)
+  437 | 
+  438 | 	members, decorationStatements := tx.transformDecoratorsOfClassElements(node, members)
+  439 | 
+  440 | 	// If we're emitting to ES2022 or later then we need to reassign the class alias before
+  441 | 	// static initializers are evaluated.
+  442 | 	assignClassAliasInStaticBlock := tx.languageVersion >= core.ScriptTargetES2022 && classAlias != nil && members != nil && len(members.Nodes) > 0 && core.Some(members.Nodes, isClassStaticBlockDeclarationOrStaticProperty)
+  443 | 	if assignClassAliasInStaticBlock {
+  444 | 		memberList := []*ast.Node{}
+  445 | 		memberList = append(memberList, tx.Factory().NewClassStaticBlockDeclaration(nil, tx.Factory().NewBlock(
+  446 | 			tx.Factory().NewNodeList([]*ast.Node{tx.Factory().NewExpressionStatement(
+  447 | 				tx.Factory().NewAssignmentExpression(classAlias, tx.Factory().NewKeywordExpression(ast.KindThisKeyword)),
+  448 | 			)}),
+  449 | 			false,
+  450 | 		)))
+  451 | 		memberList = append(memberList, members.Nodes...)
+  452 | 		newList := tx.Factory().NewNodeList(memberList)
+  453 | 		newList.Loc = members.Loc
+  454 | 		members = newList
+  455 | 	}
+  456 | 
+  457 | 	exprName := name
+  458 | 	if name != nil && transformers.IsGeneratedIdentifier(tx.EmitContext(), name) {
+  459 | 		exprName = nil
+  460 | 	}
+  461 | 	classExpression := tx.Factory().NewClassExpression(
+  462 | 		modifiers,
+  463 | 		exprName,
+  464 | 		nil,
+  465 | 		heritageClauses,
+  466 | 		members,
+  467 | 	)
+  468 | 
+  469 | 	tx.EmitContext().SetOriginal(classExpression, node.AsNode())
+  470 | 	classExpression.Loc = location
+  471 | 
+  472 | 	//  let ${name} = ${classExpression} where name is either declaredName if the class doesn't contain self-reference
+  473 | 	//                                         or decoratedClassAlias if the class contain self-reference.
+  474 | 	varInitializer := classExpression
+  475 | 	if classAlias != nil && !assignClassAliasInStaticBlock {
+  476 | 		varInitializer = tx.Factory().NewAssignmentExpression(classAlias, classExpression)
+  477 | 	}
+  478 | 	varDecl := tx.Factory().NewVariableDeclaration(
+  479 | 		declName,
+  480 | 		nil,
+  481 | 		nil,
+  482 | 		varInitializer,
+  483 | 	)
+  484 | 	tx.EmitContext().SetOriginal(varDecl, node.AsNode())
+  485 | 
+  486 | 	varDeclList := tx.Factory().NewVariableDeclarationList(tx.Factory().NewNodeList([]*ast.Node{varDecl}), ast.NodeFlagsLet)
+  487 | 	varStatement := tx.Factory().NewVariableStatement(nil, varDeclList)
+  488 | 	tx.EmitContext().SetOriginal(varStatement, node.AsNode())
+  489 | 	varStatement.Loc = location
+  490 | 	tx.EmitContext().SetCommentRange(varStatement, node.Loc)
+  491 | 
+  492 | 	statements := []*ast.Node{varStatement}
+  493 | 	statements = append(statements, decorationStatements...)
+  494 | 	statements = append(statements, tx.getConstructorDecorationStatement(node))
+  495 | 
+  496 | 	if isExport {
+  497 | 		var exportStatement *ast.Node
+  498 | 		if isDefault {
+  499 | 			exportStatement = tx.Factory().NewExportDefault(declName)
+  500 | 		} else {
+  501 | 			exportStatement = tx.Factory().NewExternalModuleExport(tx.Factory().GetDeclarationName(node.AsNode()))
+  502 | 		}
+  503 | 		statements = append(statements, exportStatement)
+  504 | 	}
+  505 | 
+  506 | 	if len(statements) == 1 {
+  507 | 		return statements[0]
+  508 | 	}
+  509 | 	return tx.Factory().NewSyntaxList(statements)
+  510 | }
+  511 | 
+  512 | func (tx *LegacyDecoratorsTransformer) hasInternalStaticReference(node *ast.ClassDeclaration) bool {
+  513 | 	classNode := tx.EmitContext().MostOriginal(node.AsNode())
+  514 | 	var isOrContainsStaticSelfReference func(n *ast.Node) bool
+  515 | 	isOrContainsStaticSelfReference = func(n *ast.Node) bool {
+  516 | 		if ast.IsIdentifier(n) && tx.referenceResolver.GetReferencedValueDeclaration(tx.EmitContext().MostOriginal(n)) == classNode {
+  517 | 			return true
+  518 | 		}
+  519 | 		// For PropertyAccessExpression, only check the expression, not the name.
+  520 | 		// The .Name() is a property access name, not a value reference to the class.
+  521 | 		if ast.IsPropertyAccessExpression(n) {
+  522 | 			return isOrContainsStaticSelfReference(n.Expression())
+  523 | 		}
+  524 | 		return n.ForEachChild(isOrContainsStaticSelfReference)
+  525 | 	}
+  526 | 	for _, member := range node.Members.Nodes {
+  527 | 		if member.ForEachChild(isOrContainsStaticSelfReference) {
+  528 | 			return true
+  529 | 		}
+  530 | 	}
+  531 | 	return false
+  532 | }
+  533 | 
+  534 | /**
+  535 | * Gets a local alias for a class declaration if it is a decorated class with an internal
+  536 | * reference to the static side of the class. This is necessary to avoid issues with
+  537 | * double-binding semantics for the class name.
+  538 |  */
+  539 | func (tx *LegacyDecoratorsTransformer) getClassAliasIfNeeded(node *ast.ClassDeclaration) *ast.Node {
+  540 | 	if !tx.hasInternalStaticReference(node) {
+  541 | 		return nil
+  542 | 	}
+  543 | 	nameText := "default"
+  544 | 	if node.Name() != nil && !transformers.IsGeneratedIdentifier(tx.EmitContext(), node.Name()) {
+  545 | 		nameText = node.Name().Text()
+  546 | 	}
+  547 | 
+  548 | 	classAlias := tx.Factory().NewUniqueName(nameText)
+  549 | 	tx.EmitContext().AddVariableDeclaration(classAlias)
+  550 | 	tx.classAliases[node.AsNode()] = classAlias
+  551 | 
+  552 | 	return classAlias
+  553 | }
+  554 | 
+  555 | /**
+  556 | * Generates a __decorate helper call for a class constructor.
+  557 | *
+  558 | * @param node The class node.
+  559 |  */
+  560 | func (tx *LegacyDecoratorsTransformer) getConstructorDecorationStatement(node *ast.ClassDeclaration) *ast.Node {
+  561 | 	expression := tx.generateConstructorDecorationExpression(node)
+  562 | 	if expression != nil {
+  563 | 		result := tx.Factory().NewExpressionStatement(expression)
+  564 | 		tx.EmitContext().SetOriginal(result, node.AsNode())
+  565 | 		return result
+  566 | 	}
+  567 | 	return nil
+  568 | }
+  569 | 
+  570 | /**
+  571 | * Generates a __decorate helper call for a class constructor.
+  572 | *
+  573 | * @param node The class node.
+  574 |  */
+  575 | func (tx *LegacyDecoratorsTransformer) generateConstructorDecorationExpression(node *ast.ClassDeclaration) *ast.Node {
+  576 | 	allDecorators := getAllDecoratorsOfClass(node, true)
+  577 | 	// Decorator expressions are evaluated outside the class body, so references to the
+  578 | 	// class name should use the original binding, not the class alias. In Strada, this is
+  579 | 	// handled by NodeCheckFlags.ConstructorReference which is only set for identifiers
+  580 | 	// inside the class body. Since Corsa lacks per-node flags, we temporarily pop the
+  581 | 	// enclosing class to prevent alias substitution during decorator expression visiting.
+  582 | 	hasAlias := len(tx.enclosingClasses) > 0 && tx.enclosingClasses[len(tx.enclosingClasses)-1] == node
+  583 | 	if hasAlias {
+  584 | 		tx.popEnclosingClass()
+  585 | 	}
+  586 | 	decoratorExpressions := tx.transformAllDecoratorsOfDeclaration(allDecorators)
+  587 | 	if hasAlias {
+  588 | 		tx.pushEnclosingClass(node)
+  589 | 	}
+  590 | 	if len(decoratorExpressions) == 0 {
+  591 | 		return nil
+  592 | 	}
+  593 | 
+  594 | 	var classAlias *ast.Node
+  595 | 	if tx.classAliases != nil {
+  596 | 		classAlias, _ = tx.classAliases[node.AsNode()]
+  597 | 	}
+  598 | 
+  599 | 	// When we used to transform to ES5/3 this would be moved inside an IIFE and should reference the name
+  600 | 	// without any block-scoped variable collision handling - but we don't support that anymore, so we always
+  601 | 	// use the local name for the class
+  602 | 	localName := tx.Factory().GetDeclarationNameEx(node.AsNode(), printer.NameOptions{AllowComments: false, AllowSourceMaps: true})
+  603 | 	decorate := tx.Factory().NewDecorateHelper(decoratorExpressions, localName, nil, nil)
+  604 | 	assignmentTarget := decorate
+  605 | 	if classAlias != nil {
+  606 | 		assignmentTarget = tx.Factory().NewAssignmentExpression(classAlias, decorate)
+  607 | 	}
+  608 | 	expression := tx.Factory().NewAssignmentExpression(localName, assignmentTarget)
+  609 | 	tx.EmitContext().SetEmitFlags(expression, printer.EFNoComments)
+  610 | 	tx.EmitContext().SetSourceMapRange(expression, transformers.MoveRangePastModifiers(node.AsNode()))
+  611 | 	return expression
+  612 | }
+  613 | 
+  614 | func isClassStaticBlockDeclarationOrStaticProperty(node *ast.Node) bool {
+  615 | 	return ast.IsClassStaticBlockDeclaration(node) || (ast.IsPropertyDeclaration(node) && ast.HasStaticModifier(node))
+  616 | }
+  617 | 
+  618 | func isNotExportOrDefaultOrDecorator(node *ast.Node) bool {
+  619 | 	return !(ast.IsDecorator(node) || node.Kind == ast.KindExportKeyword || node.Kind == ast.KindDefaultKeyword)
+  620 | }
+  621 | 
+  622 | func decoratorContainsPrivateIdentifierInExpression(decorator *ast.Node) bool {
+  623 | 	return (decorator.SubtreeFacts() & ast.SubtreeContainsPrivateIdentifierInExpression) != 0
+  624 | }
+  625 | 
+  626 | func parameterDecoratorsContainPrivateIdentifierInExpression(parameterDecorators []*ast.Node) bool {
+  627 | 	return core.Some(parameterDecorators, decoratorContainsPrivateIdentifierInExpression)
+  628 | }
+  629 | 
+  630 | func hasClassElementWithDecoratorContainingPrivateIdentifierInExpression(node *ast.ClassDeclaration) bool {
+  631 | 	if node.Members == nil || len(node.Members.Nodes) == 0 {
+  632 | 		return false
+  633 | 	}
+  634 | 	for _, member := range node.Members.Nodes {
+  635 | 		if !ast.CanHaveDecorators(member) {
+  636 | 			continue
+  637 | 		}
+  638 | 		allDecorators := getAllDecoratorsOfClassElement(member, node, true)
+  639 | 		if allDecorators == nil {
+  640 | 			continue
+  641 | 		}
+  642 | 		if core.Some(allDecorators.decorators, decoratorContainsPrivateIdentifierInExpression) {
+  643 | 			return true
+  644 | 		}
+  645 | 		if core.Some(allDecorators.parameters, parameterDecoratorsContainPrivateIdentifierInExpression) {
+  646 | 			return true
+  647 | 		}
+  648 | 	}
+  649 | 	return false
+  650 | }
+  651 | 
+  652 | type allDecorators struct {
+  653 | 	decorators []*ast.Node
+  654 | 	parameters [][]*ast.Node
+  655 | }
+  656 | 
+  657 | /**
+  658 |  * Gets an allDecorators object containing the decorators for the class and the decorators for the
+  659 |  * parameters of the constructor of the class.
+  660 |  *
+  661 |  * @param node The class node.
+  662 |  *
+  663 |  * @internal
+  664 |  */
+  665 | func getAllDecoratorsOfClass(node *ast.ClassDeclaration, useLegacyDecorators bool) *allDecorators {
+  666 | 	decorators := node.Decorators()
+  667 | 	var parameters [][]*ast.Node
+  668 | 	if useLegacyDecorators {
+  669 | 		parameters = getDecoratorsOfParameters(ast.GetFirstConstructorWithBody(node.AsNode()))
+  670 | 	}
+  671 | 	if len(decorators) == 0 && len(parameters) == 0 {
+  672 | 		return nil
+  673 | 	}
+  674 | 	return &allDecorators{decorators: decorators, parameters: parameters}
+  675 | }
+  676 | 
+  677 | /**
+  678 |  * Gets an allDecorators object containing the decorators for the member and its parameters.
+  679 |  *
+  680 |  * @param parent The class node that contains the member.
+  681 |  * @param member The class member.
+  682 |  *
+  683 |  * @internal
+  684 |  */
+  685 | func getAllDecoratorsOfClassElement(member *ast.Node, parent *ast.ClassDeclaration, useLegacyDecorators bool) *allDecorators {
+  686 | 	switch member.Kind {
+  687 | 	case ast.KindGetAccessor, ast.KindSetAccessor:
+  688 | 		if !useLegacyDecorators {
+  689 | 			return getAllDecoratorsOfMethod(member, false)
+  690 | 		}
+  691 | 		return getAllDecoratorsOfAccessors(member, parent, true)
+  692 | 	case ast.KindMethodDeclaration:
+  693 | 		return getAllDecoratorsOfMethod(member, useLegacyDecorators)
+  694 | 	case ast.KindPropertyDeclaration:
+  695 | 		return getAllDecoratorsOfProperty(member)
+  696 | 	default:
+  697 | 		return nil
+  698 | 	}
+  699 | }
+  700 | 
+  701 | /**
+  702 |  * Gets an allDecorators object containing the decorators for the accessor and its parameters.
+  703 |  *
+  704 |  * @param parent The class node that contains the accessor.
+  705 |  * @param accessor The class accessor member.
+  706 |  */
+  707 | func getAllDecoratorsOfAccessors(accessor *ast.Node, parent *ast.ClassDeclaration, useLegacyDecorators bool) *allDecorators {
+  708 | 	if accessor.Body() == nil {
+  709 | 		return nil
+  710 | 	}
+  711 | 	decls := ast.GetAllAccessorDeclarations(parent.Members.Nodes, accessor)
+  712 | 	var firstAccessorWithDecorators *ast.Node
+  713 | 	if ast.HasDecorators(decls.FirstAccessor) {
+  714 | 		firstAccessorWithDecorators = decls.FirstAccessor
+  715 | 	} else if decls.SecondAccessor != nil && ast.HasDecorators(decls.SecondAccessor) {
+  716 | 		firstAccessorWithDecorators = decls.SecondAccessor
+  717 | 	}
+  718 | 
+  719 | 	if firstAccessorWithDecorators == nil || accessor != firstAccessorWithDecorators {
+  720 | 		return nil
+  721 | 	}
+  722 | 
+  723 | 	decorators := firstAccessorWithDecorators.Decorators()
+  724 | 	var parameters [][]*ast.Node
+  725 | 	if useLegacyDecorators && decls.SetAccessor != nil {
+  726 | 		parameters = getDecoratorsOfParameters(decls.SetAccessor.AsNode())
+  727 | 	}
+  728 | 
+  729 | 	if len(decorators) == 0 && len(parameters) == 0 {
+  730 | 		return nil
+  731 | 	}
+  732 | 
+  733 | 	return &allDecorators{
+  734 | 		decorators: decorators,
+  735 | 		parameters: parameters,
+  736 | 	}
+  737 | }
+  738 | 
+  739 | func getAllDecoratorsOfProperty(property *ast.Node) *allDecorators {
+  740 | 	decorators := property.Decorators()
+  741 | 	if len(decorators) == 0 {
+  742 | 		return nil
+  743 | 	}
+  744 | 	return &allDecorators{decorators: decorators}
+  745 | }
+  746 | 
+  747 | func getAllDecoratorsOfMethod(method *ast.Node, useLegacyDecorators bool) *allDecorators {
+  748 | 	if method.Body() == nil {
+  749 | 		return nil
+  750 | 	}
+  751 | 	decorators := method.Decorators()
+  752 | 	var parameters [][]*ast.Node
+  753 | 	if useLegacyDecorators {
+  754 | 		parameters = getDecoratorsOfParameters(method)
+  755 | 	}
+  756 | 	if len(decorators) == 0 && len(parameters) == 0 {
+  757 | 		return nil
+  758 | 	}
+  759 | 	return &allDecorators{decorators: decorators, parameters: parameters}
+  760 | }
+  761 | 
+  762 | /**
+  763 |  * Gets an array of arrays of decorators for the parameters of a function-like node.
+  764 |  * The offset into the result array should correspond to the offset of the parameter.
+  765 |  *
+  766 |  * @param node The function-like node.
+  767 |  */
+  768 | func getDecoratorsOfParameters(node *ast.Node) [][]*ast.Node {
+  769 | 	var decorators [][]*ast.Node
+  770 | 	if node != nil {
+  771 | 		parameters := node.Parameters()
+  772 | 		firstParameterIsThis := len(parameters) > 0 && ast.IsThisParameter(parameters[0])
+  773 | 		firstParameterOffset := 0
+  774 | 		numParameters := len(parameters)
+  775 | 		if firstParameterIsThis {
+  776 | 			firstParameterOffset = 1
+  777 | 			numParameters = numParameters - 1
+  778 | 		}
+  779 | 		for i := range numParameters {
+  780 | 			p := parameters[i+firstParameterOffset]
+  781 | 			if len(decorators) > 0 || ast.HasDecorators(p) {
+  782 | 				if len(decorators) == 0 {
+  783 | 					decorators = make([][]*ast.Node, numParameters)
+  784 | 				}
+  785 | 				decorators[i] = p.Decorators()
+  786 | 			}
+  787 | 		}
+  788 | 
+  789 | 	}
+  790 | 	return decorators
+  791 | }
+  792 | 
+  793 | func (tx *LegacyDecoratorsTransformer) transformDecoratorsOfClassElements(node *ast.ClassDeclaration, members *ast.NodeList) (*ast.NodeList, []*ast.Node) {
+  794 | 	var decorationStatements []*ast.Node
+  795 | 	decorationStatements = append(decorationStatements, tx.getClassElementDecorationStatements(node, false)...)
+  796 | 	decorationStatements = append(decorationStatements, tx.getClassElementDecorationStatements(node, true)...)
+  797 | 	if hasClassElementWithDecoratorContainingPrivateIdentifierInExpression(node) {
+  798 | 		var memberNodes []*ast.Node
+  799 | 		if members != nil && len(members.Nodes) > 0 {
+  800 | 			memberNodes = members.Nodes
+  801 | 		}
+  802 | 		members = tx.Factory().NewNodeList(
+  803 | 			append(
+  804 | 				append([]*ast.Node{}, memberNodes...),
+  805 | 				tx.Factory().NewClassStaticBlockDeclaration(nil, tx.Factory().NewBlock(tx.Factory().NewNodeList(decorationStatements), true)),
+  806 | 			),
+  807 | 		)
+  808 | 		decorationStatements = nil
+  809 | 	}
+  810 | 
+  811 | 	return members, decorationStatements
+  812 | }
+  813 | 
+  814 | /**
+  815 | * Generates statements used to apply decorators to either the static or instance members
+  816 | * of a class.
+  817 | *
+  818 | * @param node The class node.
+  819 | * @param isStatic A value indicating whether to generate statements for static or
+  820 | *                 instance members.
+  821 |  */
+  822 | func (tx *LegacyDecoratorsTransformer) getClassElementDecorationStatements(node *ast.ClassDeclaration, isStatic bool) []*ast.Node {
+  823 | 	exprs := tx.generateClassElementDecorationExpressions(node, isStatic)
+  824 | 	var statements []*ast.Node
+  825 | 	for _, e := range exprs {
+  826 | 		statements = append(statements, tx.Factory().NewExpressionStatement(e))
+  827 | 	}
+  828 | 	return statements
+  829 | }
+  830 | 
+  831 | /**
+  832 | * Determines whether a class member is either a static or an instance member of a class
+  833 | * that is decorated, or has parameters that are decorated.
+  834 | *
+  835 | * @param member The class member.
+  836 |  */
+  837 | func isDecoratedClassElement(member *ast.Node, isStaticElement bool, parent *ast.ClassDeclaration) bool {
+  838 | 	return isStaticElement == ast.IsStatic(member) && ast.NodeOrChildIsDecorated(true, member, parent.AsNode(), nil)
+  839 | }
+  840 | 
+  841 | /**
+  842 | * Gets either the static or instance members of a class that are decorated, or have
+  843 | * parameters that are decorated.
+  844 | *
+  845 | * @param node The class containing the member.
+  846 | * @param isStatic A value indicating whether to retrieve static or instance members of
+  847 | *                 the class.
+  848 |  */
+  849 | func getDecoratedClassElements(node *ast.ClassDeclaration, isStatic bool) []*ast.Node {
+  850 | 	if node.Members == nil || len(node.Members.Nodes) == 0 {
+  851 | 		return nil
+  852 | 	}
+  853 | 	var members []*ast.Node
+  854 | 	for _, member := range node.Members.Nodes {
+  855 | 		if isDecoratedClassElement(member, isStatic, node) {
+  856 | 			members = append(members, member)
+  857 | 		}
+  858 | 	}
+  859 | 	return members
+  860 | }
+  861 | 
+  862 | /**
+  863 | * Generates expressions used to apply decorators to either the static or instance members
+  864 | * of a class.
+  865 | *
+  866 | * @param node The class node.
+  867 | * @param isStatic A value indicating whether to generate expressions for static or
+  868 | *                 instance members.
+  869 |  */
+  870 | func (tx *LegacyDecoratorsTransformer) generateClassElementDecorationExpressions(node *ast.ClassDeclaration, isStatic bool) []*ast.Node {
+  871 | 	members := getDecoratedClassElements(node, isStatic)
+  872 | 	var expressions []*ast.Node
+  873 | 	for _, member := range members {
+  874 | 		expr := tx.generateClassElementDecorationExpression(node, member)
+  875 | 		if expr != nil {
+  876 | 			expressions = append(expressions, expr)
+  877 | 		}
+  878 | 	}
+  879 | 	return expressions
+  880 | }
+  881 | 
+  882 | /**
+  883 | * Generates an expression used to evaluate class element decorators at runtime.
+  884 | *
+  885 | * @param node The class node that contains the member.
+  886 | * @param member The class member.
+  887 |  */
+  888 | func (tx *LegacyDecoratorsTransformer) generateClassElementDecorationExpression(node *ast.ClassDeclaration, member *ast.Node) *ast.Node {
+  889 | 	allDecorators := getAllDecoratorsOfClassElement(member, node, true)
+  890 | 	decoratorExpressions := tx.transformAllDecoratorsOfDeclaration(allDecorators)
+  891 | 	if len(decoratorExpressions) == 0 {
+  892 | 		return nil
+  893 | 	}
+  894 | 
+  895 | 	// Emit the call to __decorate. Given the following:
+  896 | 	//
+  897 | 	//   class C {
+  898 | 	//     @dec method(@dec2 x) {}
+  899 | 	//     @dec get accessor() {}
+  900 | 	//     @dec prop;
+  901 | 	//   }
+  902 | 	//
+  903 | 	// The emit for a method is:
+  904 | 	//
+  905 | 	//   __decorate([
+  906 | 	//       dec,
+  907 | 	//       __param(0, dec2),
+  908 | 	//       __metadata("design:type", Function),
+  909 | 	//       __metadata("design:paramtypes", [Object]),
+  910 | 	//       __metadata("design:returntype", void 0)
+  911 | 	//   ], C.prototype, "method", null);
+  912 | 	//
+  913 | 	// The emit for an accessor is:
+  914 | 	//
+  915 | 	//   __decorate([
+  916 | 	//       dec
+  917 | 	//   ], C.prototype, "accessor", null);
+  918 | 	//
+  919 | 	// The emit for a property is:
+  920 | 	//
+  921 | 	//   __decorate([
+  922 | 	//       dec
+  923 | 	//   ], C.prototype, "prop");
+  924 | 	//
+  925 | 
+  926 | 	prefix := tx.getClassMemberPrefix(node, member)
+  927 | 	memberName := tx.getExpressionForPropertyName(member, member.Flags&ast.NodeFlagsAmbient == 0)
+  928 | 	var descriptor *ast.Node
+  929 | 	if ast.IsPropertyDeclaration(member) && !ast.HasAccessorModifier(member) {
+  930 | 		// We emit `void 0` here to indicate to `__decorate` that it can invoke `Object.defineProperty` directly, but that it
+  931 | 		// should not invoke `Object.getOwnPropertyDescriptor`.
+  932 | 		descriptor = tx.Factory().NewVoidZeroExpression()
+  933 | 	} else {
+  934 | 		// We emit `null` here to indicate to `__decorate` that it can invoke `Object.getOwnPropertyDescriptor` directly.
+  935 | 		// We have this extra argument here so that we can inject an explicit property descriptor at a later date.
+  936 | 		descriptor = tx.Factory().NewKeywordExpression(ast.KindNullKeyword)
+  937 | 	}
+  938 | 
+  939 | 	helper := tx.Factory().NewDecorateHelper(
+  940 | 		decoratorExpressions,
+  941 | 		prefix,
+  942 | 		memberName,
+  943 | 		descriptor,
+  944 | 	)
+  945 | 
+  946 | 	tx.EmitContext().SetEmitFlags(helper, printer.EFNoComments)
+  947 | 	tx.EmitContext().SetSourceMapRange(helper, transformers.MoveRangePastModifiers(member))
+  948 | 	return helper
+  949 | }
+  950 | 
+  951 | func (tx *LegacyDecoratorsTransformer) isSyntheticMetadataDecorator(node *ast.Node) bool {
+  952 | 	return tx.EmitContext().IsCallToHelper(node.Expression(), "__metadata")
+  953 | }
+  954 | 
+  955 | /**
+  956 | * Transforms all of the decorators for a declaration into an array of expressions.
+  957 | *
+  958 | * @param allDecorators An object containing all of the decorators for the declaration.
+  959 |  */
+  960 | func (tx *LegacyDecoratorsTransformer) transformAllDecoratorsOfDeclaration(allDecorators *allDecorators) []*ast.Node {
+  961 | 	if allDecorators == nil {
+  962 | 		return nil
+  963 | 	}
+  964 | 
+  965 | 	// ensure that metadata decorators are last
+  966 | 	mm := collections.GroupBy(allDecorators.decorators, tx.isSyntheticMetadataDecorator)
+  967 | 	metadata := mm.Get(true)
+  968 | 	decorators := mm.Get(false)
+  969 | 
+  970 | 	var decoratorExpressions []*ast.Node
+  971 | 	decoratorExpressions = append(decoratorExpressions, tx.transformDecorators(decorators)...)
+  972 | 	decoratorExpressions = append(decoratorExpressions, tx.transformDecoratorsOfParameters(allDecorators.parameters)...)
+  973 | 	decoratorExpressions = append(decoratorExpressions, tx.transformDecorators(metadata)...)
+  974 | 	return decoratorExpressions
+  975 | }
+  976 | 
+  977 | func (tx *LegacyDecoratorsTransformer) transformDecoratorsOfParameters(parameters [][]*ast.Node) []*ast.Node {
+  978 | 	var results []*ast.Node
+  979 | 	for i, decorators := range parameters {
+  980 | 		if len(decorators) > 0 {
+  981 | 			for _, decorator := range decorators {
+  982 | 				helper := tx.Factory().NewParamHelper(
+  983 | 					tx.Visitor().VisitNode(decorator.Expression()),
+  984 | 					i,
+  985 | 					decorator.Expression().Loc,
+  986 | 				)
+  987 | 				tx.EmitContext().SetEmitFlags(helper, printer.EFNoComments)
+  988 | 				results = append(results, helper)
+  989 | 			}
+  990 | 		}
+  991 | 	}
+  992 | 	return results
+  993 | }
+  994 | 
+  995 | /**
+  996 | * Transforms a list of decorators into an expression.
+  997 | *
+  998 | * @param decorator The decorator node.
+  999 |  */
+ 1000 | func (tx *LegacyDecoratorsTransformer) transformDecorators(decorators []*ast.Node) []*ast.Node {
+ 1001 | 	var results []*ast.Node
+ 1002 | 	for _, d := range decorators {
+ 1003 | 		results = append(results, tx.Visitor().VisitNode(d.Expression()))
+ 1004 | 	}
+ 1005 | 	return results
+ 1006 | }
+ 1007 | 
+ 1008 | func (tx *LegacyDecoratorsTransformer) getClassMemberPrefix(node *ast.ClassDeclaration, member *ast.Node) *ast.Node {
+ 1009 | 	if ast.IsStatic(member) {
+ 1010 | 		return tx.Factory().GetDeclarationName(node.AsNode())
+ 1011 | 	}
+ 1012 | 	return tx.getClassPrototype(node)
+ 1013 | }
+ 1014 | 
+ 1015 | func (tx *LegacyDecoratorsTransformer) getClassPrototype(node *ast.ClassDeclaration) *ast.Node {
+ 1016 | 	return tx.Factory().NewPropertyAccessExpression(
+ 1017 | 		tx.Factory().GetDeclarationName(node.AsNode()),
+ 1018 | 		nil,
+ 1019 | 		tx.Factory().NewIdentifier("prototype"),
+ 1020 | 		ast.NodeFlagsNone,
+ 1021 | 	)
+ 1022 | }
+ 1023 | 
+ 1024 | func (tx *LegacyDecoratorsTransformer) getExpressionForPropertyName(member *ast.Node, generateNameForComputedPropertyName bool) *ast.Node {
+ 1025 | 	name := member.Name()
+ 1026 | 	if ast.IsPrivateIdentifier(name) {
+ 1027 | 		return tx.Factory().NewIdentifier("")
+ 1028 | 	} else if ast.IsComputedPropertyName(name) {
+ 1029 | 		if generateNameForComputedPropertyName && !transformers.IsSimpleInlineableExpression(name.AsComputedPropertyName().Expression) {
+ 1030 | 			return tx.Factory().NewGeneratedNameForNode(name)
+ 1031 | 		}
+ 1032 | 		return name.AsComputedPropertyName().Expression
+ 1033 | 	} else if ast.IsIdentifier(name) {
+ 1034 | 		return tx.Factory().NewStringLiteral(name.Text(), ast.TokenFlagsNone)
+ 1035 | 	} else {
+ 1036 | 		return tx.Factory().DeepCloneNode(name)
+ 1037 | 	}
+ 1038 | }
+```
+
+### Related File: `internal/transformers/tstransforms/typeeraser.go` (at 500bdaa7b578)
+```
+    1 | package tstransforms
+    2 | 
+    3 | import (
+    4 | 	"slices"
+    5 | 
+    6 | 	"github.com/microsoft/typescript-go/internal/ast"
+    7 | 	"github.com/microsoft/typescript-go/internal/core"
+    8 | 	"github.com/microsoft/typescript-go/internal/transformers"
+    9 | )
+   10 | 
+   11 | type TypeEraserTransformer struct {
+   12 | 	transformers.Transformer
+   13 | 	compilerOptions *core.CompilerOptions
+   14 | 	parentNode      *ast.Node
+   15 | 	currentNode     *ast.Node
+   16 | }
+   17 | 
+   18 | func NewTypeEraserTransformer(opt *transformers.TransformOptions) *transformers.Transformer {
+   19 | 	compilerOptions := opt.CompilerOptions
+   20 | 	emitContext := opt.Context
+   21 | 	tx := &TypeEraserTransformer{compilerOptions: compilerOptions}
+   22 | 	return tx.NewTransformer(tx.visit, emitContext)
+   23 | }
+   24 | 
+   25 | // Pushes a new child node onto the ancestor tracking stack, returning the grandparent node to be restored later via `popNode`.
+   26 | func (tx *TypeEraserTransformer) pushNode(node *ast.Node) (grandparentNode *ast.Node) {
+   27 | 	grandparentNode = tx.parentNode
+   28 | 	tx.parentNode = tx.currentNode
+   29 | 	tx.currentNode = node
+   30 | 	return grandparentNode
+   31 | }
+   32 | 
+   33 | // Pops the last child node off the ancestor tracking stack, restoring the grandparent node.
+   34 | func (tx *TypeEraserTransformer) popNode(grandparentNode *ast.Node) {
+   35 | 	tx.currentNode = tx.parentNode
+   36 | 	tx.parentNode = grandparentNode
+   37 | }
+   38 | 
+   39 | func (tx *TypeEraserTransformer) elide(node *ast.Statement) *ast.Statement {
+   40 | 	return tx.EmitContext().NewNotEmittedStatement(node.AsNode())
+   41 | }
+   42 | 
+   43 | func (tx *TypeEraserTransformer) visit(node *ast.Node) *ast.Node {
+   44 | 	if node.SubtreeFacts()&ast.SubtreeContainsTypeScript == 0 {
+   45 | 		return node
+   46 | 	}
+   47 | 
+   48 | 	if ast.IsStatement(node) && ast.HasSyntacticModifier(node, ast.ModifierFlagsAmbient) {
+   49 | 		return tx.elide(node)
+   50 | 	}
+   51 | 
+   52 | 	grandparentNode := tx.pushNode(node)
+   53 | 	defer tx.popNode(grandparentNode)
+   54 | 
+   55 | 	switch node.Kind {
+   56 | 	case
+   57 | 		// TypeScript accessibility and readonly modifiers are elided
+   58 | 		ast.KindPublicKeyword,
+   59 | 		ast.KindPrivateKeyword,
+   60 | 		ast.KindProtectedKeyword,
+   61 | 		ast.KindAbstractKeyword,
+   62 | 		ast.KindOverrideKeyword,
+   63 | 		ast.KindConstKeyword,
+   64 | 		ast.KindDeclareKeyword,
+   65 | 		ast.KindReadonlyKeyword,
+   66 | 		// TypeScript type nodes are elided.
+   67 | 		ast.KindArrayType,
+   68 | 		ast.KindTupleType,
+   69 | 		ast.KindOptionalType,
+   70 | 		ast.KindRestType,
+   71 | 		ast.KindTypeLiteral,
+   72 | 		ast.KindTypePredicate,
+   73 | 		ast.KindTypeParameter,
+   74 | 		ast.KindAnyKeyword,
+   75 | 		ast.KindUnknownKeyword,
+   76 | 		ast.KindBooleanKeyword,
+   77 | 		ast.KindStringKeyword,
+   78 | 		ast.KindNumberKeyword,
+   79 | 		ast.KindNeverKeyword,
+   80 | 		ast.KindVoidKeyword,
+   81 | 		ast.KindSymbolKeyword,
+   82 | 		ast.KindConstructorType,
+   83 | 		ast.KindFunctionType,
+   84 | 		ast.KindTypeQuery,
+   85 | 		ast.KindTypeReference,
+   86 | 		ast.KindUnionType,
+   87 | 		ast.KindIntersectionType,
+   88 | 		ast.KindConditionalType,
+   89 | 		ast.KindParenthesizedType,
+   90 | 		ast.KindThisType,
+   91 | 		ast.KindTypeOperator,
+   92 | 		ast.KindIndexedAccessType,
+   93 | 		ast.KindMappedType,
+   94 | 		ast.KindLiteralType,
+   95 | 		// TypeScript index signatures are elided.
+   96 | 		ast.KindIndexSignature:
+   97 | 		return nil
+   98 | 
+   99 | 	case ast.KindJSImportDeclaration:
+  100 | 		// reparsed commonjs are elided
+  101 | 		return nil
+  102 | 	case ast.KindTypeAliasDeclaration,
+  103 | 		ast.KindJSTypeAliasDeclaration,
+  104 | 		ast.KindInterfaceDeclaration:
+  105 | 		// TypeScript type-only declarations are elided.
+  106 | 		return tx.elide(node)
+  107 | 
+  108 | 	case ast.KindNamespaceExportDeclaration:
+  109 | 		// TypeScript namespace export declarations are elided.
+  110 | 		return nil
+  111 | 
+  112 | 	case ast.KindModuleDeclaration:
+  113 | 		if !ast.IsIdentifier(node.Name()) ||
+  114 | 			!ast.IsInstantiatedModule(node, tx.compilerOptions.ShouldPreserveConstEnums()) ||
+  115 | 			getInnermostModuleDeclarationFromDottedModule(node.AsModuleDeclaration()).Body == nil {
+  116 | 			// TypeScript module declarations are elided if they are not instantiated or have no body
+  117 | 			return tx.elide(node)
+  118 | 		}
+  119 | 		return tx.Visitor().VisitEachChild(node)
+  120 | 
+  121 | 	case ast.KindExpressionWithTypeArguments:
+  122 | 		n := node.AsExpressionWithTypeArguments()
+  123 | 		return tx.Factory().UpdateExpressionWithTypeArguments(n, tx.Visitor().VisitNode(n.Expression), nil)
+  124 | 
+  125 | 	case ast.KindPropertyDeclaration:
+  126 | 		if tx.compilerOptions.ExperimentalDecorators.IsTrue() && ast.HasSyntacticModifier(node, ast.ModifierFlagsAmbient|ast.ModifierFlagsAbstract) && ast.HasDecorators(node) {
+  127 | 			// declare/abstract props with decorators must be preserved until the decorator transform can process them and remove them
+  128 | 			n := node.AsPropertyDeclaration()
+  129 | 			return tx.Factory().UpdatePropertyDeclaration(n, tx.Visitor().VisitModifiers(n.Modifiers()), tx.Visitor().VisitNode(n.Name()), nil, nil, tx.Visitor().VisitNode(n.Initializer))
+  130 | 		}
+  131 | 		if ast.HasSyntacticModifier(node, ast.ModifierFlagsAmbient|ast.ModifierFlagsAbstract) {
+  132 | 			// TypeScript `declare` fields are elided
+  133 | 			return nil
+  134 | 		}
+  135 | 		n := node.AsPropertyDeclaration()
+  136 | 		return tx.Factory().UpdatePropertyDeclaration(n, tx.Visitor().VisitModifiers(n.Modifiers()), tx.Visitor().VisitNode(n.Name()), nil, nil, tx.Visitor().VisitNode(n.Initializer))
+  137 | 
+  138 | 	case ast.KindConstructor:
+  139 | 		n := node.AsConstructorDeclaration()
+  140 | 		if ast.NodeIsMissing(n.Body) {
+  141 | 			// TypeScript overloads are elided
+  142 | 			return nil
+  143 | 		}
+  144 | 		return tx.Factory().UpdateConstructorDeclaration(n, nil, nil, tx.Visitor().VisitNodes(n.Parameters), nil, nil, tx.Visitor().VisitNode(n.Body))
+  145 | 
+  146 | 	case ast.KindMethodDeclaration:
+  147 | 		n := node.AsMethodDeclaration()
+  148 | 		if ast.NodeIsMissing(n.Body) {
+  149 | 			// TypeScript overloads are elided
+  150 | 			return nil
+  151 | 		}
+  152 | 		return tx.Factory().UpdateMethodDeclaration(n, tx.Visitor().VisitModifiers(n.Modifiers()), n.AsteriskToken, tx.Visitor().VisitNode(n.Name()), nil, nil, tx.Visitor().VisitNodes(n.Parameters), nil, nil, tx.Visitor().VisitNode(n.Body))
+  153 | 
+  154 | 	case ast.KindGetAccessor:
+  155 | 		n := node.AsGetAccessorDeclaration()
+  156 | 		if ast.NodeIsMissing(n.Body) && ast.HasSyntacticModifier(node, ast.ModifierFlagsAbstract) {
+  157 | 			// Abstract accessors are elided
+  158 | 			return nil
+  159 | 		}
+  160 | 		body := tx.Visitor().VisitNode(n.Body)
+  161 | 		if body == nil {
+  162 | 			body = tx.Factory().NewBlock(tx.Factory().NewNodeList(nil), false)
+  163 | 		}
+  164 | 		return tx.Factory().UpdateGetAccessorDeclaration(n, tx.Visitor().VisitModifiers(n.Modifiers()), tx.Visitor().VisitNode(n.Name()), nil, tx.Visitor().VisitNodes(n.Parameters), nil, nil, body)
+  165 | 
+  166 | 	case ast.KindSetAccessor:
+  167 | 		n := node.AsSetAccessorDeclaration()
+  168 | 		if ast.NodeIsMissing(n.Body) && ast.HasSyntacticModifier(node, ast.ModifierFlagsAbstract) {
+  169 | 			// Abstract accessors are elided
+  170 | 			return nil
+  171 | 		}
+  172 | 		body := tx.Visitor().VisitNode(n.Body)
+  173 | 		if body == nil {
+  174 | 			body = tx.Factory().NewBlock(tx.Factory().NewNodeList(nil), false)
+  175 | 		}
+  176 | 		return tx.Factory().UpdateSetAccessorDeclaration(n, tx.Visitor().VisitModifiers(n.Modifiers()), tx.Visitor().VisitNode(n.Name()), nil, tx.Visitor().VisitNodes(n.Parameters), nil, nil, body)
+  177 | 
+  178 | 	case ast.KindVariableDeclaration:
+  179 | 		n := node.AsVariableDeclaration()
+  180 | 		updated := tx.Factory().UpdateVariableDeclaration(n, tx.Visitor().VisitNode(n.Name()), nil, nil, tx.Visitor().VisitNode(n.Initializer))
+  181 | 		if n.Type != nil {
+  182 | 			tx.EmitContext().SetTypeNode(updated.AsVariableDeclaration().Name(), n.Type)
+  183 | 		}
+  184 | 		return updated
+  185 | 
+  186 | 	case ast.KindHeritageClause:
+  187 | 		n := node.AsHeritageClause()
+  188 | 		if n.Token == ast.KindImplementsKeyword {
+  189 | 			// TypeScript `implements` clauses are elided
+  190 | 			return nil
+  191 | 		}
+  192 | 		return tx.Factory().UpdateHeritageClause(n, n.Token, tx.Visitor().VisitNodes(n.Types))
+  193 | 
+  194 | 	case ast.KindClassDeclaration:
+  195 | 		n := node.AsClassDeclaration()
+  196 | 		return tx.Factory().UpdateClassDeclaration(n, tx.Visitor().VisitModifiers(n.Modifiers()), tx.Visitor().VisitNode(n.Name()), nil, tx.Visitor().VisitNodes(n.HeritageClauses), tx.Visitor().VisitNodes(n.Members))
+  197 | 
+  198 | 	case ast.KindClassExpression:
+  199 | 		n := node.AsClassExpression()
+  200 | 		return tx.Factory().UpdateClassExpression(n, tx.Visitor().VisitModifiers(n.Modifiers()), tx.Visitor().VisitNode(n.Name()), nil, tx.Visitor().VisitNodes(n.HeritageClauses), tx.Visitor().VisitNodes(n.Members))
+  201 | 
+  202 | 	case ast.KindFunctionDeclaration:
+  203 | 		n := node.AsFunctionDeclaration()
+  204 | 		if ast.NodeIsMissing(n.Body) {
+  205 | 			// TypeScript overloads are elided
+  206 | 			return tx.elide(node)
+  207 | 		}
+  208 | 		return tx.Factory().UpdateFunctionDeclaration(n, tx.Visitor().VisitModifiers(n.Modifiers()), n.AsteriskToken, tx.Visitor().VisitNode(n.Name()), nil, tx.Visitor().VisitNodes(n.Parameters), nil, nil, tx.Visitor().VisitNode(n.Body))
+  209 | 
+  210 | 	case ast.KindFunctionExpression:
+  211 | 		n := node.AsFunctionExpression()
+  212 | 		return tx.Factory().UpdateFunctionExpression(n, tx.Visitor().VisitModifiers(n.Modifiers()), n.AsteriskToken, tx.Visitor().VisitNode(n.Name()), nil, tx.Visitor().VisitNodes(n.Parameters), nil, nil, tx.Visitor().VisitNode(n.Body))
+  213 | 
+  214 | 	case ast.KindArrowFunction:
+  215 | 		n := node.AsArrowFunction()
+  216 | 		return tx.Factory().UpdateArrowFunction(n, tx.Visitor().VisitModifiers(n.Modifiers()), nil, tx.Visitor().VisitNodes(n.Parameters), nil, nil, n.EqualsGreaterThanToken, tx.Visitor().VisitNode(n.Body))
+  217 | 
+  218 | 	case ast.KindParameter:
+  219 | 		if ast.IsThisParameter(node) {
+  220 | 			// TypeScript `this` parameters are elided
+  221 | 			return nil
+  222 | 		}
+  223 | 		n := node.AsParameterDeclaration()
+  224 | 		// preserve parameter property modifiers to be handled by the runtime transformer
+  225 | 		var modifiers *ast.ModifierList
+  226 | 		if ast.IsParameterPropertyDeclaration(node, tx.parentNode) {
+  227 | 			modifiers = transformers.ExtractModifiers(tx.EmitContext(), n.Modifiers(), ast.ModifierFlagsParameterPropertyModifier)
+  228 | 		}
+  229 | 		// preserve decorators for the decorator transforms
+  230 | 		if ast.HasDecorators(node) {
+  231 | 			decorators := node.Decorators()
+  232 | 			visited, _ := tx.Visitor().VisitSlice(decorators)
+  233 | 			if modifiers == nil {
+  234 | 				modifiers = tx.Factory().NewModifierList(visited)
+  235 | 			} else {
+  236 | 				modifiers = tx.Factory().NewModifierList(slices.Concat(modifiers.Nodes, visited))
+  237 | 			}
+  238 | 		}
+  239 | 		return tx.Factory().UpdateParameterDeclaration(n, modifiers, n.DotDotDotToken, tx.Visitor().VisitNode(n.Name()), nil, nil, tx.Visitor().VisitNode(n.Initializer))
+  240 | 
+  241 | 	case ast.KindCallExpression:
+  242 | 		n := node.AsCallExpression()
+  243 | 		return tx.Factory().UpdateCallExpression(n, tx.Visitor().VisitNode(n.Expression), n.QuestionDotToken, nil, tx.Visitor().VisitNodes(n.Arguments), n.Flags)
+  244 | 
+  245 | 	case ast.KindNewExpression:
+  246 | 		n := node.AsNewExpression()
+  247 | 		return tx.Factory().UpdateNewExpression(n, tx.Visitor().VisitNode(n.Expression), nil, tx.Visitor().VisitNodes(n.Arguments))
+  248 | 
+  249 | 	case ast.KindTaggedTemplateExpression:
+  250 | 		n := node.AsTaggedTemplateExpression()
+  251 | 		return tx.Factory().UpdateTaggedTemplateExpression(n, tx.Visitor().VisitNode(n.Tag), n.QuestionDotToken, nil, tx.Visitor().VisitNode(n.Template), n.Flags)
+  252 | 
+  253 | 	case ast.KindNonNullExpression, ast.KindTypeAssertionExpression, ast.KindAsExpression, ast.KindSatisfiesExpression:
+  254 | 		partial := tx.Factory().NewPartiallyEmittedExpression(tx.Visitor().VisitNode(node.Expression()))
+  255 | 		tx.EmitContext().SetOriginal(partial, node)
+  256 | 		partial.Loc = node.Loc
+  257 | 		return partial
+  258 | 
+  259 | 	case ast.KindParenthesizedExpression:
+  260 | 		if !ast.IsJSDocTypeAssertion(node) {
+  261 | 			n := node.AsParenthesizedExpression()
+  262 | 			expression := ast.SkipOuterExpressions(n.Expression, ^(ast.OEKAssertions | ast.OEKExpressionsWithTypeArguments))
+  263 | 			if ast.IsAssertionExpression(expression) || ast.IsSatisfiesExpression(expression) {
+  264 | 				partial := tx.Factory().NewPartiallyEmittedExpression(tx.Visitor().VisitNode(n.Expression))
+  265 | 				tx.EmitContext().SetOriginal(partial, node)
+  266 | 				partial.Loc = node.Loc
+  267 | 				return partial
+  268 | 			}
+  269 | 		}
+  270 | 		return tx.Visitor().VisitEachChild(node)
+  271 | 
+  272 | 	case ast.KindJsxSelfClosingElement:
+  273 | 		n := node.AsJsxSelfClosingElement()
+  274 | 		return tx.Factory().UpdateJsxSelfClosingElement(n, tx.Visitor().VisitNode(n.TagName), nil, tx.Visitor().VisitNode(n.Attributes))
+  275 | 
+  276 | 	case ast.KindJsxOpeningElement:
+  277 | 		n := node.AsJsxOpeningElement()
+  278 | 		return tx.Factory().UpdateJsxOpeningElement(n, tx.Visitor().VisitNode(n.TagName), nil, tx.Visitor().VisitNode(n.Attributes))
+  279 | 
+  280 | 	case ast.KindImportEqualsDeclaration:
+  281 | 		n := node.AsImportEqualsDeclaration()
+  282 | 		if n.IsTypeOnly {
+  283 | 			// elide type-only imports
+  284 | 			return nil
+  285 | 		}
+  286 | 		return tx.Visitor().VisitEachChild(node)
+  287 | 
+  288 | 	case ast.KindImportDeclaration:
+  289 | 		n := node.AsImportDeclaration()
+  290 | 		if n.ImportClause == nil {
+  291 | 			// Do not elide a side-effect only import declaration.
+  292 | 			//  import "foo";
+  293 | 			return node
+  294 | 		}
+  295 | 		importClause := tx.Visitor().VisitNode(n.ImportClause)
+  296 | 		if importClause == nil {
+  297 | 			return nil
+  298 | 		}
+  299 | 		return tx.Factory().UpdateImportDeclaration(n, n.Modifiers(), importClause, n.ModuleSpecifier, n.Attributes)
+  300 | 
+  301 | 	case ast.KindImportClause:
+  302 | 		n := node.AsImportClause()
+  303 | 		if n.IsTypeOnly() {
+  304 | 			// Always elide type-only imports
+  305 | 			return nil
+  306 | 		}
+  307 | 		name := n.Name()
+  308 | 		namedBindings := tx.Visitor().VisitNode(n.NamedBindings)
+  309 | 		if name == nil && namedBindings == nil {
+  310 | 			// all import bindings were elided
+  311 | 			return nil
+  312 | 		}
+  313 | 		return tx.Factory().UpdateImportClause(n, n.PhaseModifier, name, namedBindings)
+  314 | 
+  315 | 	case ast.KindNamedImports:
+  316 | 		n := node.AsNamedImports()
+  317 | 		if len(n.Elements.Nodes) == 0 {
+  318 | 			// Do not elide a side-effect only import declaration.
+  319 | 			return node
+  320 | 		}
+  321 | 		elements := tx.Visitor().VisitNodes(n.Elements)
+  322 | 		if !tx.compilerOptions.VerbatimModuleSyntax.IsTrue() && len(elements.Nodes) == 0 {
+  323 | 			// all import specifiers were elided
+  324 | 			return nil
+  325 | 		}
+  326 | 		return tx.Factory().UpdateNamedImports(n, elements)
+  327 | 
+  328 | 	case ast.KindImportSpecifier:
+  329 | 		n := node.AsImportSpecifier()
+  330 | 		if n.IsTypeOnly {
+  331 | 			// elide type-only or unused imports
+  332 | 			return nil
+  333 | 		}
+  334 | 		return node
+  335 | 
+  336 | 	case ast.KindExportDeclaration:
+  337 | 		n := node.AsExportDeclaration()
+  338 | 		if n.IsTypeOnly {
+  339 | 			// elide type-only exports
+  340 | 			return nil
+  341 | 		}
+  342 | 		var exportClause *ast.Node
+  343 | 		if n.ExportClause != nil {
+  344 | 			exportClause = tx.Visitor().VisitNode(n.ExportClause)
+  345 | 			if exportClause == nil {
+  346 | 				// all export bindings were elided
+  347 | 				return nil
+  348 | 			}
+  349 | 		}
+  350 | 		return tx.Factory().UpdateExportDeclaration(n, nil /*modifiers*/, false /*isTypeOnly*/, exportClause, tx.Visitor().VisitNode(n.ModuleSpecifier), tx.Visitor().VisitNode(n.Attributes))
+  351 | 
+  352 | 	case ast.KindNamedExports:
+  353 | 		n := node.AsNamedExports()
+  354 | 		if len(n.Elements.Nodes) == 0 {
+  355 | 			// Do not elide an empty export declaration.
+  356 | 			return node
+  357 | 		}
+  358 | 
+  359 | 		elements := tx.Visitor().VisitNodes(n.Elements)
+  360 | 		if !tx.compilerOptions.VerbatimModuleSyntax.IsTrue() && len(elements.Nodes) == 0 {
+  361 | 			// all export specifiers were elided
+  362 | 			return nil
+  363 | 		}
+  364 | 		return tx.Factory().UpdateNamedExports(n, elements)
+  365 | 
+  366 | 	case ast.KindExportSpecifier:
+  367 | 		n := node.AsExportSpecifier()
+  368 | 		if n.IsTypeOnly {
+  369 | 			// elide unused export
+  370 | 			return nil
+  371 | 		}
+  372 | 		return node
+  373 | 
+  374 | 	case ast.KindEnumDeclaration:
+  375 | 		if ast.IsEnumConst(node) {
+  376 | 			return node
+  377 | 		}
+  378 | 		return tx.Visitor().VisitEachChild(node)
+  379 | 
+  380 | 	default:
+  381 | 		return tx.Visitor().VisitEachChild(node)
+  382 | 	}
+  383 | }
+```
+
+### Related File: `internal/transformers/tstransforms/utilities.go` (at 500bdaa7b578)
+```
+    1 | package tstransforms
+    2 | 
+    3 | import (
+    4 | 	"github.com/microsoft/typescript-go/internal/ast"
+    5 | 	"github.com/microsoft/typescript-go/internal/jsnum"
+    6 | 	"github.com/microsoft/typescript-go/internal/printer"
+    7 | )
+    8 | 
+    9 | func constantExpression(value any, factory *printer.NodeFactory) *ast.Expression {
+   10 | 	switch value := value.(type) {
+   11 | 	case string:
+   12 | 		return factory.NewStringLiteral(value, ast.TokenFlagsNone)
+   13 | 	case jsnum.Number:
+   14 | 		if value.IsInf() {
+   15 | 			if value > 0 {
+   16 | 				return factory.NewIdentifier("Infinity")
+   17 | 			}
+   18 | 			return factory.NewPrefixUnaryExpression(ast.KindMinusToken, factory.NewIdentifier("Infinity"))
+   19 | 		}
+   20 | 		if value.IsNaN() {
+   21 | 			return factory.NewIdentifier("NaN")
+   22 | 		}
+   23 | 		if value < 0 {
+   24 | 			return factory.NewPrefixUnaryExpression(ast.KindMinusToken, constantExpression(-value, factory))
+   25 | 		}
+   26 | 		return factory.NewNumericLiteral(value.String(), ast.TokenFlagsNone)
+   27 | 	}
+   28 | 	return nil
+   29 | }
+```
+
+
+Review the Pull Request above and return ONLY the JSON object with your findings.

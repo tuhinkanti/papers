@@ -1,0 +1,160 @@
+=== CANDIDATE FINDING ===
+path: common/src/main/java/org/keycloak/common/crypto/CryptoIntegration.java
+lines: 55-71
+category: Security Vulnerability
+severity: high
+comment: The default, Elytron, and FIPS providers all return order 200. If more than one is visible, detection selects whichever tied provider ServiceLoader encounters first instead of rejecting the ambiguous configuration as before. In particular, a classpath containing both the default and FIPS implementations can silently select the non-FIPS implementation. Reject ties at the highest priority or require explicit selection for conflicting full providers.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: keycloak/keycloak
+- Language: Java
+- PR Number: #33832
+- Title: Add AuthzClientCryptoProvider to authz-client in keycloak main reposi…
+- Base Commit: 10aca5552314d6e5c9226f3c6d0107861c38c693
+- Review Commit: 79d11c4890cc4792e3dc3535af59e4e5f7a2739d
+
+
+=== TARGET FILE DIFF (common/src/main/java/org/keycloak/common/crypto/CryptoIntegration.java) ===
+diff --git a/common/src/main/java/org/keycloak/common/crypto/CryptoIntegration.java b/common/src/main/java/org/keycloak/common/crypto/CryptoIntegration.java
+index 404cf01c..c12ea3e5 100644
+--- a/common/src/main/java/org/keycloak/common/crypto/CryptoIntegration.java
++++ b/common/src/main/java/org/keycloak/common/crypto/CryptoIntegration.java
+@@ -3,6 +3,7 @@ package org.keycloak.common.crypto;
+ import java.security.KeyStore;
+ import java.security.Provider;
+ import java.security.Security;
++import java.util.Comparator;
+ import java.util.List;
+ import java.util.ServiceLoader;
+ import java.util.stream.Collectors;
+@@ -53,15 +54,20 @@ public class CryptoIntegration {
+     // Try to auto-detect provider
+     private static CryptoProvider detectProvider(ClassLoader classLoader) {
+         List<CryptoProvider> foundProviders = StreamSupport.stream(ServiceLoader.load(CryptoProvider.class, classLoader).spliterator(), false)
++                .sorted(Comparator.comparingInt(CryptoProvider::order).reversed())
+                 .collect(Collectors.toList());
+ 
+         if (foundProviders.isEmpty()) {
+             throw new IllegalStateException("Not able to load any cryptoProvider with the classLoader: " + classLoader);
+-        } else if (foundProviders.size() > 1) {
+-            throw new IllegalStateException("Multiple crypto providers loaded with the classLoader: " + classLoader +
+-                    ". Make sure only one cryptoProvider available on the classpath. Available providers: " +foundProviders);
+         } else {
+             logger.debugf("Detected crypto provider: %s", foundProviders.get(0).getClass().getName());
++            if (foundProviders.size() > 1) {
++                StringBuilder builder = new StringBuilder("Ignored crypto providers: ");
++                for (int i = 1 ; i < foundProviders.size() ; i++) {
++                    builder.append(foundProviders.get(i).getClass().getName() + ", ");
++                }
++                logger.debugf(builder.toString());
++            }
+             return foundProviders.get(0);
+         }
+     }
+
+=== SURROUNDING CODE WINDOW (common/src/main/java/org/keycloak/common/crypto/CryptoIntegration.java, lines 1-131) ===
+    1 |     1 | package org.keycloak.common.crypto;
+    2 |     2 | 
+    3 |     3 | import java.security.KeyStore;
+    4 |     4 | import java.security.Provider;
+    5 |     5 | import java.security.Security;
+    6 |     6 | import java.util.Comparator;
+    7 |     7 | import java.util.List;
+    8 |     8 | import java.util.ServiceLoader;
+    9 |     9 | import java.util.stream.Collectors;
+   10 |    10 | import java.util.stream.Stream;
+   11 |    11 | import java.util.stream.StreamSupport;
+   12 |    12 | 
+   13 |    13 | import javax.net.ssl.KeyManagerFactory;
+   14 |    14 | import javax.net.ssl.TrustManagerFactory;
+   15 |    15 | 
+   16 |    16 | import org.jboss.logging.Logger;
+   17 |    17 | import org.keycloak.common.util.BouncyIntegration;
+   18 |    18 | 
+   19 |    19 | /**
+   20 |    20 |  * @author <a href="mailto:mposolda@redhat.com">Marek Posolda</a>
+   21 |    21 |  */
+   22 |    22 | public class CryptoIntegration {
+   23 |    23 | 
+   24 |    24 |     protected static final Logger logger = Logger.getLogger(CryptoIntegration.class);
+   25 |    25 | 
+   26 |    26 |     private static final Object lock = new Object();
+   27 |    27 |     private static volatile CryptoProvider cryptoProvider;
+   28 |    28 | 
+   29 |    29 |     public static void init(ClassLoader classLoader) {
+   30 |    30 |         if (cryptoProvider == null) {
+   31 |    31 |             synchronized (lock) {
+   32 |    32 |                 if (cryptoProvider == null) {
+   33 |    33 |                     cryptoProvider = detectProvider(classLoader);
+   34 |    34 |                     logger.debugv("java security provider: {0}", BouncyIntegration.PROVIDER);
+   35 |    35 | 
+   36 |    36 |                 }
+   37 |    37 |             }
+   38 |    38 |         }
+   39 |    39 | 
+   40 |    40 |         if (logger.isTraceEnabled()) {
+   41 |    41 |             logger.tracef(dumpJavaSecurityProviders());
+   42 |    42 |             logger.tracef(dumpSecurityProperties());
+   43 |    43 |         }
+   44 |    44 |     }
+   45 |    45 | 
+   46 |    46 |     public static CryptoProvider getProvider() {
+   47 |    47 |         if (cryptoProvider == null) {
+   48 |    48 |             throw new IllegalStateException("Illegal state. Please init first before obtaining provider");
+   49 |    49 |         }
+   50 |    50 |         return cryptoProvider;
+   51 |    51 |     }
+   52 |    52 | 
+   53 |    53 | 
+   54 |    54 |     // Try to auto-detect provider
+   55 |    55 |     private static CryptoProvider detectProvider(ClassLoader classLoader) {
+   56 |    56 |         List<CryptoProvider> foundProviders = StreamSupport.stream(ServiceLoader.load(CryptoProvider.class, classLoader).spliterator(), false)
+   57 |    57 |                 .sorted(Comparator.comparingInt(CryptoProvider::order).reversed())
+   58 |    58 |                 .collect(Collectors.toList());
+   59 |    59 | 
+   60 |    60 |         if (foundProviders.isEmpty()) {
+   61 |    61 |             throw new IllegalStateException("Not able to load any cryptoProvider with the classLoader: " + classLoader);
+   62 |    62 |         } else {
+   63 |    63 |             logger.debugf("Detected crypto provider: %s", foundProviders.get(0).getClass().getName());
+   64 |    64 |             if (foundProviders.size() > 1) {
+   65 |    65 |                 StringBuilder builder = new StringBuilder("Ignored crypto providers: ");
+   66 |    66 |                 for (int i = 1 ; i < foundProviders.size() ; i++) {
+   67 |    67 |                     builder.append(foundProviders.get(i).getClass().getName() + ", ");
+   68 |    68 |                 }
+   69 |    69 |                 logger.debugf(builder.toString());
+   70 |    70 |             }
+   71 |    71 |             return foundProviders.get(0);
+   72 |    72 |         }
+   73 |    73 |     }
+   74 |    74 | 
+   75 |    75 |     public static String dumpJavaSecurityProviders() {
+   76 |    76 |         StringBuilder builder = new StringBuilder("Java security providers: [ \n");
+   77 |    77 |         for (Provider p : Security.getProviders()) {
+   78 |    78 |             builder.append(" " + p.toString() + " - " + p.getClass() + ", \n");
+   79 |    79 |         }
+   80 |    80 |         return builder.append("]").toString();
+   81 |    81 |     }
+   82 |    82 | 
+   83 |    83 |     public static String dumpSecurityProperties() {
+   84 |    84 |         StringBuilder builder = new StringBuilder("Security properties: [ \n")
+   85 |    85 |                 .append(" Java security properties file: " + System.getProperty("java.security.properties") + "\n")
+   86 |    86 |                 .append(" Default keystore type: " + KeyStore.getDefaultType() + "\n")
+   87 |    87 |                 .append(" KeyManagerFactory.getDefaultAlgorithm(): " + KeyManagerFactory.getDefaultAlgorithm() + "\n")
+   88 |    88 |                 .append(" TrustManagerFactory.getDefaultAlgorithm(): " + TrustManagerFactory.getDefaultAlgorithm() + "\n")
+   89 |    89 |                 .append(" keystore.type.compat: " + Security.getProperty("keystore.type.compat") + "\n");
+   90 |    90 |         Stream.of("javax.net.ssl.trustStoreType", "javax.net.ssl.trustStore", "javax.net.ssl.trustStoreProvider",
+   91 |    91 |                         "javax.net.ssl.keyStoreType", "javax.net.ssl.keyStore", "javax.net.ssl.keyStoreProvider")
+   92 |    92 |                 .forEach(propertyName -> builder.append(" " + propertyName + ": " + System.getProperty(propertyName) + "\n"));
+   93 |    93 |         return builder.append("]").toString();
+   94 |    94 |     }
+   95 |    95 | 
+   96 |    96 |     public static void setProvider(CryptoProvider provider) {
+   97 |    97 |         logger.debugf("Using the crypto provider: %s", provider.getClass().getName());
+   98 |    98 |         cryptoProvider = provider;
+   99 |    99 |     }
+  100 |   100 | }
+  101 | ```
+  102 | 
+
+Return ONLY the JSON verdict object (KEEP or DROP).

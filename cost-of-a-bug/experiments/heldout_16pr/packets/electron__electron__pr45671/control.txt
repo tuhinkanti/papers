@@ -1,0 +1,603 @@
+# Pull Request Under Review
+- Repository: electron/electron
+- Language: C++
+- PR Number: #45671
+- Title: (unavailable)
+- Base Commit: d6f4982522efd5917b44d1ceed418e4a0ee7824e
+- Review Commit: 2cc56562e22cd36c70f0b632c3297d62c3c58b06
+
+## Unified Diff
+```diff
+diff --git a/shell/browser/serial/serial_chooser_controller.cc b/shell/browser/serial/serial_chooser_controller.cc
+index 4677481..9cff989 100644
+--- a/shell/browser/serial/serial_chooser_controller.cc
++++ b/shell/browser/serial/serial_chooser_controller.cc
+@@ -10,6 +10,8 @@
+ #include "base/containers/contains.h"
+ #include "base/functional/bind.h"
+ #include "content/public/browser/web_contents.h"
++#include "device/bluetooth/bluetooth_adapter.h"
++#include "device/bluetooth/bluetooth_adapter_factory.h"
+ #include "device/bluetooth/public/cpp/bluetooth_uuid.h"
+ #include "services/device/public/cpp/bluetooth/bluetooth_utils.h"
+ #include "services/device/public/mojom/serial.mojom.h"
+@@ -65,6 +67,8 @@ namespace electron {
+ 
+ namespace {
+ 
++using ::device::BluetoothAdapter;
++using ::device::BluetoothAdapterFactory;
+ using ::device::mojom::SerialPortType;
+ 
+ bool FilterMatchesPort(const blink::mojom::SerialPortFilter& filter,
+@@ -124,8 +128,11 @@ SerialChooserController::SerialChooserController(
+                          web_contents_->GetBrowserContext())
+                          ->AsWeakPtr();
+   DCHECK(chooser_context_);
+-  chooser_context_->GetPortManager()->GetDevices(base::BindOnce(
+-      &SerialChooserController::OnGetDevices, weak_factory_.GetWeakPtr()));
++
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&SerialChooserController::GetDevices,
++                                weak_factory_.GetWeakPtr()));
++
+   observation_.Observe(chooser_context_.get());
+ }
+ 
+@@ -140,6 +147,28 @@ api::Session* SerialChooserController::GetSession() {
+   return api::Session::FromBrowserContext(web_contents_->GetBrowserContext());
+ }
+ 
++void SerialChooserController::GetDevices() {
++  if (IsWirelessSerialPortOnly()) {
++    if (!adapter_) {
++      BluetoothAdapterFactory::Get()->GetAdapter(base::BindOnce(
++          &SerialChooserController::OnGetAdapter, weak_factory_.GetWeakPtr(),
++          base::BindOnce(&SerialChooserController::GetDevices,
++                         weak_factory_.GetWeakPtr())));
++      return;
++    }
++  }
++
++  chooser_context_->GetPortManager()->GetDevices(base::BindOnce(
++      &SerialChooserController::OnGetDevices, weak_factory_.GetWeakPtr()));
++}
++
++void SerialChooserController::AdapterPoweredChanged(BluetoothAdapter* adapter,
++                                                    bool powered) {
++  if (powered) {
++    GetDevices();
++  }
++}
++
+ void SerialChooserController::OnPortAdded(
+     const device::mojom::SerialPortInfo& port) {
+   if (!DisplayDevice(port))
+@@ -196,6 +225,7 @@ void SerialChooserController::OnGetDevices(
+     return port1->path.BaseName() < port2->path.BaseName();
+   });
+ 
++  ports_.clear();
+   for (auto& port : ports) {
+     if (DisplayDevice(*port))
+       ports_.push_back(std::move(port));
+@@ -235,5 +265,33 @@ void SerialChooserController::RunCallback(
+     std::move(callback_).Run(std::move(port));
+   }
+ }
++void SerialChooserController::OnGetAdapter(
++    base::OnceClosure callback,
++    scoped_refptr<BluetoothAdapter> adapter) {
++  CHECK(adapter);
++  adapter_ = std::move(adapter);
++  adapter_observation_.Observe(adapter_.get());
++  std::move(callback).Run();
++}
++
++bool SerialChooserController::IsWirelessSerialPortOnly() {
++  if (allowed_bluetooth_service_class_ids_.empty()) {
++    return false;
++  }
++
++  // The system's wired and wireless serial ports can be shown if there is no
++  // filter.
++  if (filters_.empty()) {
++    return false;
++  }
++
++  // Check if all the filters are meant for serial port from Bluetooth device.
++  for (const auto& filter : filters_) {
++    if (!filter->bluetooth_service_class_id) {
++      return false;
++    }
++  }
++  return true;
++}
+ 
+ }  // namespace electron
+diff --git a/shell/browser/serial/serial_chooser_controller.h b/shell/browser/serial/serial_chooser_controller.h
+index 603fa45..ec05dc0 100644
+--- a/shell/browser/serial/serial_chooser_controller.h
++++ b/shell/browser/serial/serial_chooser_controller.h
+@@ -12,6 +12,7 @@
+ #include "base/scoped_observation.h"
+ #include "content/public/browser/global_routing_id.h"
+ #include "content/public/browser/serial_chooser.h"
++#include "device/bluetooth/bluetooth_adapter.h"
+ #include "services/device/public/mojom/serial.mojom-forward.h"
+ #include "shell/browser/serial/serial_chooser_context.h"
+ #include "third_party/blink/public/mojom/serial/serial.mojom-forward.h"
+@@ -31,7 +32,8 @@ class ElectronSerialDelegate;
+ 
+ // SerialChooserController provides data for the Serial API permission prompt.
+ class SerialChooserController final
+-    : private SerialChooserContext::PortObserver {
++    : private SerialChooserContext::PortObserver,
++      public device::BluetoothAdapter::Observer {
+  public:
+   SerialChooserController(
+       content::RenderFrameHost* render_frame_host,
+@@ -55,12 +57,21 @@ class SerialChooserController final
+   void OnPermissionRevoked(const url::Origin& origin) override {}
+   void OnSerialChooserContextShutdown() override;
+ 
++  // BluetoothAdapter::Observer
++  void AdapterPoweredChanged(device::BluetoothAdapter* adapter,
++                             bool powered) override;
++
+  private:
+   api::Session* GetSession();
++  void GetDevices();
+   void OnGetDevices(std::vector<device::mojom::SerialPortInfoPtr> ports);
+   bool DisplayDevice(const device::mojom::SerialPortInfo& port) const;
+   void RunCallback(device::mojom::SerialPortInfoPtr port);
+   void OnDeviceChosen(const std::string& port_id);
++  void OnGetAdapter(base::OnceClosure callback,
++                    scoped_refptr<device::BluetoothAdapter> adapter);
++  // Whether it will only show ports from bluetooth devices.
++  bool IsWirelessSerialPortOnly();
+ 
+   base::WeakPtr<content::WebContents> web_contents_;
+ 
+@@ -77,8 +88,12 @@ class SerialChooserController final
+ 
+   std::vector<device::mojom::SerialPortInfoPtr> ports_;
+ 
+-  base::WeakPtr<ElectronSerialDelegate> serial_delegate_;
++  scoped_refptr<device::BluetoothAdapter> adapter_;
++  base::ScopedObservation<device::BluetoothAdapter,
++                          device::BluetoothAdapter::Observer>
++      adapter_observation_{this};
+ 
++  base::WeakPtr<ElectronSerialDelegate> serial_delegate_;
+   content::GlobalRenderFrameHostId render_frame_host_id_;
+ 
+   base::WeakPtrFactory<SerialChooserController> weak_factory_{this};
+
+```
+
+## Source excerpt: shell/browser/extensions/api/management/electron_management_api_delegate.cc (line 1)
+// Copyright 2014 The Chromium Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+// TODO(sentialx): emit relevant events in Electron's session?
+#include "shell/browser/extensions/api/management/electron_management_api_delegate.h"
+
+#include <memory>
+#include <string>
+#include <utility>
+
+#include "chrome/common/extensions/extension_metrics.h"
+#include "chrome/common/extensions/manifest_handlers/app_launch_info.h"
+#include "chrome/common/webui_url_constants.h"
+#include "content/public/browser/browser_context.h"
+#include "content/public/browser/web_contents.h"
+#include "extensions/browser/api/management/management_api.h"
+#include "extensions/browser/api/management/management_api_constants.h"
+#include "extensions/browser/disable_reason.h"
+#include "extensions/browser/extension_prefs.h"
+#include "extensions/browser/extension_registry.h"
+#include "extensions/browser/extension_system.h"
+#include "extensions/common/api/management.h"
+#include "extensions/common/extension.h"
+#include "services/data_decoder/public/cpp/data_decoder.h"
+#include "third_party/abseil-cpp/absl/strings/str_format.h"
+#include "third_party/blink/public/mojom/manifest/display_mode.mojom.h"
+
+namespace {
+class ManagementSetEnabledFunctionInstallPromptDelegate
+    : public extensions::InstallPromptDelegate {
+ public:
+  ManagementSetEnabledFunctionInstallPromptDelegate(
+      content::WebContents* web_contents,
+      content::BrowserContext* browser_context,
+      const extensions::Extension* extension,
+      base::OnceCallback<void(bool)> callback) {
+    // TODO(sentialx): emit event
+  }
+  ~ManagementSetEnabledFunctionInstallPromptDelegate() override = default;
+
+  // disable copy
+  ManagementSetEnabledFunctionInstallPromptDelegate(
+      const ManagementSetEnabledFunctionInstallPromptDelegate&) = delete;
+  ManagementSetEnabledFunctionInstallPromptDelegate& operator=(
+      const ManagementSetEnabledFunctionInstallPromptDelegate&) = delete;
+
+ private:
+  base::WeakPtrFactory<ManagementSetEnabledFunctionInstallPromptDelegate>
+      weak_factory_{this};
+};
+
+class ManagementUninstallFunctionUninstallDialogDelegate
+    : public extensions::UninstallDialogDelegate {
+ public:
+  ManagementUninstallFunctionUninstallDialogDelegate(
+      extensions::ManagementUninstallFunctionBase* function,
+      const extensions::Extension* target_extension,
+      bool show_programmatic_uninstall_ui) {
+    // TODO(sentialx): emit event
+  }
+
+  ~ManagementUninstallFunctionUninstallDialogDelegate() override = default;
+
+  // disable copy
+  ManagementUninstallFunctionUninstallDialogDelegate(
+      const ManagementUninstallFunctionUninstallDialogDelegate&) = delete;
+  ManagementUninstallFunctionUninstallDialogDelegate& operator=(
+      const ManagementUninstallFunctionUninstallDialogDelegate&) = delete;
+};
+
+}  // namespace
+
+ElectronManagementAPIDelegate::ElectronManagementAPIDelegate() = default;
+
+ElectronManagementAPIDelegate::~ElectronManagementAPIDelegate() = default;
+
+bool ElectronManagementAPIDelegate::LaunchAppFunctionDelegate(
+    const extensions::Extension* extension,
+    content::BrowserContext* context) const {
+  // Note: Chromium looks for an existing profile and determines whether
+  // the user has set a launch preference
+  // See: https://chromium-review.googlesource.com/c/chromium/src/+/4389621
+  // For Electron, this should always return the default (true).
+  // TODO(sentialx): emit event
+  extensions::RecordAppLaunchType(extension_misc::APP_LAUNCH_EXTENSION_API,
+                                  extension->GetType());
+  return true;
+}
+
+GURL ElectronManagementAPIDelegate::GetFullLaunchURL(
+    const extensions::Extension* extension) const {
+  return extensions::AppLaunchInfo::GetFullLaunchURL(extension);
+}
+
+extensions::LaunchType ElectronManagementAPIDelegate::GetLaunchType(
+    const extensions::ExtensionPrefs* prefs,
+    const extensions::Extension* extension) const {
+  // TODO(sentialx)
+  return extensions::LAUNCH_TYPE_DEFAULT;
+}
+
+std::unique_ptr<extensions::InstallPromptDelegate>
+ElectronManagementAPIDelegate::SetEnabledFunctionDelegate(
+    content::WebContents* web_contents,
+    content::BrowserContext* browser_context,
+    const extensions::Extension* extension,
+    base::OnceCallback<void(bool)> callback) const {
+  return std::make_unique<ManagementSetEnabledFunctionInstallPromptDelegate>(
+      web_contents, browser_context, extension, std::move(callback));
+}
+
+std::unique_ptr<extensions::UninstallDialogDelegate>
+ElectronManagementAPIDelegate::UninstallFunctionDelegate(
+    extensions::ManagementUninstallFunctionBase* function,
+    const extensions::Extension* target_extension,
+    bool show_programmatic_uninstall_ui) const {
+  return std::make_unique<ManagementUninstallFunctionUninstallDialogDelegate>(
+      function, target_extension, show_programmatic_uninstall_ui);
+}
+
+bool ElectronManagementAPIDelegate::CreateAppShortcutFunctionDelegate(
+    extensions::ManagementCreateAppShortcutFunction* function,
+    const extensions::Extension* extension,
+    std::string* error) const {
+  return false;  // TODO(sentialx): route event and return true
+}
+
+std::unique_ptr<extensions::AppForLinkDelegate>
+ElectronManagementAPIDelegate::GenerateAppForLinkFunctionDelegate(
+    extensions::ManagementGenerateAppForLinkFunction* function,
+    content::BrowserContext* context,
+    const std::string& title,
+    const GURL& launch_url) const {
+  // TODO(sentialx)
+  return nullptr;
+}
+
+bool ElectronManagementAPIDelegate::CanContextInstallWebApps(
+    content::BrowserContext* context) const {
+  // TODO(sentialx)
+  return false;
+}
+
+void ElectronManagementAPIDelegate::InstallOrLaunchReplacementWebApp(
+    content::BrowserContext* context,
+    const GURL& web_app_url,
+    InstallOrLaunchWebAppCallback callback) const {
+  // TODO(sentialx)
+}
+
+void ElectronManagementAPIDelegate::EnableExtension(
+    content::BrowserContext* context,
+    const extensions::Ext
+## Source excerpt: shell/browser/api/electron_api_web_request.h (line 1)
+// Copyright (c) 2019 GitHub, Inc.
+// Use of this source code is governed by the MIT license that can be
+// found in the LICENSE file.
+
+#ifndef ELECTRON_SHELL_BROWSER_API_ELECTRON_API_WEB_REQUEST_H_
+#define ELECTRON_SHELL_BROWSER_API_ELECTRON_API_WEB_REQUEST_H_
+
+#include <map>
+#include <set>
+
+#include "base/memory/raw_ptr.h"
+#include "gin/wrappable.h"
+#include "shell/browser/net/web_request_api_interface.h"
+
+class URLPattern;
+
+namespace content {
+class BrowserContext;
+}
+
+namespace extensions {
+enum class WebRequestResourceType : uint8_t;
+}  // namespace extensions
+
+namespace gin {
+class Arguments;
+
+template <typename T>
+class Handle;
+}  // namespace gin
+
+namespace electron::api {
+
+class WebRequest final : public gin::Wrappable<WebRequest>,
+                         public WebRequestAPI {
+ public:
+  // Return the WebRequest object attached to |browser_context|, create if there
+  // is no one.
+  // Note that the lifetime of WebRequest object is managed by Session, instead
+  // of the caller.
+  static gin::Handle<WebRequest> FromOrCreate(
+      v8::Isolate* isolate,
+      content::BrowserContext* browser_context);
+
+  // Return a new WebRequest object, this should only be called by Session.
+  static gin::Handle<WebRequest> Create(
+      v8::Isolate* isolate,
+      content::BrowserContext* browser_context);
+
+  // Find the WebRequest object attached to |browser_context|.
+  static gin::Handle<WebRequest> From(v8::Isolate* isolate,
+                                      content::BrowserContext* browser_context);
+
+  static const char* GetClassName() { return "WebRequest"; }
+
+  // gin::Wrappable:
+  static gin::WrapperInfo kWrapperInfo;
+  gin::ObjectTemplateBuilder GetObjectTemplateBuilder(
+      v8::Isolate* isolate) override;
+  const char* GetTypeName() override;
+
+  // WebRequestAPI:
+  bool HasListener() const override;
+  int OnBeforeRequest(extensions::WebRequestInfo* info,
+                      const network::ResourceRequest& request,
+                      net::CompletionOnceCallback callback,
+                      GURL* new_url) override;
+  int OnBeforeSendHeaders(extensions::WebRequestInfo* info,
+                          const network::ResourceRequest& request,
+                          BeforeSendHeadersCallback callback,
+                          net::HttpRequestHeaders* headers) override;
+  int OnHeadersReceived(
+      extensions::WebRequestInfo* info,
+      const network::ResourceRequest& request,
+      net::CompletionOnceCallback callback,
+      const net::HttpResponseHeaders* original_response_headers,
+      scoped_refptr<net::HttpResponseHeaders>* override_response_headers,
+      GURL* allowed_unsafe_redirect_url) override;
+  void OnSendHeaders(extensions::WebRequestInfo* info,
+                     const network::ResourceRequest& request,
+                     const net::HttpRequestHeaders& headers) override;
+  void OnBeforeRedirect(extensions::WebRequestInfo* info,
+                        const network::ResourceRequest& request,
+                        const GURL& new_location) override;
+  void OnResponseStarted(extensions::WebRequestInfo* info,
+                         const network::ResourceRequest& request) override;
+  void OnErrorOccurred(extensions::WebRequestInfo* info,
+                       const network::ResourceRequest& request,
+                       int net_error) override;
+  void OnCompleted(extensions::WebRequestInfo* info,
+                   const network::ResourceRequest& request,
+                   int net_error) override;
+  void OnRequestWillBeDestroyed(extensions::WebRequestInfo* info) override;
+
+ private:
+  WebRequest(v8::Isolate* isolate, content::BrowserContext* browser_context);
+  ~WebRequest() override;
+
+  // Contains info about requests that are blocked waiting for a response from
+  // the user.
+  struct BlockedRequest;
+
+  enum class SimpleEvent {
+    kOnSendHeaders,
+    kOnBeforeRedirect,
+    kOnResponseStarted,
+    kOnCompleted,
+    kOnErrorOccurred,
+  };
+
+  enum class ResponseEvent {
+    kOnBeforeRequest,
+    kOnBeforeSendHeaders,
+    kOnHeadersReceived,
+  };
+
+  using SimpleListener = base::RepeatingCallback<void(v8::Local<v8::Value>)>;
+  using ResponseCallback = base::OnceCallback<void(v8::Local<v8::Value>)>;
+  using ResponseListener =
+      base::RepeatingCallback<void(v8::Local<v8::Value>, ResponseCallback)>;
+
+  template <SimpleEvent event>
+  void SetSimpleListener(gin::Arguments* args);
+  template <ResponseEvent event>
+  void SetResponseListener(gin::Arguments* args);
+  template <typename Listener, typename Listeners, typename Event>
+  void SetListener(Event event, Listeners* listeners, gin::Arguments* args);
+
+  template <typename... Args>
+  void HandleSimpleEvent(SimpleEvent event,
+                         extensions::WebRequestInfo* info,
+                         Args... args);
+
+  int HandleOnBeforeRequestResponseEvent(
+      extensions::WebRequestInfo* info,
+      const network::ResourceRequest& request,
+      net::CompletionOnceCallback callback,
+      GURL* redirect_url);
+  int HandleOnBeforeSendHeadersResponseEvent(
+      extensions::WebRequestInfo* info,
+      const network::ResourceRequest& request,
+      BeforeSendHeadersCallback callback,
+      net::HttpRequestHeaders* headers);
+  int HandleOnHeadersReceivedResponseEvent(
+      extensions::WebRequestInfo* info,
+      const network::ResourceRequest& request,
+      net::CompletionOnceCallback callback,
+      const net::HttpResponseHeaders* original_response_headers,
+      scoped_refptr<net::HttpResponseHeaders>* override_response_headers);
+
+  void OnBeforeRequestListenerResult(uint64_t id,
+                                     v8::Local<v8::Value> response);
+  void OnBeforeSendHeadersListenerResult(uint64_t id,
+                                         v8::Local<v8::Value> response);
+  void OnHeadersReceivedListenerResult(uint64_t id,
+                                       v8::Local<v8::Value> response);
+
+  class RequestFilter {
+   public:
+    RequestFilter(std::set<URLPattern>,
+                 
+## Source excerpt: shell/browser/browser_process_impl.h (line 1)
+// Copyright (c) 2012 The Chromium Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+// This interface is for managing the global services of the application. Each
+// service is lazily created when requested the first time. The service getters
+// will return nullptr if the service is not available, so callers must check
+// for this condition.
+
+#ifndef ELECTRON_SHELL_BROWSER_BROWSER_PROCESS_IMPL_H_
+#define ELECTRON_SHELL_BROWSER_BROWSER_PROCESS_IMPL_H_
+
+#include <memory>
+#include <string>
+
+#include "chrome/browser/browser_process.h"
+#include "components/embedder_support/origin_trials/origin_trials_settings_storage.h"
+#include "components/prefs/value_map_pref_store.h"
+#include "printing/buildflags/buildflags.h"
+#include "services/network/public/cpp/network_quality_tracker.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
+#include "shell/browser/net/system_network_context_manager.h"
+
+#if BUILDFLAG(IS_LINUX)
+#include "components/os_crypt/sync/key_storage_util_linux.h"
+#endif
+
+class PrefService;
+
+namespace printing {
+class PrintJobManager;
+}
+
+namespace electron {
+class ResolveProxyHelper;
+}
+
+// Empty definition for std::unique_ptr, rather than a forward declaration
+class BackgroundModeManager {};
+
+// NOT THREAD SAFE, call only from the main thread.
+// These functions shouldn't return nullptr unless otherwise noted.
+class BrowserProcessImpl : public BrowserProcess {
+ public:
+  BrowserProcessImpl();
+  ~BrowserProcessImpl() override;
+
+  // disable copy
+  BrowserProcessImpl(const BrowserProcessImpl&) = delete;
+  BrowserProcessImpl& operator=(const BrowserProcessImpl&) = delete;
+
+  static void ApplyProxyModeFromCommandLine(ValueMapPrefStore* pref_store);
+
+  void PostEarlyInitialization();
+  void PreCreateThreads();
+  void PreMainMessageLoopRun();
+  void PostDestroyThreads() {}
+  void PostMainMessageLoopRun();
+  void SetSystemLocale(const std::string& locale);
+  const std::string& GetSystemLocale() const;
+  electron::ResolveProxyHelper* GetResolveProxyHelper();
+
+#if BUILDFLAG(IS_LINUX)
+  void SetLinuxStorageBackend(os_crypt::SelectedLinuxBackend selected_backend);
+  [[nodiscard]] const std::string& linux_storage_backend() const {
+    return selected_linux_storage_backend_;
+  }
+#endif
+
+  // BrowserProcess
+  BuildState* GetBuildState() override;
+  GlobalFeatures* GetFeatures() override;
+  void CreateGlobalFeaturesForTesting() override {}
+  void EndSession() override {}
+  void FlushLocalStateAndReply(base::OnceClosure reply) override {}
+  bool IsShuttingDown() override;
+
+  metrics_services_manager::MetricsServicesManager* GetMetricsServicesManager()
+      override;
+  metrics::MetricsService* metrics_service() override;
+  ProfileManager* profile_manager() override;
+  PrefService* local_state() override;
+  signin::ActivePrimaryAccountsMetricsRecorder*
+  active_primary_accounts_metrics_recorder() override;
+  scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory()
+      override;
+  variations::VariationsService* variations_service() override;
+  BrowserProcessPlatformPart* platform_part() override;
+  NotificationUIManager* notification_ui_manager() override;
+  NotificationPlatformBridge* notification_platform_bridge() override;
+  SystemNetworkContextManager* system_network_context_manager() override;
+  network::NetworkQualityTracker* network_quality_tracker() override;
+  embedder_support::OriginTrialsSettingsStorage*
+  GetOriginTrialsSettingsStorage() override;
+  policy::ChromeBrowserPolicyConnector* browser_policy_connector() override;
+  policy::PolicyService* policy_service() override;
+  IconManager* icon_manager() override;
+  GpuModeManager* gpu_mode_manager() override;
+  printing::PrintPreviewDialogController* print_preview_dialog_controller()
+      override;
+  printing::BackgroundPrintingManager* background_printing_manager() override;
+  IntranetRedirectDetector* intranet_redirect_detector() override;
+  DownloadStatusUpdater* download_status_updater() override;
+  DownloadRequestLimiter* download_request_limiter() override;
+  BackgroundModeManager* background_mode_manager() override;
+  StatusTray* status_tray() override;
+  safe_browsing::SafeB

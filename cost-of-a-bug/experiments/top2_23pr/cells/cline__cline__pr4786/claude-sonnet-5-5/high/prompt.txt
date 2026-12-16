@@ -1,0 +1,518 @@
+# Pull Request Under Review
+- Repository: cline/cline
+- Language: TypeScript
+- PR Number: #4786
+- Title: (unavailable)
+- Base Commit: 398bc87a64800e021966868243be2f09be72e73c
+- Review Commit: 2195a689b787a963bdacc35d348f4590c30a2692
+
+## Unified Diff
+```diff
+diff --git a/src/core/controller/index.ts b/src/core/controller/index.ts
+index 8b86035..5889164 100644
+--- a/src/core/controller/index.ts
++++ b/src/core/controller/index.ts
+@@ -458,12 +458,7 @@ export class Controller {
+ 
+ 	// Auth
+ 	public async validateAuthState(state: string | null): Promise<boolean> {
+-		const storedNonce = this.authService.authNonce
+-		if (!state || state !== storedNonce) {
+-			return false
+-		}
+-		this.authService.resetAuthNonce() // Clear the nonce after validation
+-		return true
++		return state === this.authService.authNonce
+ 	}
+ 
+ 	async handleAuthCallback(customToken: string, provider: string | null = null) {
+diff --git a/src/extension.ts b/src/extension.ts
+index a799629..894da3d 100644
+--- a/src/extension.ts
++++ b/src/extension.ts
+@@ -307,10 +307,18 @@ export async function activate(context: vscode.ExtensionContext) {
+ 					provider: provider,
+ 				})
+ 
+-				// Validate state parameter
+-				if (!(authService.authNonce === state)) {
+-					vscode.window.showErrorMessage("Invalid auth state")
+-					return
++				// Ask user to confirm on state mismatch. This enables signins initiated from
++				// outside the extension (e.g. Cline web) to be handled correctly.
++				if (authService.authNonce !== state) {
++					const userConfirmation = await vscode.window.showWarningMessage(
++						`Store token returned from ${uri.path}`,
++						"Store",
++						"Cancel",
++					)
++					if (userConfirmation === "Cancel") {
++						console.log("User declined to continue with auth callback due to state mismatch")
++						return
++					}
+ 				}
+ 
+ 				if (token) {
+diff --git a/src/services/auth/AuthService.ts b/src/services/auth/AuthService.ts
+index ba8fc67..57d3183 100644
+--- a/src/services/auth/AuthService.ts
++++ b/src/services/auth/AuthService.ts
+@@ -30,7 +30,7 @@ export class AuthService {
+ 	private _authenticated: boolean = false
+ 	private _user: any = null
+ 	private _provider: any = null
+-	private _authNonce: string | null = null
++	private readonly _authNonce = crypto.randomBytes(32).toString("hex")
+ 	private _activeAuthStatusUpdateSubscriptions = new Set<[Controller, StreamingResponseHandler]>()
+ 	private _context: vscode.ExtensionContext
+ 
+@@ -136,7 +136,7 @@ export class AuthService {
+ 		this._setProvider(providerName)
+ 	}
+ 
+-	get authNonce(): string | null {
++	get authNonce(): string {
+ 		return this._authNonce
+ 	}
+ 
+@@ -170,33 +170,27 @@ export class AuthService {
+ 		})
+ 	}
+ 
+-	/**
+-	 * Resets the auth nonce to null.
+-	 * This is typically called after a successful authentication.
+-	 */
+-	resetAuthNonce(): void {
+-		this._authNonce = null
+-	}
+-
+ 	async createAuthRequest(): Promise<String> {
+-		if (!this._authenticated) {
+-			// Generate nonce for state validation
+-			this._authNonce = crypto.randomBytes(32).toString("hex")
+-
+-			const uriScheme = vscode.env.uriScheme
+-			const authUrl = vscode.Uri.parse(
+-				`${this._config.URI}?state=${encodeURIComponent(this._authNonce)}&callback_url=${encodeURIComponent(`${uriScheme || "vscode"}://saoudrizwan.claude-dev/auth`)}`,
+-			)
+-			await vscode.env.openExternal(authUrl)
+-			return String.create({
+-				value: authUrl.toString(),
+-			})
+-		} else {
++		if (this._authenticated) {
+ 			this.sendAuthStatusUpdate()
+-			return String.create({
+-				value: "Already authenticated",
+-			})
++			return String.create({ value: "Already authenticated" })
++		}
++
++		if (!this._config.URI) {
++			throw new Error("Authentication URI is not configured")
+ 		}
++
++		const callbackUrl = `${vscode.env.uriScheme || "vscode"}://saoudrizwan.claude-dev/auth`
++
++		// Use URL object for more graceful query construction
++		const authUrl = new URL(this._config.URI)
++		authUrl.searchParams.set("state", this._authNonce)
++		authUrl.searchParams.set("callback_url", callbackUrl)
++
++		const authUrlString = authUrl.toString()
++
++		await vscode.env.openExternal(vscode.Uri.parse(authUrlString))
++		return String.create({ value: authUrlString })
+ 	}
+ 
+ 	async handleDeauth(): Promise<void> {
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `src/core/controller/index.ts` (at 2195a689b787)
+```
+    1 | import { telemetryService } from "@/services/posthog/telemetry/TelemetryService"
+    2 | import { getCwd, getDesktopDir } from "@/utils/path"
+    3 | import { Anthropic } from "@anthropic-ai/sdk"
+    4 | import { buildApiHandler } from "@api/index"
+    5 | import { cleanupLegacyCheckpoints } from "@integrations/checkpoints/CheckpointMigration"
+    6 | import { extractCommitMessage } from "@integrations/git/commit-message-generator"
+    7 | import { downloadTask } from "@integrations/misc/export-markdown"
+    8 | import WorkspaceTracker from "@integrations/workspace/WorkspaceTracker"
+    9 | import { ClineAccountService } from "@services/account/ClineAccountService"
+   10 | import { McpHub } from "@services/mcp/McpHub"
+   11 | import { ApiProvider, ModelInfo } from "@shared/api"
+   12 | import { ChatContent } from "@shared/ChatContent"
+   13 | import { ChatSettings, StoredChatSettings } from "@shared/ChatSettings"
+   14 | import { ClineRulesToggles } from "@shared/cline-rules"
+   15 | import { ExtensionMessage, ExtensionState, Platform } from "@shared/ExtensionMessage"
+   16 | import { HistoryItem } from "@shared/HistoryItem"
+   17 | import { McpMarketplaceCatalog } from "@shared/mcp"
+   18 | import { TelemetrySetting } from "@shared/TelemetrySetting"
+   19 | import { UserInfo } from "@shared/UserInfo"
+   20 | import { WebviewMessage } from "@shared/WebviewMessage"
+   21 | import { fileExistsAtPath } from "@utils/fs"
+   22 | import { getWorkingState } from "@utils/git"
+   23 | import axios from "axios"
+   24 | import fs from "fs/promises"
+   25 | import { setTimeout as setTimeoutPromise } from "node:timers/promises"
+   26 | import pWaitFor from "p-wait-for"
+   27 | import * as path from "path"
+   28 | import * as vscode from "vscode"
+   29 | import { ensureMcpServersDirectoryExists, ensureSettingsDirectoryExists, GlobalFileNames } from "../storage/disk"
+   30 | import {
+   31 | 	getAllExtensionState,
+   32 | 	getGlobalState,
+   33 | 	getWorkspaceState,
+   34 | 	storeSecret,
+   35 | 	updateGlobalState,
+   36 | 	updateWorkspaceState,
+   37 | } from "../storage/state"
+   38 | import { Task } from "../task"
+   39 | import { handleGrpcRequest, handleGrpcRequestCancel } from "./grpc-handler"
+   40 | import { sendStateUpdate } from "./state/subscribeToState"
+   41 | import { sendAddToInputEvent } from "./ui/subscribeToAddToInput"
+   42 | import { sendMcpMarketplaceCatalogEvent } from "./mcp/subscribeToMcpMarketplaceCatalog"
+   43 | import { AuthService } from "@/services/auth/AuthService"
+   44 | 
+   45 | /*
+   46 | https://github.com/microsoft/vscode-webview-ui-toolkit-samples/blob/main/default/weather-webview/src/providers/WeatherViewProvider.ts
+   47 | 
+   48 | https://github.com/KumarVariable/vscode-extension-sidebar-html/blob/master/src/customSidebarViewProvider.ts
+   49 | */
+   50 | 
+   51 | export class Controller {
+   52 | 	readonly id: string
+   53 | 	private postMessage: (message: ExtensionMessage) => Thenable<boolean> | undefined
+   54 | 
+   55 | 	private disposables: vscode.Disposable[] = []
+   56 | 	task?: Task
+   57 | 	workspaceTracker: WorkspaceTracker
+   58 | 	mcpHub: McpHub
+   59 | 	accountService: ClineAccountService
+   60 | 	authService: AuthService
+   61 | 	latestAnnouncementId = "june-25-2025_16:11:00" // update to some unique identifier when we add a new announcement
+   62 | 
+   63 | 	constructor(
+   64 | 		readonly context: vscode.ExtensionContext,
+   65 | 		private readonly outputChannel: vscode.OutputChannel,
+   66 | 		postMessage: (message: ExtensionMessage) => Thenable<boolean> | undefined,
+   67 | 		id: string,
+   68 | 	) {
+   69 | 		this.id = id
+   70 | 		this.outputChannel.appendLine("ClineProvider instantiated")
+   71 | 		this.postMessage = postMessage
+   72 | 
+   73 | 		this.workspaceTracker = new WorkspaceTracker()
+   74 | 		this.mcpHub = new McpHub(
+   75 | 			() => ensureMcpServersDirectoryExists(),
+   76 | 			() => ensureSettingsDirectoryExists(this.context),
+   77 | 			(msg) => this.postMessageToWebview(msg),
+   78 | 			this.context.extension?.packageJSON?.version ?? "1.0.0",
+   79 | 		)
+   80 | 		this.accountService = ClineAccountService.getInstance()
+   81 | 		this.authService = AuthService.getInstance(context)
+   82 | 		this.authService.restoreAuthToken()
+   83 | 
+   84 | 		// Clean up legacy checkpoints
+   85 | 		cleanupLegacyCheckpoints(this.context.globalStorageUri.fsPath, this.outputChannel).catch((error) => {
+   86 | 			console.error("Failed to cleanup legacy checkpoints:", error)
+   87 | 		})
+   88 | 	}
+   89 | 
+   90 | 	private async getCurrentMode(): Promise<"plan" | "act"> {
+   91 | 		return ((await getGlobalState(this.context, "mode")) as "plan" | "act" | undefined) || "act"
+   92 | 	}
+   93 | 
+   94 | 	/*
+   95 | 	VSCode extensions use the disposable pattern to clean up resources when the sidebar/editor tab is closed by the user or system. This applies to event listening, commands, interacting with the UI, etc.
+   96 | 	- https://vscode-docs.readthedocs.io/en/stable/extensions/patterns-and-principles/
+   97 | 	- https://github.com/microsoft/vscode-extension-samples/blob/main/webview-sample/src/extension.ts
+   98 | 	*/
+   99 | 	async dispose() {
+  100 | 		await this.clearTask()
+  101 | 		while (this.disposables.length) {
+  102 | 			const x = this.disposables.pop()
+  103 | 			if (x) {
+  104 | 				x.dispose()
+  105 | 			}
+  106 | 		}
+  107 | 		this.workspaceTracker.dispose()
+  108 | 		this.mcpHub.dispose()
+  109 | 
+  110 | 		console.error("Controller disposed")
+  111 | 	}
+  112 | 
+  113 | 	// Auth methods
+  114 | 	async handleSignOut() {
+  115 | 		try {
+  116 | 			// TODO: update to clineAccountId and then move clineApiKey to a clear function.
+  117 | 			await storeSecret(this.context, "clineAccountId", undefined)
+  118 | 			await updateGlobalState(this.context, "userInfo", undefined)
+  119 | 			await updateGlobalState(this.context, "apiProvider", "openrouter")
+  120 | 			await this.postStateToWebview()
+  121 | 			vscode.window.showInformationMessage("Successfully logged out of Cline")
+  122 | 		} catch (error) {
+  123 | 			vscode.window.showErrorMessage("Logout failed")
+  124 | 		}
+  125 | 	}
+  126 | 
+  127 | 	async setUserInfo(info?: UserInfo) {
+  128 | 		await updateGlobalState(this.context, "userInfo", info)
+  129 | 	}
+  130 | 
+  131 | 	async initTask(task?: string, images?: string[], files?: string[], historyItem?: HistoryItem) {
+  132 | 		await this.clearTask() // ensures that an existing task doesn't exist before starting a new one, although this shouldn't be possible since user must clear task before starting a new one
+  133 | 		const {
+  134 | 			apiConfiguration,
+  135 | 			autoApprovalSettings,
+  136 | 			browserSettings,
+  137 | 			chatSettings: storedChatSettings,
+  138 | 			shellIntegrationTimeout,
+  139 | 			terminalReuseEnabled,
+  140 | 			terminalOutputLineLimit,
+  141 | 			defaultTerminalProfile,
+  142 | 			enableCheckpointsSetting,
+  143 | 			isNewUser,
+  144 | 			taskHistory,
+  145 | 		} = await getAllExtensionState(this.context)
+  146 | 
+  147 | 		// Get current mode using helper function
+  148 | 		const currentMode = await this.getCurrentMode()
+  149 | 
+  150 | 		// Reconstruct ChatSettings with mode from global state and stored preferences
+  151 | 		const chatSettings: ChatSettings = {
+  152 | 			...storedChatSettings, // Spread stored preferences (preferredLanguage, openAIReasoningEffort)
+  153 | 			mode: currentMode, // Use mode from global state
+  154 | 		}
+  155 | 
+  156 | 		const NEW_USER_TASK_COUNT_THRESHOLD = 10
+  157 | 
+  158 | 		// Check if the user has completed enough tasks to no longer be considered a "new user"
+  159 | 		if (isNewUser && !historyItem && taskHistory && taskHistory.length >= NEW_USER_TASK_COUNT_THRESHOLD) {
+  160 | 			await updateGlobalState(this.context, "isNewUser", false)
+  161 | 			await this.postStateToWebview()
+  162 | 		}
+  163 | 
+  164 | 		if (autoApprovalSettings) {
+  165 | 			const updatedAutoApprovalSettings = {
+  166 | 				...autoApprovalSettings,
+  167 | 				version: (autoApprovalSettings.version ?? 1) + 1,
+  168 | 			}
+  169 | 			await updateGlobalState(this.context, "autoApprovalSettings", updatedAutoApprovalSettings)
+  170 | 		}
+  171 | 		this.task = new Task(
+  172 | 			this.context,
+  173 | 			this.mcpHub,
+  174 | 			this.workspaceTracker,
+  175 | 			(historyItem) => this.updateTaskHistory(historyItem),
+  176 | 			() => this.postStateToWebview(),
+  177 | 			(taskId) => this.reinitExistingTaskFromId(taskId),
+  178 | 			() => this.cancelTask(),
+  179 | 			apiConfiguration,
+  180 | 			autoApprovalSettings,
+  181 | 			browserSettings,
+  182 | 			chatSettings,
+  183 | 			shellIntegrationTimeout,
+  184 | 			terminalReuseEnabled ?? true,
+  185 | 			terminalOutputLineLimit ?? 500,
+  186 | 			defaultTerminalProfile ?? "default",
+  187 | 			enableCheckpointsSetting ?? true,
+  188 | 			await getCwd(getDesktopDir()),
+  189 | 			task,
+  190 | 			images,
+  191 | 			files,
+  192 | 			historyItem,
+  193 | 		)
+  194 | 	}
+  195 | 
+  196 | 	async reinitExistingTaskFromId(taskId: string) {
+  197 | 		const history = await this.getTaskWithId(taskId)
+  198 | 		if (history) {
+  199 | 			await this.initTask(undefined, undefined, undefined, history.historyItem)
+  200 | 		}
+  201 | 	}
+  202 | 
+  203 | 	// Send any JSON serializable data to the react app
+  204 | 	async postMessageToWebview(message: ExtensionMessage) {
+  205 | 		await this.postMessage(message)
+  206 | 	}
+  207 | 
+  208 | 	/**
+  209 | 	 * Sets up an event listener to listen for messages passed from the webview context and
+  210 | 	 * executes code based on the message that is received.
+  211 | 	 *
+  212 | 	 * @param webview A reference to the extension webview
+  213 | 	 */
+  214 | 	async handleWebviewMessage(message: WebviewMessage) {
+  215 | 		switch (message.type) {
+  216 | 			case "fetchMcpMarketplace": {
+  217 | 				await this.fetchMcpMarketplace(message.bool)
+  218 | 				break
+  219 | 			}
+  220 | 			case "grpc_request": {
+  221 | 				if (message.grpc_request) {
+  222 | 					await handleGrpcRequest(this, message.grpc_request)
+  223 | 				}
+  224 | 				break
+  225 | 			}
+  226 | 			case "grpc_request_cancel": {
+  227 | 				if (message.grpc_request_cancel) {
+  228 | 					await handleGrpcRequestCancel(this, message.grpc_request_cancel)
+  229 | 				}
+  230 | 				break
+  231 | 			}
+  232 | 
+  233 | 			// Add more switch case statements here as more webview message commands
+  234 | 			// are created within the webview context (i.e. inside media/main.js)
+  235 | 		}
+  236 | 	}
+  237 | 
+  238 | 	async updateTelemetrySetting(telemetrySetting: TelemetrySetting) {
+  239 | 		await updateGlobalState(this.context, "telemetrySetting", telemetrySetting)
+  240 | 		const isOptedIn = telemetrySetting !== "disabled"
+  241 | 		telemetryService.updateTelemetryState(isOptedIn)
+  242 | 		await this.postStateToWebview()
+  243 | 	}
+  244 | 
+  245 | 	async togglePlanActModeWithChatSettings(chatSettings: ChatSettings, chatContent?: ChatContent): Promise<boolean> {
+  246 | 		const didSwitchToActMode = chatSettings.mode === "act"
+  247 | 
+  248 | 		// Store mode to global state
+  249 | 		await updateGlobalState(this.context, "mode", chatSettings.mode)
+  250 | 
+  251 | 		// Capture mode switch telemetry | Capture regardless of if we know the taskId
+  252 | 		telemetryService.captureModeSwitch(this.task?.taskId ?? "0", chatSettings.mode)
+  253 | 
+  254 | 		// Get previous model info that we will revert to after saving current mode api info
+  255 | 		const {
+  256 | 			apiConfiguration,
+  257 | 			previousModeApiProvider: newApiProvider,
+  258 | 			previousModeModelId: newModelId,
+  259 | 			previousModeModelInfo: newModelInfo,
+  260 | 			previousModeVsCodeLmModelSelector: newVsCodeLmModelSelector,
+  261 | 			previousModeThinkingBudgetTokens: newThinkingBudgetTokens,
+  262 | 			previousModeReasoningEffort: newReasoningEffort,
+  263 | 			previousModeAwsBedrockCustomSelected: newAwsBedrockCustomSelected,
+  264 | 			previousModeAwsBedrockCustomModelBaseId: newAwsBedrockCustomModelBaseId,
+  265 | 			previousModeSapAiCoreModelId: newSapAiCoreModelId,
+  266 | 			planActSeparateModelsSetting,
+  267 | 		} = await getAllExtensionState(this.context)
+  268 | 
+  269 | 		const shouldSwitchModel = planActSeparateModelsSetting === true
+  270 | 
+  271 | 		if (shouldSwitchModel) {
+  272 | 			// Save the last model used in this mode
+  273 | 			await updateGlobalState(this.context, "previousModeApiProvider", apiConfiguration.apiProvider)
+  274 | 			await updateGlobalState(this.context, "previousModeThinkingBudgetTokens", apiConfiguration.thinkingBudgetTokens)
+  275 | 			await updateGlobalState(this.context, "previousModeReasoningEffort", apiConfiguration.reasoningEffort)
+  276 | 			switch (apiConfiguration.apiProvider) {
+  277 | 				case "anthropic":
+  278 | 				case "vertex":
+  279 | 				case "gemini":
+  280 | 				case "asksage":
+  281 | 				case "openai-native":
+  282 | 				case "qwen":
+  283 | 				case "deepseek":
+  284 | 				case "xai":
+  285 | 					await updateGlobalState(this.context, "previousModeModelId", apiConfiguration.apiModelId)
+  286 | 					break
+  287 | 				case "bedrock":
+  288 | 					await updateGlobalState(this.context, "previousModeModelId", apiConfiguration.apiModelId)
+  289 | 					await updateGlobalState(
+  290 | 						this.context,
+  291 | 						"previousModeAwsBedrockCustomSelected",
+  292 | 						apiConfiguration.awsBedrockCustomSelected,
+  293 | 					)
+  294 | 					await updateGlobalState(
+  295 | 						this.context,
+  296 | 						"previousModeAwsBedrockCustomModelBaseId",
+  297 | 						apiConfiguration.awsBedrockCustomModelBaseId,
+  298 | 					)
+  299 | 					break
+  300 | 				case "openrouter":
+  301 | 				case "cline":
+  302 | 					await updateGlobalState(this.context, "previousModeModelId", apiConfiguration.openRouterModelId)
+  303 | 					await updateGlobalState(this.context, "previousModeModelInfo", apiConfiguration.openRouterModelInfo)
+  304 | 					break
+  305 | 				case "vscode-lm":
+  306 | 					// Important we don't set modelId to this, as it's an object not string (webview expects model id to be a string)
+  307 | 					await updateGlobalState(
+  308 | 						this.context,
+  309 | 						"previousModeVsCodeLmModelSelector",
+  310 | 						apiConfiguration.vsCodeLmModelSelector,
+  311 | 					)
+  312 | 					break
+  313 | 				case "openai":
+  314 | 					await updateGlobalState(this.context, "previousModeModelId", apiConfiguration.openAiModelId)
+  315 | 					await updateGlobalState(this.context, "previousModeModelInfo", apiConfiguration.openAiModelInfo)
+  316 | 					break
+  317 | 				case "ollama":
+  318 | 					await updateGlobalState(this.context, "previousModeModelId", apiConfiguration.ollamaModelId)
+  319 | 					break
+  320 | 				case "lmstudio":
+  321 | 					await updateGlobalState(this.context, "previousModeModelId", apiConfiguration.lmStudioModelId)
+  322 | 					break
+  323 | 				case "litellm":
+  324 | 					await updateGlobalState(this.context, "previousModeModelId", apiConfiguration.liteLlmModelId)
+  325 | 					await updateGlobalState(this.context, "previousModeModelInfo", apiConfiguration.liteLlmModelInfo)
+  326 | 					break
+  327 | 				case "requesty":
+  328 | 					await updateGlobalState(this.context, "previousModeModelId", apiConfiguration.requestyModelId)
+  329 | 					await updateGlobalState(this.context, "previousModeModelInfo", apiConfiguration.requestyModelInfo)
+  330 | 					break
+  331 | 				case "sapaicore":
+  332 | 					await updateGlobalState(this.context, "previousModeModelId", apiConfiguration.apiModelId)
+  333 | 					await updateGlobalState(this.context, "previousModeSapAiCoreModelId", apiConfiguration.sapAiCoreModelId)
+  334 | 					break
+  335 | 			}
+  336 | 
+  337 | 			// Restore the model used in previous mode
+  338 | 			if (
+  339 | 				newApiProvider ||
+  340 | 				newModelId ||
+  341 | 				newThinkingBudgetTokens !== undefined ||
+  342 | 				newReasoningEffort ||
+  343 | 				newVsCodeLmModelSelector
+  344 | 			) {
+  345 | 				await updateGlobalState(this.context, "apiProvider", newApiProvider)
+  346 | 				await updateGlobalState(this.context, "thinkingBudgetTokens", newThinkingBudgetTokens)
+  347 | 				await updateGlobalState(this.context, "reasoningEffort", newReasoningEffort)
+  348 | 				switch (newApiProvider) {
+  349 | 					case "anthropic":
+  350 | 					case "vertex":
+  351 | 					case "gemini":
+  352 | 					case "asksage":
+  353 | 					case "openai-native":
+  354 | 					case "qwen":
+  355 | 					case "deepseek":
+  356 | 					case "xai":
+  357 | 						await updateGlobalState(this.context, "apiModelId", newModelId)
+  358 | 						break
+  359 | 					case "bedrock":
+  360 | 						await updateGlobalState(this.context, "apiModelId", newModelId)
+  361 | 						await updateGlobalState(this.context, "awsBedrockCustomSelected", newAwsBedrockCustomSelected)
+  362 | 						await updateGlobalState(this.context, "awsBedrockCustomModelBaseId", newAwsBedrockCustomModelBaseId)
+  363 | 						break
+  364 | 					case "openrouter":
+  365 | 					case "cline":
+  366 | 						await updateGlobalState(this.context, "openRouterModelId", newModelId)
+  367 | 						await updateGlobalState(this.context, "openRouterModelInfo", newModelInfo)
+  368 | 						break
+  369 | 					case "vscode-lm":
+  370 | 						await updateGlobalState(this.context, "vsCodeLmModelSelector", newVsCodeLmModelSelector)
+  371 | 						break
+  372 | 					case "openai":
+  373 | 						await updateGlobalState(this.context, "openAiModelId", newModelId)
+  374 | 						await updateGlobalState(this.context, "openAiModelInfo", newModelInfo)
+  375 | 						break
+  376 | 					case "ollama":
+  377 | 						await updateGlobalState(this.context, "ollamaModelId", newModelId)
+  378 | 						break
+  379 | 					case "lmstudio":
+  380 | 						await updateGlobalState(this.context, "lmStudioModelId", newModelId)
+  381 | 						break
+  382 | 					case "litellm":
+  383 | 					

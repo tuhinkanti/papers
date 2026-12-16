@@ -1,0 +1,986 @@
+# Pull Request Under Review
+- Repository: ClickHouse/ClickHouse
+- Language: C++
+- PR Number: #93108
+- Title: Highlight digit groups inside numbers in the query prompt
+- Base Commit: c6c3c6a52166382b1e3dd4bd917fb07f86c9ac0f
+- Review Commit: af98569647a60649b3ec44196ed74e6b8cfbe697
+
+## Unified Diff
+```diff
+diff --git a/src/Client/ClientBaseHelpers.cpp b/src/Client/ClientBaseHelpers.cpp
+index e99e81fec..3955d1d8e 100644
+--- a/src/Client/ClientBaseHelpers.cpp
++++ b/src/Client/ClientBaseHelpers.cpp
+@@ -262,6 +262,12 @@ void highlight(const String & query, std::vector<replxx::Replxx::Color> & colors
+                 highlight_matching_identifiers = &range;
+             }
+ 
++            /// Highlight digit groups inside numbers
++            bool is_regular_number = (range.highlight == Highlight::number);
++            bool is_regular_number_finished = false;
++            std::optional<size_t> regular_number_before_decimal_code_point_first;
++            std::optional<size_t> regular_number_before_decimal_code_point_last;
++
+             int escaped = 0;
+             while (char_pos < range.end)
+             {
+@@ -282,9 +288,53 @@ void highlight(const String & query, std::vector<replxx::Replxx::Color> & colors
+                     escaped = 0;
+                 }
+ 
++                if (is_regular_number)
++                {
++                    if (*char_pos == '-')
++                    {
++                        /// Skip
++                    }
++                    else if (isNumericASCII(*char_pos))
++                    {
++                        if (!is_regular_number_finished)
++                        {
++                            if (!regular_number_before_decimal_code_point_first)
++                                regular_number_before_decimal_code_point_first = code_point_pos;
++                            regular_number_before_decimal_code_point_last = code_point_pos;
++                        }
++                    }
++                    else if (*char_pos == '.')
++                    {
++                        /// We are highlighting only before the decimal point
++                        is_regular_number_finished = true;
++                    }
++                    else
++                    {
++                        /// Unexpected, like already pre-formatted numbers, e.g., 1_000, or exponential notation or hex/bin
++                        /// Do not highlight.
++                        is_regular_number = false;
++                    }
++                }
++
+                 ++code_point_pos;
+                 char_pos += UTF8::seqLength(*char_pos);
+             }
++
++            /// Highlight digit groups inside numbers
++            if (is_regular_number
++                && regular_number_before_decimal_code_point_first
++                && regular_number_before_decimal_code_point_last)
++            {
++                size_t number_length = 1 + *regular_number_before_decimal_code_point_last - *regular_number_before_decimal_code_point_first;
++                if (number_length >= 5)
++                {
++                    for (int64_t offset = number_length - 4; offset >= 0; offset -= 3)
++                    {
++                        size_t number_code_point_pos = *regular_number_before_decimal_code_point_first + offset;
++                        colors[number_code_point_pos] = replxx::color::underline(colors[number_code_point_pos]);
++                    }
++                }
++            }
+         }
+     }
+ 
+diff --git a/tests/queries/0_stateless/03572_highlight_regexp_replace.reference b/tests/queries/0_stateless/03572_highlight_regexp_replace.reference
+index eac93f38e..4caf67299 100644
+--- a/tests/queries/0_stateless/03572_highlight_regexp_replace.reference
++++ b/tests/queries/0_stateless/03572_highlight_regexp_replace.reference
+@@ -6,7 +6,7 @@
+ [0;1mFROM[0m [0;22;33murl[0;38;5;123m([0;22;32m'https://clickhouse-public-datasets-eu-west-1.s3.amazonaws.com/hits_1t/0002.parquet'[0;38;5;123m)[0m
+ [0;1mWHERE[0m [0;22;36mReferer[0m != [0;22;32m''[0m
+ [0;1mGROUP BY[0m [0;22;36mk[0m
+-[0;1mHAVING[0m [0;22;33mCOUNT[0;38;5;141m([0m*[0;38;5;141m)[0m > [0;38;5;40m100000[0m
++[0;1mHAVING[0m [0;22;33mCOUNT[0;38;5;141m([0m*[0;38;5;141m)[0m > [0;38;5;40m10[0;38;5;40;4m0[0;38;5;40m000[0m
+ [0;1mORDER BY[0m [0;22;36ml[0m [0;1mDESC[0m
+ [0;1mLIMIT[0m [0;38;5;40m25[0m
+ [0;1mSELECT[0m
+@@ -17,6 +17,6 @@
+ [0;1mFROM[0m [0;22;33murl[0;38;5;123m([0;22;32m'https://clickhouse-public-datasets-eu-west-1.s3.amazonaws.com/hits_1t/0002.parquet'[0;38;5;123m)[0m
+ [0;1mWHERE[0m [0;22;36mReferer[0m != [0;22;32m''[0m
+ [0;1mGROUP BY[0m [0;22;36mk[0m
+-[0;1mHAVING[0m [0;22;33mCOUNT[0;38;5;141m([0m*[0;38;5;141m)[0m > [0;38;5;40m100000[0m
++[0;1mHAVING[0m [0;22;33mCOUNT[0;38;5;141m([0m*[0;38;5;141m)[0m > [0;38;5;40m10[0;38;5;40;4m0[0;38;5;40m000[0m
+ [0;1mORDER BY[0m [0;22;36ml[0m [0;1mDESC[0m
+ [0;1mLIMIT[0m [0;38;5;40m25[0m
+diff --git a/tests/queries/0_stateless/03777_highlight_digit_groups_in_format.reference b/tests/queries/0_stateless/03777_highlight_digit_groups_in_format.reference
+new file mode 100644
+index 000000000..1d1c59319
+--- /dev/null
++++ b/tests/queries/0_stateless/03777_highlight_digit_groups_in_format.reference
+@@ -0,0 +1,44 @@
++[0;1mSELECT[0m
++    [0;38;5;40m1[0m,
++    [0;38;5;40m-1[0m,
++    [0;38;5;40m-1.000001[0m
++[0;1mSELECT[0m
++    [0;38;5;40m12[0m,
++    [0;38;5;40m-12[0m,
++    [0;38;5;40m-12.000001[0m
++[0;1mSELECT[0m
++    [0;38;5;40m123[0m,
++    [0;38;5;40m-123[0m,
++    [0;38;5;40m-123.000001[0m
++[0;1mSELECT[0m
++    [0;38;5;40m1234[0m,
++    [0;38;5;40m-1234[0m,
++    [0;38;5;40m-1234.000001[0m
++[0;1mSELECT[0m
++    [0;38;5;40m1[0;38;5;40;4m2[0;38;5;40m345[0m,
++    [0;38;5;40m-1[0;38;5;40;4m2[0;38;5;40m345[0m,
++    [0;38;5;40m-1[0;38;5;40;4m2[0;38;5;40m345.000001[0m
++[0;1mSELECT[0m
++    [0;38;5;40m12[0;38;5;40;4m3[0;38;5;40m456[0m,
++    [0;38;5;40m-12[0;38;5;40;4m3[0;38;5;40m456[0m,
++    [0;38;5;40m-12[0;38;5;40;4m3[0;38;5;40m456.000001[0m
++[0;1mSELECT[0m
++    [0;38;5;40;4m1[0;38;5;40m23[0;38;5;40;4m4[0;38;5;40m567[0m,
++    [0;38;5;40m-[0;38;5;40;4m1[0;38;5;40m23[0;38;5;40;4m4[0;38;5;40m567[0m,
++    [0;38;5;40m-[0;38;5;40;4m1[0;38;5;40m23[0;38;5;40;4m4[0;38;5;40m567.000001[0m
++[0;1mSELECT[0m
++    [0;38;5;40m1[0;38;5;40;4m2[0;38;5;40m34[0;38;5;40;4m5[0;38;5;40m678[0m,
++    [0;38;5;40m-1[0;38;5;40;4m2[0;38;5;40m34[0;38;5;40;4m5[0;38;5;40m678[0m,
++    [0;38;5;40m-1[0;38;5;40;4m2[0;38;5;40m34[0;38;5;40;4m5[0;38;5;40m678.000001[0m
++[0;1mSELECT[0m
++    [0;38;5;40m12[0;38;5;40;4m3[0;38;5;40m45[0;38;5;40;4m6[0;38;5;40m789[0m,
++    [0;38;5;40m-12[0;38;5;40;4m3[0;38;5;40m45[0;38;5;40;4m6[0;38;5;40m789[0m,
++    [0;38;5;40m-12[0;38;5;40;4m3[0;38;5;40m45[0;38;5;40;4m6[0;38;5;40m789.000001[0m
++[0;1mSELECT[0m
++    [0;38;5;40;4m1[0;38;5;40m23[0;38;5;40;4m4[0;38;5;40m56[0;38;5;40;4m7[0;38;5;40m890[0m,
++    [0;38;5;40m-[0;38;5;40;4m1[0;38;5;40m23[0;38;5;40;4m4[0;38;5;40m56[0;38;5;40;4m7[0;38;5;40m890[0m,
++    [0;38;5;40m-[0;38;5;40;4m1[0;38;5;40m23[0;38;5;40;4m4[0;38;5;40m56[0;38;5;40;4m7[0;38;5;40m890.000001[0m
++[0;1mSELECT[0m
++    [0;38;5;40;4m1[0;38;5;40m23[0;38;5;40;4m4[0;38;5;40m56[0;38;5;40;4m7[0;38;5;40m890[0m,
++    [0;38;5;40;4m1[0;38;5;40m19[0;38;5;40;4m3[0;38;5;40m046[0m,
++    [0;38;5;40m1.23456e83[0m
+diff --git a/tests/queries/0_stateless/03777_highlight_digit_groups_in_format.sh b/tests/queries/0_stateless/03777_highlight_digit_groups_in_format.sh
+new file mode 100755
+index 000000000..772569062
+--- /dev/null
++++ b/tests/queries/0_stateless/03777_highlight_digit_groups_in_format.sh
+@@ -0,0 +1,17 @@
++#!/usr/bin/env bash
++
++CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
++# shellcheck source=../shell_config.sh
++. "$CUR_DIR"/../shell_config.sh
++
++${CLICKHOUSE_FORMAT} --hilite --query "SELECT 1, -1, -1.000001";
++${CLICKHOUSE_FORMAT} --hilite --query "SELECT 12, -12, -12.000001";
++${CLICKHOUSE_FORMAT} --hilite --query "SELECT 123, -123, -123.000001";
++${CLICKHOUSE_FORMAT} --hilite --query "SELECT 1234, -1234, -1234.000001";
++${CLICKHOUSE_FORMAT} --hilite --query "SELECT 12345, -12345, -12345.000001";
++${CLICKHOUSE_FORMAT} --hilite --query "SELECT 123456, -123456, -123456.000001";
++${CLICKHOUSE_FORMAT} --hilite --query "SELECT 1234567, -1234567, -1234567.000001";
++${CLICKHOUSE_FORMAT} --hilite --query "SELECT 12345678, -12345678, -12345678.000001";
++${CLICKHOUSE_FORMAT} --hilite --query "SELECT 123456789, -123456789, -123456789.000001";
++${CLICKHOUSE_FORMAT} --hilite --query "SELECT 1234567890, -1234567890, -1234567890.000001";
++${CLICKHOUSE_FORMAT} --hilite --query "SELECT 1_234_567_890, 0x123456, 123456e78";
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `src/Client/ClientBaseHelpers.cpp` (at af98569647a6)
+```
+    1 | #include <Client/ClientBaseHelpers.h>
+    2 | 
+    3 | #include <Common/DateLUT.h>
+    4 | #include <Common/DateLUTImpl.h>
+    5 | #include <Common/LocalDate.h>
+    6 | #include <Parsers/Lexer.h>
+    7 | #include <Parsers/ParserQuery.h>
+    8 | #include <Parsers/parseQuery.h>
+    9 | #include <Parsers/ASTInsertQuery.h>
+   10 | #include <Common/StringUtils.h>
+   11 | #include <Common/UTF8Helpers.h>
+   12 | #include <Core/Settings.h>
+   13 | #include <Interpreters/Context.h>
+   14 | #include <base/find_symbols.h>
+   15 | #include <Poco/String.h>
+   16 | #include <string_view>
+   17 | 
+   18 | #if USE_REPLXX
+   19 | namespace replxx { char const * ansi_color(Replxx::Color); }
+   20 | #endif
+   21 | 
+   22 | namespace DB
+   23 | {
+   24 | 
+   25 | namespace Setting
+   26 | {
+   27 |     extern const SettingsBool implicit_select;
+   28 |     extern const SettingsUInt64 max_parser_depth;
+   29 |     extern const SettingsUInt64 max_parser_backtracks;
+   30 | }
+   31 | 
+   32 | /// Should we celebrate a bit?
+   33 | bool isNewYearMode()
+   34 | {
+   35 |     time_t current_time = time(nullptr);
+   36 | 
+   37 |     /// It's bad to be intrusive.
+   38 |     if (current_time % 3 != 0)
+   39 |         return false;
+   40 | 
+   41 |     LocalDate now(current_time);
+   42 |     return (now.month() == 12 && now.day() >= 20) || (now.month() == 1 && now.day() <= 5);
+   43 | }
+   44 | 
+   45 | bool isChineseNewYearMode(const String & local_tz)
+   46 | {
+   47 |     /// Days of Dec. 20 in Chinese calendar starting from year 2019 to year 2105
+   48 |     static constexpr UInt16 chineseNewYearIndicators[]
+   49 |         = {18275, 18659, 19014, 19368, 19752, 20107, 20491, 20845, 21199, 21583, 21937, 22292, 22676, 23030, 23414, 23768, 24122, 24506,
+   50 |             24860, 25215, 25599, 25954, 26308, 26692, 27046, 27430, 27784, 28138, 28522, 28877, 29232, 29616, 29970, 30354, 30708, 31062,
+   51 |             31446, 31800, 32155, 32539, 32894, 33248, 33632, 33986, 34369, 34724, 35078, 35462, 35817, 36171, 36555, 36909, 37293, 37647,
+   52 |             38002, 38386, 38740, 39095, 39479, 39833, 40187, 40571, 40925, 41309, 41664, 42018, 42402, 42757, 43111, 43495, 43849, 44233,
+   53 |             44587, 44942, 45326, 45680, 46035, 46418, 46772, 47126, 47510, 47865, 48249, 48604, 48958, 49342};
+   54 | 
+   55 |     /// All time zone names are acquired from https://www.iana.org/time-zones
+   56 |     static constexpr const char * chineseNewYearTimeZoneIndicators[] = {
+   57 |         /// Time zones celebrating Chinese new year.
+   58 |         "Asia/Shanghai",
+   59 |         "Asia/Chongqing",
+   60 |         "Asia/Harbin",
+   61 |         "Asia/Urumqi",
+   62 |         "Asia/Hong_Kong",
+   63 |         "Asia/Chungking",
+   64 |         "Asia/Macao",
+   65 |         "Asia/Macau",
+   66 |         "Asia/Taipei",
+   67 |         "Asia/Singapore",
+   68 | 
+   69 |         /// Time zones celebrating Chinese new year but with different festival names. Let's not print the message for now.
+   70 |         // "Asia/Brunei",
+   71 |         // "Asia/Ho_Chi_Minh",
+   72 |         // "Asia/Hovd",
+   73 |         // "Asia/Jakarta",
+   74 |         // "Asia/Jayapura",
+   75 |         // "Asia/Kashgar",
+   76 |         // "Asia/Kuala_Lumpur",
+   77 |         // "Asia/Kuching",
+   78 |         // "Asia/Makassar",
+   79 |         // "Asia/Pontianak",
+   80 |         // "Asia/Pyongyang",
+   81 |         // "Asia/Saigon",
+   82 |         // "Asia/Seoul",
+   83 |         // "Asia/Ujung_Pandang",
+   84 |         // "Asia/Ulaanbaatar",
+   85 |         // "Asia/Ulan_Bator",
+   86 |     };
+   87 |     static constexpr size_t M = sizeof(chineseNewYearTimeZoneIndicators) / sizeof(chineseNewYearTimeZoneIndicators[0]);
+   88 | 
+   89 |     time_t current_time = time(nullptr);
+   90 | 
+   91 |     if (chineseNewYearTimeZoneIndicators + M
+   92 |         == std::find_if(chineseNewYearTimeZoneIndicators, chineseNewYearTimeZoneIndicators + M, [&local_tz](const char * tz)
+   93 |                         {
+   94 |                             return tz == local_tz;
+   95 |                         }))
+   96 |         return false;
+   97 | 
+   98 |     /// It's bad to be intrusive.
+   99 |     if (current_time % 3 != 0)
+  100 |         return false;
+  101 | 
+  102 |     auto days = DateLUT::instance().toDayNum(current_time).toUnderType();
+  103 |     for (auto d : chineseNewYearIndicators)
+  104 |     {
+  105 |         /// Let's celebrate until Lantern Festival
+  106 |         if (d <= days && d + 25 >= days)
+  107 |             return true;
+  108 |         if (d > days)
+  109 |             return false;
+  110 |     }
+  111 |     return false;
+  112 | }
+  113 | 
+  114 | std::string getChineseZodiac()
+  115 | {
+  116 |     time_t current_time = time(nullptr);
+  117 |     int year = DateLUT::instance().toYear(current_time);
+  118 | 
+  119 |     // Traditional Chinese Zodiac
+  120 |     static constexpr const char * zodiacs[12] = {
+  121 |         "鼠", "牛", "虎", "兔", "龙", "蛇",
+  122 |         "马", "羊", "猴", "鸡", "狗", "猪"
+  123 |     };
+  124 | 
+  125 |     //2020 is Rat
+  126 |     int offset = (year - 2020) % 12;
+  127 |     if (offset < 0)
+  128 |         offset += 12;
+  129 | 
+  130 |     return zodiacs[offset];
+  131 | }
+  132 | 
+  133 | bool isCloudEndpoint(const std::string & host)
+  134 | {
+  135 |     return endsWith(host, ".clickhouse.cloud") || endsWith(host, ".clickhouse-staging.com") || endsWith(host, ".clickhouse-dev.com");
+  136 | }
+  137 | 
+  138 | #if USE_REPLXX
+  139 | /// Issue: https://github.com/ClickHouse/ClickHouse/issues/83987
+  140 | /// countCodePointsWithSeqLength calculates utf-8 code point position consistently with
+  141 | /// colors vector allocation (with iteration and `UTF8::seqLength`). This function replaces the use
+  142 | /// of `UTF8::countCodePoints()`, since, `UTF8::countCodePoints` and `UTF8::seqLength` seem to handle
+  143 | /// invalid utf-8 sequences inconsistently (e.g., hex literals like x'A0'), causing count mismatches
+  144 | /// and crashes. TODO: @bharatnc fix `UTF8::countCodePoints` to handle invalid utf-8 sequences consistently
+  145 | /// with `UTF8::seqLength` so that this helper function's usage can be removed.
+  146 | static size_t countCodePointsWithSeqLength(const String & query, const char * end)
+  147 | {
+  148 |     size_t code_points = 0;
+  149 |     const char * pos = query.data();
+  150 |     while (pos < end)
+  151 |     {
+  152 |         pos += UTF8::seqLength(*pos);
+  153 |         ++code_points;
+  154 |     }
+  155 |     return code_points;
+  156 | }
+  157 | 
+  158 | void highlight(const String & query, std::vector<replxx::Replxx::Color> & colors, const Context & context, int cursor_position)
+  159 | {
+  160 |     using namespace replxx;
+  161 | 
+  162 |     /// The `colors` array maps to a Unicode code point position in a string into a color.
+  163 |     /// A color is set for every position individually (not for a range).
+  164 | 
+  165 |     /// Empty input.
+  166 |     if (colors.empty())
+  167 |         return;
+  168 | 
+  169 |     /// The colors should be legible (and look gorgeous) in both dark and light themes.
+  170 |     /// When modifying this, check it in both themes.
+  171 | 
+  172 |     static const std::unordered_map<Highlight, Replxx::Color> type_to_color =
+  173 |     {
+  174 |         {Highlight::keyword, replxx::color::bold(Replxx::Color::DEFAULT)},
+  175 |         {Highlight::identifier, Replxx::Color::CYAN},
+  176 |         {Highlight::function, Replxx::Color::BROWN},
+  177 |         {Highlight::alias, replxx::color::rgb666(0, 4, 4)},
+  178 |         {Highlight::substitution, Replxx::Color::MAGENTA},
+  179 |         {Highlight::number, replxx::color::rgb666(0, 4, 0)},
+  180 |         {Highlight::string, Replxx::Color::GREEN},
+  181 |         {Highlight::string_like, Replxx::Color::GREEN},
+  182 |         {Highlight::string_regexp, Replxx::Color::GREEN},
+  183 |     };
+  184 | 
+  185 |     /// We set reasonably small limits for size/depth, because we don't want the CLI to be slow.
+  186 |     /// While syntax highlighting is unneeded for long queries, which the user couldn't read anyway.
+  187 | 
+  188 |     const char * begin = query.data();
+  189 |     const char * end = begin + query.size();
+  190 |     Tokens tokens(begin, end, 10000, true);
+  191 |     IParser::Pos token_iterator(
+  192 |         tokens,
+  193 |         static_cast<uint32_t>(context.getSettingsRef()[Setting::max_parser_depth]),
+  194 |         static_cast<uint32_t>(context.getSettingsRef()[Setting::max_parser_backtracks])
+  195 |     );
+  196 |     Expected expected;
+  197 |     expected.enable_highlighting = true;
+  198 | 
+  199 |     /// We don't do highlighting for foreign dialects, such as PRQL and Kusto.
+  200 |     /// Only normal ClickHouse SQL queries are highlighted.
+  201 | 
+  202 |     ParserQuery parser(end, false, context.getSettingsRef()[Setting::implicit_select]);
+  203 |     ASTPtr ast;
+  204 |     bool parse_res = false;
+  205 | 
+  206 |     try
+  207 |     {
+  208 |         while (!token_iterator->isEnd())
+  209 |         {
+  210 |             parse_res = parser.parse(token_iterator, ast, expected);
+  211 |             if (!parse_res)
+  212 |                 break;
+  213 | 
+  214 |             if (!token_iterator->isEnd() && token_iterator->type != TokenType::Semicolon)
+  215 |             {
+  216 |                 parse_res = false;
+  217 |                 break;
+  218 |             }
+  219 | 
+  220 |             while (token_iterator->type == TokenType::Semicolon)
+  221 |                 ++token_iterator;
+  222 |         }
+  223 |     }
+  224 |     catch (...)
+  225 |     {
+  226 |         /// Skip highlighting in the case of exceptions during parsing.
+  227 |         /// It is ok to ignore unknown exceptions here.
+  228 |         return;
+  229 |     }
+  230 | 
+  231 |     /// Also if the cursor is at an identifier or alias, highlight all identifiers and aliases with the same name
+  232 |     const char * cursor_char_position = cursor_position >= 0
+  233 |         ? begin + UTF8::computeBytesBeforeCodePoint(
+  234 |             reinterpret_cast<const UInt8 *>(begin), query.size(), cursor_position)
+  235 |         : end;
+  236 |     const HighlightedRange * highlight_matching_identifiers = nullptr;
+  237 | 
+  238 |     /// We have to map from byte positions to Unicode positions.
+  239 |     size_t code_point_pos = 0;
+  240 |     const char * char_pos = begin;
+  241 |     for (const auto & range : expected.highlights)
+  242 |     {
+  243 |         const char * metacharacters = "";
+  244 |         if (range.highlight == Highlight::string_like)
+  245 |             metacharacters = "%_";
+  246 |         if (range.highlight == Highlight::string_regexp)
+  247 |             metacharacters = "|()^$.[]?*+{:-";
+  248 | 
+  249 |         auto it = type_to_color.find(range.highlight);
+  250 |         if (it != type_to_color.end())
+  251 |         {
+  252 |             while (char_pos < range.begin)
+  253 |             {
+  254 |                 ++code_point_pos;
+  255 |                 char_pos += UTF8::seqLength(*char_pos);
+  256 |             }
+  257 | 
+  258 |             if (!highlight_matching_identifiers
+  259 |                 && range.begin <= cursor_char_position && cursor_char_position < range.end
+  260 |                 && (range.highlight == Highlight::identifier || range.highlight == Highlight::alias))
+  261 |             {
+  262 |                 highlight_matching_identifiers = &range;
+  263 |             }
+  264 | 
+  265 |             /// Highlight digit groups inside numbers
+  266 |             bool is_regular_number = (range.highlight == Highlight::number);
+  267 |             bool is_regular_number_finished = false;
+  268 |             std::optional<size_t> regular_number_before_decimal_code_point_first;
+  269 |             std::optional<size_t> regular_number_before_decimal_code_point_last;
+  270 | 
+  271 |             int escaped = 0;
+  272 |             while (char_pos < range.end)
+  273 |             {
+  274 |                 if (*char_pos == '\\')
+  275 |                 {
+  276 |                     ++escaped;
+  277 |                     colors[code_point_pos] = replxx::color::bold(Replxx::Color::LIGHTGRAY);
+  278 |                 }
+  279 |                 /// The counting of escape characters is quite tricky due to double escaping of string literals + regexps,
+  280 |                 /// and the special logic of interpreting escape sequences that are not interpreted by the string literals.
+  281 |                 else if ((escaped % 4 == 0 || escaped % 4 == 3) && nullptr != strchr(metacharacters, *char_pos))
+  282 |                 {
+  283 |                     colors[code_point_pos] = replxx::color::bold(Replxx::Color::BRIGHTMAGENTA);
+  284 |                 }
+  285 |                 else
+  286 |                 {
+  287 |                     colors[code_point_pos] = it->second;
+  288 |                     escaped = 0;
+  289 |                 }
+  290 | 
+  291 |                 if (is_regular_number)
+  292 |                 {
+  293 |                     if (*char_pos == '-')
+  294 |                     {
+  295 |                         /// Skip
+  296 |                     }
+  297 |                     else if (isNumericASCII(*char_pos))
+  298 |                     {
+  299 |                         if (!is_regular_number_finished)
+  300 |                         {
+  301 |                             if (!regular_number_before_decimal_code_point_first)
+  302 |                                 regular_number_before_decimal_code_point_first = code_point_pos;
+  303 |                             regular_number_before_decimal_code_point_last = code_point_pos;
+  304 |                         }
+  305 |                     }
+  306 |                     else if (*char_pos == '.')
+  307 |                     {
+  308 |                         /// We are highlighting only before the decimal point
+  309 |                         is_regular_number_finished = true;
+  310 |                     }
+  311 |                     else
+  312 |                     {
+  313 |                         /// Unexpected, like already pre-formatted numbers, e.g., 1_000, or exponential notation or hex/bin
+  314 |                         /// Do not highlight.
+  315 |                         is_regular_number = false;
+  316 |                     }
+  317 |                 }
+  318 | 
+  319 |                 ++code_point_pos;
+  320 |                 char_pos += UTF8::seqLength(*char_pos);
+  321 |             }
+  322 | 
+  323 |             /// Highlight digit groups inside numbers
+  324 |             if (is_regular_number
+  325 |                 && regular_number_before_decimal_code_point_first
+  326 |                 && regular_number_before_decimal_code_point_last)
+  327 |             {
+  328 |                 size_t number_length = 1 + *regular_number_before_decimal_code_point_last - *regular_number_before_decimal_code_point_first;
+  329 |                 if (number_length >= 5)
+  330 |                 {
+  331 |                     for (int64_t offset = number_length - 4; offset >= 0; offset -= 3)
+  332 |                     {
+  333 |                         size_t number_code_point_pos = *regular_number_before_decimal_code_point_first + offset;
+  334 |                         colors[number_code_point_pos] = replxx::color::underline(colors[number_code_point_pos]);
+  335 |                     }
+  336 |                 }
+  337 |             }
+  338 |         }
+  339 |     }
+  340 | 
+  341 |     if (highlight_matching_identifiers)
+  342 |     {
+  343 |         const char * identifiers_char_pos = begin;
+  344 |         size_t identifiers_code_point_pos = 0;
+  345 |         for (const auto & range : expected.highlights)
+  346 |         {
+  347 |             if ((range.highlight == Highlight::identifier || range.highlight == Highlight::alias)
+  348 |                 && std::string_view(range.begin, range.end) == std::string_view(highlight_matching_identifiers->begin, highlight_matching_identifiers->end))
+  349 |             {
+  350 |                 while (identifiers_char_pos < range.begin)
+  351 |                 {
+  352 |                     ++identifiers_code_point_pos;
+  353 |                     identifiers_char_pos += UTF8::seqLength(*identifiers_char_pos);
+  354 |                 }
+  355 | 
+  356 |                 while (identifiers_char_pos < range.end)
+  357 |                 {
+  358 |                     colors[identifiers_code_point_pos] = replxx::color::underline(colors[identifiers_code_point_pos]);
+  359 |                     ++identifiers_code_point_pos;
+  360 |                     identifiers_char_pos += UTF8::seqLength(*identifiers_char_pos);
+  361 |                 }
+  362 |             }
+  363 |         }
+  364 |     }
+  365 | 
+  366 |     // Pride flag colors.
+  367 |     static const std::array<Replxx::Color, 8> default_colormap =
+  368 |     {
+  369 |         replxx::color::rgb666(4, 2, 3), // Soft pink
+  370 |         replxx::color::rgb666(4, 1, 1), // Red
+  371 |         replxx::color::rgb666(4, 3, 1), // Gold-orange
+  372 |         replxx::color::rgb666(4, 4, 1), // Yellow
+  373 |         replxx::color::rgb666(1, 4, 1), // Green
+  374 |         replxx::color::rgb666(1, 4, 4), // Teal
+  375 |         replxx::color::rgb666(2, 1, 4), // Indigo
+  376 |         replxx::color::rgb666(4, 1, 4)  // Violet
+  377 |     };
+  378 | 
+  379 |     static const std::unordered_map<Replxx::Color, Replxx::Color> bright_colormap =
+  380 |     {
+  381 |         {replxx::color::rgb666(4, 2, 3), replxx::color::rgb666(5, 3, 4)}, // Soft pink
+  382 |         {replxx::color::rgb666(4, 1, 1), replxx::color::rgb666(5, 2, 2)}, // Red
+  383 |         {replxx::color::rgb666(4, 3, 1), replxx::color::rgb666(5, 4, 2)}, // Gold-orange
+  384 |         {replxx::color::rgb666(4, 4, 1), replxx::color::rgb666(5, 5, 2)}, // Yellow
+  385 |         {replxx::color::rgb666(1, 4, 1), replxx::color::rgb666(2, 5, 2)}, // Green
+  386 |         {replxx::color::rgb666(1, 4, 4), replxx::color::rgb666(2, 5, 5)}, // Teal
+  387 |         {replxx::color::rgb666(2, 1, 4), replxx::color::rgb666(3, 2, 5)}, // Indigo
+  388 |         {replxx::color::rgb666(4, 1, 4), replxx::color::rgb666(5, 2, 5)}  // Violet
+  389 |     };
+  390 | 
+  391 |     size_t current_color = 0;
+  392 |     std::vector<Replxx::Color> color_stack;
+  393 |     std::vector<Token> brace_stack;
+  394 |     std::optional<std::tuple<size_t, size_t>> active_matching_brace;
+  395 | 
+  396 |     IParser::Pos highlight_token_iterator(
+  397 |         tokens,
+  398 |         static_cast<uint32_t>(context.getSettingsRef()[Setting::max_parser_depth]),
+  399 |         static_cast<uint32_t>(context.getSettingsRef()[Setting::max_parser_backtracks]));
+  400 | 
+  401 |     try
+  402 |     {
+  403 |         while (!highlight_token_iterator->isEnd())
+  404 |         {
+  405 |             if (highlight_token_iterator->isError())
+  406 |                 break;
+  407 | 
+  408 |             if (highlight_token_iterator->type == TokenType::OpeningRoundBracket)
+  409 |             {
+  410 |                 /// On opening round bracket, remember the color we use for it.
+  411 |                 color_stack.push_back(default_colormap[current_color % default_colormap.size()]);
+  412 |                 brace_stack.push_back(*highlight_token_iterator);
+  413 |                 current_color++;
+  414 | 
+  415 |                 ++highlight_token_iterator;
+  416 |                 continue;
+  417 |             }
+  418 | 
+  419 |             if (highlight_token_iterator->type == TokenType::ClosingRoundBracket)
+  420 |             {
+  421 |                 /// Closing round bracket should match the last opening round bracket.
+  422 |                 /// If there is no opening round bracket, advance.
+  423 |                 if (color_stack.empty() || brace_stack.empty())
+  424 |                 {
+  425 |                     ++highlight_token_iterator;
+  426 |                     continue;
+  427 |                 }
+  428 | 
+  429 |                 /// TODO: @bharatnc replace the usages of countCodePointsWithSeqLength() below with UTF8::countCodePoints()
+  430 |                 /// once it's fixed to handle invalid utf-8 sequences consistently with seqLength.
+  431 |                 /// Highlight the closing round bracket.
+  432 |                 auto highlight_pos = countCodePointsWithSeqLength(query, highlight_token_iterator->begin);
+  433 |                 if (highlight_pos < colors.size())
+  434 |                     colors[highlight_pos] = color_stack.back();
+  435 | 
+  436 |                 /// Highlight the matching opening round bracket.
+  437 |                 auto matching_brace_pos = countCodePointsWithSeqLength(query, brace_stack.back().begin);
+  438 |                 if (matching_brace_pos < colors.size())
+  439 |                     colors[matching_brace_pos] = color_stack.back();
+  440 | 
+  441 |                 /// Check if cursor is on the current or matching round brace.
+  442 |                 auto mapped_cursor_position = static_cast<uint64_t>(cursor_position);
+  443 | 
+  444 |                 auto cursor_on_current_brace = mapped_cursor_position == highlight_pos;
+  445 |                 auto cursor_on_matching_brace = mapped_cursor_position == matching_brace_pos;
+  446 | 
+  447 |                 if (cursor_position < 0 || (cursor_on_current_brace || cursor_on_matching_brace))
+  448 |                 {
+  449 |                     ++highlight_token_iterator;
+  450 |                     color_stack.pop_back();
+  451 |                     brace_stack.pop_back();
+  452 |                     continue;
+  453 |                 }
+  454 | 
+  455 |                 /// If the cursor is on one of the round braces,
+  456 |                 /// highlight both the opening and closing round braces with a brighter color.
+  457 |                 auto bright_color = bright_colormap.at(color_stack.back());
+  458 |                 colors[highlight_pos] = bright_color;
+  459 |                 colors[matching_brace_pos] = bright_color;
+  460 |                 active_matching_brace = std::make_tuple(highlight_pos, matching_brace_pos);
+  461 | 
+  462 |                 /// Remove the last opening round brace from the stack and advance.
+  463 |                 color_stack.pop_back();
+  464 |                 brace_stack.pop_back();
+  465 |                 ++highlight_token_iterator;
+  466 |                 continue;
+  467 |             }
+  468 | 
+  469 |             ++highlight_token_iterator;
+  470 | 
+  471 |             while (highlight_token_iterator->type == TokenType::Semicolon)
+  472 |                 ++highlight_token_iterator;
+  473 |         }
+  474 |     }
+  475 |     catch (...)
+  476 |     {
+  477 |         /// Skip highlighting in the case of exceptions during parsing.
+  478 |         /// It is ok to ignore unknown exceptions here.
+  479 |         return;
+  480 |     }
+  481 | 
+  482 |     Token last_token = token_iterator.max();
+  483 |     /// Raw data in INSERT queries, which is not necessarily tokenized.
+  484 |     const char * insert_data = ast ? getInsertData(ast) : nullptr;
+  485 | 
+  486 |     /// Highlight the last error in red. If the parser failed or the lexer found an invalid token,
+  487 |     /// or if it didn't parse all the data (except, the data for INSERT query, which is legitimately unparsed)
+  488 |     if ((!parse_res || last_token.isError())
+  489 |         && !(insert_data && expected.max_parsed_pos >= insert_data)
+  490 |         && expected.max_parsed_pos >= char_pos)
+  491 |     {
+  492 |         code_point_pos += countCodePointsWithSeqLength(query, expected.max_parsed_pos) - countCodePointsWithSeqLength(query, char_pos);
+  493 | 
+  494 |         if (code_point_pos >= colors.size())
+  495 |             code_point_pos = colors.size() - 1;
+  496 | 
+  497 |         colors[code_point_pos] = Replxx::Color::BRIGHTRED;
+  498 | 
+  499 |         if (active_matching_brace)
+  500 |         {
+  501 |             const auto & [highlight_pos, matching_brace_pos] = *active_matching_brace;
+  502 | 
+  503 |             // highlight_pos and matching_brace_pos are already code points
+  504 |             /// If the cursor is on one of the round brackets marked as an error,
+  505 |             /// highlight both with a brighter color.
+  506 |             if (code_point_pos == matching_brace_pos || code_point_pos == highlight_pos)
+  507 |             {
+  508 |                 colors[matching_brace_pos] = replxx::color::rgb666(5, 0, 1);
+  509 |                 colors[highlight_pos] = replxx::color::rgb666(5, 0, 1);
+  510 |             }
+  511 |         }
+  512 |     }
+  513 | 
+  514 |     /// This is a callback for the client/local app to better find query end. Note: this is a kludge, remove it.
+  515 |     if (last_token.type == TokenType::Semicolon || last_token.type == TokenType::VerticalDelimiter
+  516 |         || query.ends_with(';') || query.ends_with("\\G"))  /// This is for raw data in INSERT queries, which is not necessarily tokenized.
+  517 |     {
+  518 |         ReplxxLineReader::setLastIsDelimiter(true);
+  519 |     }
+  520 |     else if (last_token.type != TokenType::Whitespace)
+  521 |     {
+  522 |         ReplxxLineReader::setLastIsDelimiter(false);
+  523 |     }
+  524 | }
+  525 | 
+  526 | String highlighted(const String & query, const Context & context)
+  527 | {
+  528 |     const size_t num_code_points = countCodePointsWithSeqLength(query, query.data() + query.size());
+  529 | 
+  530 |     std::vector<replxx::Replxx::Color> colors(num_code_points, replxx::Replxx::Color::DEFAULT);
+  531 |     highlight(query, colors, context, 0);
+  532 | 
+  533 |     String res;
+  534 |     size_t query_size = query.size();
+  535 |     res.reserve(query_size * 2);
+  536 | 
+  537 |     size_t byte_pos = 0;
+  538 |     size_t code_point_pos = 0;
+  539 |     replxx::Replxx::Color prev_color = replxx::Replxx::Color::DEFAULT;
+  540 |     while (byte_pos < query_size)
+  541 |     {
+  542 |         auto curr_color = colors[code_point_pos];
+  543 |         if (curr_color != prev_color)
+  544 |         {
+  545 |             res += replxx::ansi_color(curr_color);
+  546 |             prev_color = curr_color;
+  547 |         }
+  548 |         size_t code_point_length = UTF8::seqLength(query[byte_pos]);
+  549 |         res.append(query.data() + byte_pos, code_point_length);
+  550 |         byte_pos += code_point_length;
+  551 |         ++code_point_pos;
+  552 |     }
+  553 |     if (replxx::Replxx::Color::DEFAULT != prev_color)
+  554 |         res += replxx::ansi_color(replxx::Replxx::Color::DEFAULT);
+  555 | 
+  556 |     return res;
+  557 | }
+  558 | #endif
+  559 | 
+  560 | void skipSpacesAndComments(const char*& pos, const char* end, std::function<void(std::string_view)> comment_callback)
+  561 | {
+  562 |     do
+  563 |     {
+  564 |         /// skip spaces to avoid throw exception after last query
+  565 |         while (pos != end && std::isspace(*pos))
+  566 |             ++pos;
+  567 | 
+  568 |         const char * comment_begin = pos;
+  569 |         /// for skip comment after the last query and to not throw exception
+  570 |         if (end - pos > 2 && *pos == '-' && *(pos + 1) == '-')
+  571 |         {
+  572 |             pos += 2;
+  573 |             /// skip until the end of the line
+  574 |             while (pos != end && *pos != '\n')
+  575 |                 ++pos;
+  576 |             if (comment_callback)
+  577 |                 comment_callback(std::string_view(comment_begin, pos - comment_begin));
+  578 |         }
+  579 |         /// need to parse next sql
+  580 |         else
+  581 |             break;
+  582 |     } while (pos != end);
+  583 | }
+  584 | 
+  585 | String formatQuery(String query)
+  586 | {
+  587 |     const unsigned max_parser_depth = DBMS_DEFAULT_MAX_PARSER_DEPTH;
+  588 |     const unsigned max_parser_backtracks = DBMS_DEFAULT_MAX_PARSER_BACKTRACKS;
+  589 | 
+  590 |     ParserQuery parser(query.data() + query.size(), /*allow_settings_after_format_in_insert_=*/ false, /*implicit_select_=*/ false);
+  591 | 
+  592 |     String res;
+  593 |     res.reserve(query.size());
+  594 | 
+  595 |     auto comments_callback = [&](std::string_view comment)
+  596 |     {
+  597 |         res += comment;
+  598 |         res += '\n';
+  599 |     };
+  600 | 
+  601 |     const char * begin = query.data();
+  602 |     const char * pos = begin;
+  603 |     const char * end = begin + query.size();
+  604 | 
+  605 |     skipSpacesAndComments(pos, end, comments_callback);
+  606 | 
+  607 |     size_t queries = 0;
+  608 |     while (pos < end)
+  609 |     {
+  610 |         const char * query_start = pos;
+  611 |         const ASTPtr ast = parseQueryAndMovePosition(parser, pos, end, "query in editor", /*allow_multi_statements=*/ true, /*max_query_size=*/ 0, max_parser_depth, max_parser_backtracks);
+  612 | 
+  613 |         std::string_view insert_query_payload;
+  614 |         if (auto * insert_ast = ast->as<ASTInsertQuery>(); insert_ast && insert_ast->data)
+  615 |         {
+  616 |             if (Poco::toLower(insert_ast->format) == "values")
+  617 |             {
+  618 |                 /// Reset format to default to have `INSERT INTO table VALUES` instead of `INSERT INTO table VALUES FORMAT Values`
+  619 |                 insert_ast->format.clear();
+  620 | 
+  621 |                 /// We assume that data ends with a newline character (same as in other places)
+  622 |                 const char * this_query_end = find_first_symbols<'\n'>(insert_ast->data, end);
+  623 |                 insert_ast->end = this_query_end;
+  624 |                 pos = this_query_end;
+  625 | 
+  626 |                 /// Remove semicolon from the INSERT query payload, since it will be added explicitly below
+  627 |                 if (*insert_ast->end == '\n')
+  628 |                 {
+  629 |                     while (insert_ast->end > insert_ast->data && std::isspace(*insert_ast->end))
+  630 |                         --insert_ast->end;
+  631 |                 }
+  632 |             }
+  633 |             else
+  634 |                 pos = insert_ast->end;
+  635 | 
+  636 |             /// No need to use getReadBufferFromASTInsertQuery() here, since it does extra things that we do not need here (i.e. handle INFILE)
+  637 |             insert_query_payload = std::string_view(insert_ast->data, insert_ast->end);
+  638 |         }
+  639 | 
+  640 |         bool multiline_query = std::string_view(query_start, pos).contains('\n');
+  641 |         if (multiline_query)
+  642 |             res += ast->formatWithSecretsMultiLine();
+  643 |         else
+  644 |             res += ast->formatWithSecretsOneLine();
+  645 | 
+  646 |         if (!insert_query_payload.empty())
+  647 |         {
+  648 |             res += ' ';
+  649 |             res += insert_query_payload;
+  650 |         }
+  651 | 
+  652 |         bool need_query_delimiter = pos != end || queries > 0;
+  653 |         if (need_query_delimiter)
+  654 |         {
+  655 |             res += ';';
+  656 |             res += '\n';
+  657 |         }
+  658 | 
+  659 |         ++queries;
+  660 |         skipSpacesAndComments(pos, end, comments_callback);
+  661 |     }
+  662 | 
+  663 |     return res;
+  664 | }
+  665 | 
+  666 | }
+```
+
+### File: `tests/queries/0_stateless/03572_highlight_regexp_replace.reference` (at af98569647a6)
+```
+    1 | [0;1mSELECT[0m
+    2 |     [0;22;33mREGEXP_REPLACE[0;38;5;218m([0;22;36mReferer[0m, [0;22;32m'[0;1;35;1m^[0;22;32mhttps[0;1;35;1m?:[0;22;32m//[0;1;35;1m(?:[0;22;32mwww[0;22;37;1m\\[0;22;32m.[0;1;35;1m)?([^[0;22;32m/[0;1;35;1m]+)[0;22;32m/[0;1;35;1m.*$[0;22;32m'[0m, [0;22;32m'[0;22;37;1m\\[0;22;32m1'[0;38;5;218m)[0m [0;1mAS[0m [0;38;5;44mk[0m,
+    3 |     [0;22;33mAVG[0;38;5;210m([0;22;33mlength[0;38;5;222m([0;22;36mReferer[0;38;5;222m)[0;38;5;210m)[0m [0;1mAS[0m [0;38;5;44ml[0m,
+    4 |     [0;22;33mCOUNT[0;38;5;228m([0m*[0;38;5;228m)[0m [0;1mAS[0m [0;38;5;44mc[0m,
+    5 |     [0;22;33mMIN[0;38;5;120m([0;22;36mReferer[0;38;5;120m)[0m
+    6 | [0;1mFROM[0m [0;22;33murl[0;38;5;123m([0;22;32m'https://clickhouse-public-datasets-eu-west-1.s3.amazonaws.com/hits_1t/0002.parquet'[0;38;5;123m)[0m
+    7 | [0;1mWHERE[0m [0;22;36mReferer[0m != [0;22;32m''[0m
+    8 | [0;1mGROUP BY[0m [0;22;36mk[0m
+    9 | [0;1mHAVING[0m [0;22;33mCOUNT[0;38;5;141m([0m*[0;38;5;141m)[0m > [0;38;5;40m10[0;38;5;40;4m0[0;38;5;40m000[0m
+   10 | [0;1mORDER BY[0m [0;22;36ml[0m [0;1mDESC[0m
+   11 | [0;1mLIMIT[0m [0;38;5;40m25[0m
+   12 | [0;1mSELECT[0m
+   13 |     [0;22;33mREGEXP_REPLACE[0;38;5;218m([0;22;36mReferer[0m, [0;22;32m'[0;1;35;1m^[0;22;32mhttps[0;1;35;1m?:[0;22;32m//[0;1;35;1m(?:[0;22;32mwww[0;22;37;1m\\[0;22;32m.[0;1;35;1m)?([^[0;22;32m/[0;1;35;1m]+)[0;22;32m/[0;1;35;1m.*$[0;22;32m'[0m, [0;22;32m'[0;22;37;1m\\[0;22;32m1'[0;38;5;218m)[0m [0;1mAS[0m [0;38;5;44mk[0m,
+   14 |     [0;22;33mAVG[0;38;5;210m([0;22;33mlength[0;38;5;222m([0;22;36mReferer[0;38;5;222m)[0;38;5;210m)[0m [0;1mAS[0m [0;38;5;44ml[0m,
+   15 |     [0;22;33mCOUNT[0;38;5;228m([0m*[0;38;5;228m)[0m [0;1mAS[0m [0;38;5;44mc[0m,
+   16 |     [0;22;33mMIN[0;38;5;120m([0;22;36mReferer[0;38;5;120m)[0m
+   17 | [0;1mFROM[0m [0;22;33murl[0;38;5;123m([0;22;32m'https://clickhouse-public-datasets-eu-west-1.s3.amazonaws.com/hits_1t/0002.parquet'[0;38;5;123m)[0m
+   18 | [0;1mWHERE[0m [0;22;36mReferer[0m != [0;22;32m''[0m
+   19 | [0;1mGROUP BY[0m [0;22;36mk[0m
+   20 | [0;1mHAVING[0m [0;22;33mCOUNT[0;38;5;141m([0m*[0;38;5;141m)[0m > [0;38;5;40m10[0;38;5;40;4m0[0;38;5;40m000[0m
+   21 | [0;1mORDER BY[0m [0;22;36ml[0m [0;1mDESC[0m
+   22 | [0;1mLIMIT[0m [0;38;5;40m25[0m
+```
+
+### File: `tests/queries/0_stateless/03777_highlight_digit_groups_in_format.reference` (at af98569647a6)
+```
+    1 | [0;1mSELECT[0m
+    2 |     [0;38;5;40m1[0m,
+    3 |     [0;38;5;40m-1[0m,
+    4 |     [0;38;5;40m-1.000001[0m
+    5 | [0;1mSELECT[0m
+    6 |     [0;38;5;40m12[0m,
+    7 |     [0;38;5;40m-12[0m,
+    8 |     [0;38;5;40m-12.000001[0m
+    9 | [0;1mSELECT[0m
+   10 |     [0;38;5;40m123[0m,
+   11 |     [0;38;5;40m-123[0m,
+   12 |     [0;38;5;40m-123.000001[0m
+   13 | [0;1mSELECT[0m
+   14 |     [0;38;5;40m1234[0m,
+   15 |     [0;38;5;40m-1234[0m,
+   16 |     [0;38;5;40m-1234.000001[0m
+   17 | [0;1mSELECT[0m
+   18 |     [0;38;5;40m1[0;38;5;40;4m2[0;38;5;40m345[0m,
+   19 |     [0;38;5;40m-1[0;38;5;40;4m2[0;38;5;40m345[0m,
+   20 |     [0;38;5;40m-1[0;38;5;40;4m2[0;38;5;40m345.000001[0m
+   21 | [0;1mSELECT[0m
+   22 |     [0;38;5;40m12[0;38;5;40;4m3[0;38;5;40m456[0m,
+   23 |     [0;38;5;40m-12[0;38;5;40;4m3[0;38;5;40m456[0m,
+   24 |     [0;38;5;40m-12[0;38;5;40;4m3[0;38;5;40m456.000001[0m
+   25 | [0;1mSELECT[0m
+   26 |     [0;38;5;40;4m1[0;38;5;40m23[0;38;5;40;4m4[0;38;5;40m567[0m,
+   27 |     [0;38;5;40m-[0;38;5;40;4m1[0;38;5;40m23[0;38;5;40;4m4[0;38;5;40m567[0m,
+   28 |     [0;38;5;40m-[0;38;5;40;4m1[0;38;5;40m23[0;38;5;40;4m4[0;38;5;40m567.000001[0m
+   29 | [0;1mSELECT[0m
+   30 |     [0;38;5;40m1[0;38;5;40;4m2[0;38;5;40m34[0;38;5;40;4m5[0;38;5;40m678[0m,
+   31 |     [0;38;5;40m-1[0;38;5;40;4m2[0;38;5;40m34[0;38;5;40;4m5[0;38;5;40m678[0m,
+   32 |     [0;38;5;40m-1[0;38;5;40;4m2[0;38;5;40m34[0;38;5;40;4m5[0;38;5;40m678.000001[0m
+   33 | [0;1mSELECT[0m
+   34 |     [0;38;5;40m12[0;38;5;40;4m3[0;38;5;40m45[0;38;5;40;4m6[0;38;5;40m789[0m,
+   35 |     [0;38;5;40m-12[0;38;5;40;4m3[0;38;5;40m45[0;38;5;40;4m6[0;38;5;40m789[0m,
+   36 |     [0;38;5;40m-12[0;38;5;40;4m3[0;38;5;40m45[0;38;5;40;4m6[0;38;5;40m789.000001[0m
+   37 | [0;1mSELECT[0m
+   38 |     [0;38;5;40;4m1[0;38;5;40m23[0;38;5;40;4m4[0;38;5;40m56[0;38;5;40;4m7[0;38;5;40m890[0m,
+   39 |     [0;38;5;40m-[0;38;5;40;4m1[0;38;5;40m23[0;38;5;40;4m4[0;38;5;40m56[0;38;5;40;4m7[0;38;5;40m890[0m,
+   40 |     [0;38;5;40m-[0;38;5;40;4m1[0;38;5;40m23[0;38;5;40;4m4[0;38;5;40m56[0;38;5;40;4m7[0;38;5;40m890.000001[0m
+   41 | [0;1mSELECT[0m
+   42 |     [0;38;5;40;4m1[0;38;5;40m23[0;38;5;40;4m4[0;38;5;40m56[0;38;5;40;4m7[0;38;5;40m890[0m,
+   43 |     [0;38;5;40;4m1[0;38;5;40m19[0;38;5;40;4m3[0;38;5;40m046[0m,
+   44 |     [0;38;5;40m1.23456e83[0m
+```
+
+### File: `tests/queries/0_stateless/03777_highlight_digit_groups_in_format.sh` (at af98569647a6)
+```
+    1 | #!/usr/bin/env bash
+    2 | 
+    3 | CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+    4 | # shellcheck source=../shell_config.sh
+    5 | . "$CUR_DIR"/../shell_config.sh
+    6 | 
+    7 | ${CLICKHOUSE_FORMAT} --hilite --query "SELECT 1, -1, -1.000001";
+    8 | ${CLICKHOUSE_FORMAT} --hilite --query "SELECT 12, -12, -12.000001";
+    9 | ${CLICKHOUSE_FORMAT} --hilite --query "SELECT 123, -123, -123.000001";
+   10 | ${CLICKHOUSE_FORMAT} --hilite --query "SELECT 1234, -1234, -1234.000001";
+   11 | ${CLICKHOUSE_FORMAT} --hilite --query "SELECT 12345, -12345, -12345.000001";
+   12 | ${CLICKHOUSE_FORMAT} --hilite --query "SELECT 123456, -123456, -123456.000001";
+   13 | ${CLICKHOUSE_FORMAT} --hilite --query "SELECT 1234567, -1234567, -1234567.000001";
+   14 | ${CLICKHOUSE_FORMAT} --hilite --query "SELECT 12345678, -12345678, -12345678.000001";
+   15 | ${CLICKHOUSE_FORMAT} --hilite --query "SELECT 123456789, -123456789, -123456789.000001";
+   16 | ${CLICKHOUSE_FORMAT} --hilite --query "SELECT 1234567890, -1234567890, -1234567890.000001";
+   17 | ${CLICKHOUSE_FORMAT} --hilite --query "SELECT 1_234_567_890, 0x123456, 123456e78";
+```
+
+## 1-Hop Related Repository Files (at Review Commit)
+### Related File: `src/Client/ClientBaseHelpers.h` (at af98569647a6)
+```
+    1 | #pragma once
+    2 | 
+    3 | #include <string_view>
+    4 | #include <Core/Types.h>
+    5 | #include "config.h"
+    6 | 
+    7 | #if USE_REPLXX
+    8 | #   include <Client/ReplxxLineReader.h>
+    9 | #endif
+   10 | 
+   11 | 
+   12 | namespace DB
+   13 | {
+   14 | 
+   15 | class Context;
+   16 | 
+   17 | /// Should we celebrate a bit?
+   18 | bool isNewYearMode();
+   19 | 
+   20 | bool isChineseNewYearMode(const String & local_tz);
+   21 | 
+   22 | std::string getChineseZodiac();
+   23 | 
+   24 | bool isCloudEndpoint(const std::string & host);
+   25 | 
+   26 | #if USE_REPLXX
+   27 | void highlight(const String & query, std::vector<replxx::Replxx::Color> & colors, const Context & context, int cursor_position);
+   28 | String highlighted(const String & query, const Context & context);
+   29 | #endif
+   30 | 
+   31 | String formatQuery(String query);
+   32 | 
+   33 | void skipSpacesAndComments(const char*& pos, const char* end, std::function<void(std::string_view)> comment_callback);
+   34 | 
+   35 | }
+```
+
+
+Review the Pull Request above and return ONLY the JSON object with your findings.

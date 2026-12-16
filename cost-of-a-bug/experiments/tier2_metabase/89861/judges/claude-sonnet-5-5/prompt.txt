@@ -1,0 +1,44 @@
+{"c3cc1dbd29f81b7c4": {"path": "e2e/support/helpers/e2e-codemirror-helpers.ts", "start_line": 30, "end_line": 30, "side": "right", "category": "Code Defect", "severity": "medium", "comment": "`shouldBeFocused()` checks the closest `.cm-editor` ancestor of the helper's target element. If the target itself is the editor, `closest()` includes the element; however, if the target is a CodeMirror child without an editor ancestor in the queried DOM subtree, this assertion can fail where the previous descendant query (`get().get('.cm-editor')`) succeeded. The helper's target shape is not shown, so this changes the focus check's coverage and can break focus waits for existing callers."}, "c98244fed05a440a7": {"path": "e2e/support/helpers/e2e-codemirror-helpers.ts", "start_line": 29, "end_line": 29, "side": "right", "category": "Code Defect", "severity": "medium", "comment": "`closest()` searches only the selected element and its ancestors, whereas the previous assertion searched for a `.cm-editor` descendant. If `get()` selects a test-id wrapper around the editor, this yields no element and the focus assertion times out, breaking focus and typing helpers. Preserve the descendant lookup or otherwise handle both DOM relationships."}}
+
+Pinned diff
+diff --git a/e2e/support/helpers/e2e-codemirror-helpers.ts b/e2e/support/helpers/e2e-codemirror-helpers.ts
+index ea6282aa2cc0..df35dc3250db 100644
+--- a/e2e/support/helpers/e2e-codemirror-helpers.ts
++++ b/e2e/support/helpers/e2e-codemirror-helpers.ts
+@@ -22,7 +22,11 @@ export function codeMirrorHelpers<T extends object>(testId: string, extra: T) {
+          */
+         force: true,
+       });
+-      helpers.get().get(".cm-editor").should("have.class", "cm-focused");
++      helpers.shouldBeFocused();
++      return helpers;
++    },
++    shouldBeFocused() {
++      helpers.get().closest(".cm-editor").should("have.class", "cm-focused");
+       return helpers;
+     },
+     blur() {
+@@ -49,7 +53,7 @@ export function codeMirrorHelpers<T extends object>(testId: string, extra: T) {
+         // The editor can be a lazily loaded chunk, so it may still be mounting.
+         // Wait for it to hold focus before typing, or the first keystroke goes
+         // nowhere. Do not click it: that would move the caret.
+-        helpers.get().get(".cm-editor").should("have.class", "cm-focused");
++        helpers.shouldBeFocused();
+       }
+ 
+       if (allowFastSet) {
+diff --git a/e2e/test/scenarios/visualizations/charts/bar_chart.cy.spec.ts b/e2e/test/scenarios/visualizations/charts/bar_chart.cy.spec.ts
+index a1ece48a6a7d..f9c9af6a79be 100644
+--- a/e2e/test/scenarios/visualizations/charts/bar_chart.cy.spec.ts
++++ b/e2e/test/scenarios/visualizations/charts/bar_chart.cy.spec.ts
+@@ -147,9 +147,7 @@ describe("scenarios > visualizations > bar chart", () => {
+       // The editor formats the opened expression asynchronously and takes
+       // focus on mount; editing the name before that sends keys to the editor.
+       H.CustomExpressionEditor.value().should("equal", "Sum([Total])");
+-      H.CustomExpressionEditor.get()
+-        .get(".cm-editor")
+-        .should("have.class", "cm-focused");
++      H.CustomExpressionEditor.shouldBeFocused();
+ 
+       H.CustomExpressionEditor.nameInput().clear().type("Sum");
+       H.popover().button("Update").click();

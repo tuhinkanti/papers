@@ -1,0 +1,50 @@
+{
+  "context": "diff_only",
+  "cost_usd_reported": 0.025556,
+  "effort": "high",
+  "elapsed_seconds": 12.94,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "`self._get_mm_num_tokens(mm_inputs)` returns a dict that maps each modality to its token count, and dicts are unhashable. This PR now passes it as a positional arg to `logger.warning_once`. `_print_warning_once` is wrapped in `functools.lru_cache`, which hashes every argument, so this call raises `TypeError: unhashable type: 'dict'` instead of logging. Before the PR the dict was formatted into an f-string, so nothing needed to be hashed. As a result, profiling the dummy encoder data in V0 crashes whenever `total_len > seq_len`, when it should only warn. Fix: pre-format the value (e.g. `str(...)`) or convert it to a hashable type before passing it.",
+      "end_line": 225,
+      "path": "vllm/multimodal/profiling.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 217
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Same bug as in the encoder path. `self._get_mm_num_tokens(mm_inputs)` returns an unhashable dict, and it is passed as a positional arg to the `lru_cache`-wrapped `_print_warning_once`. Under V0, whenever the sequence length is too short for the worst-case multimodal embeddings, decoder dummy-data profiling raises `TypeError: unhashable type: 'dict'` instead of logging the warning. Pass a hashable value instead, e.g. `str(...)` or `tuple(sorted(d.items()))`.",
+      "end_line": 250,
+      "path": "vllm/multimodal/profiling.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 242
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`info_once`/`warning_once` now forward `*args` to an `lru_cache`-wrapped function, so every argument must be hashable at runtime. The `Hashable` annotation is not enforced. Any caller that passes a list, dict or other unhashable value (normal with `logger.warning`) gets a `TypeError` from the cache lookup, and the message is never logged. The `profiling.py` call sites in this PR already hit this. The helper should handle unhashable args, e.g. catch `TypeError` and log anyway, or key the cache on `msg % args`.",
+      "end_line": 64,
+      "path": "vllm/logger.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 55
+    }
+  ],
+  "input_tokens": 11422,
+  "instance_id": "vllm-project__vllm#pr17425",
+  "language": "Python",
+  "model": "claude-sonnet-5-5",
+  "n_findings": 3,
+  "output_tokens": 1700,
+  "pack_sha256": "09f99b128af8d8892425c84e6fb8a422da1267c3e7c37060f6d75b089e4bc1b8",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 876,
+  "recorded_at": "2026-11-30T01:38:15.641441Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

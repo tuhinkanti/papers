@@ -1,0 +1,107 @@
+=== CANDIDATE FINDING ===
+path: packages/@n8n/api-types/src/schemas/user.schema.ts
+lines: 25-30
+category: Code Defect
+severity: medium
+comment: Both response schemas use a role enum limited to built-in slugs, but the supplied integration tests show that the application can assign a custom global role. When a listed row includes such a role, Zod rejects the row and the whole list request fails. The previous list schema had the same limitation; the new member/admin split carries it forward. Use a response validator that accepts supported custom global role slugs.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: n8n-io/n8n
+- Language: TypeScript
+- PR Number: #20188
+- Title: chore(core): Restrict user properties returned based on global scope
+- Base Commit: ef550104cdceb8113381c24fabb63d7e0f6fa6a4
+- Review Commit: f523897785e1a45484b31c9bb16e66e060553601
+
+
+=== TARGET FILE DIFF (packages/@n8n/api-types/src/schemas/user.schema.ts) ===
+diff --git a/packages/@n8n/api-types/src/schemas/user.schema.ts b/packages/@n8n/api-types/src/schemas/user.schema.ts
+index baf0f4a3..0424f0e8 100644
+--- a/packages/@n8n/api-types/src/schemas/user.schema.ts
++++ b/packages/@n8n/api-types/src/schemas/user.schema.ts
+@@ -22,12 +22,15 @@ export const userProjectSchema = z.object({
+ 	name: z.string(),
+ });
+ 
+-export const userListItemSchema = z.object({
++export const userMemberSchema = z.object({
+ 	id: z.string(),
+ 	firstName: z.string().nullable().optional(),
+ 	lastName: z.string().nullable().optional(),
+ 	email: z.string().email().nullable().optional(),
+ 	role: roleSchema.optional(),
++});
++
++export const userAdminSchema = userMemberSchema.extend({
+ 	isPending: z.boolean().optional(),
+ 	isOwner: z.boolean().optional(),
+ 	signInType: z.string().optional(),
+@@ -41,8 +44,8 @@ export const userListItemSchema = z.object({
+ 
+ export const usersListSchema = z.object({
+ 	count: z.number(),
+-	items: z.array(userListItemSchema),
++	items: z.array(userAdminSchema),
+ });
+ 
+-export type User = z.infer<typeof userListItemSchema>;
++export type User = z.infer<typeof userAdminSchema>;
+ export type UsersList = z.infer<typeof usersListSchema>;
+
+=== SURROUNDING CODE WINDOW (packages/@n8n/api-types/src/schemas/user.schema.ts, lines 1-90) ===
+    1 |     1 | import { projectRoleSchema } from '@n8n/permissions';
+    2 |     2 | import { z } from 'zod';
+    3 |     3 | 
+    4 |     4 | import { userSettingsSchema } from './user-settings.schema';
+    5 |     5 | 
+    6 |     6 | export const ROLE = {
+    7 |     7 | 	Owner: 'global:owner',
+    8 |     8 | 	Member: 'global:member',
+    9 |     9 | 	Admin: 'global:admin',
+   10 |    10 | 	Default: 'default', // default user with no email when setting up instance
+   11 |    11 | } as const;
+   12 |    12 | 
+   13 |    13 | export type Role = (typeof ROLE)[keyof typeof ROLE];
+   14 |    14 | 
+   15 |    15 | // Ensuring the array passed to z.enum is correctly typed as non-empty.
+   16 |    16 | const roleValuesForSchema = Object.values(ROLE) as [Role, ...Role[]];
+   17 |    17 | export const roleSchema = z.enum(roleValuesForSchema);
+   18 |    18 | 
+   19 |    19 | export const userProjectSchema = z.object({
+   20 |    20 | 	id: z.string(),
+   21 |    21 | 	role: projectRoleSchema,
+   22 |    22 | 	name: z.string(),
+   23 |    23 | });
+   24 |    24 | 
+   25 |    25 | export const userMemberSchema = z.object({
+   26 |    26 | 	id: z.string(),
+   27 |    27 | 	firstName: z.string().nullable().optional(),
+   28 |    28 | 	lastName: z.string().nullable().optional(),
+   29 |    29 | 	email: z.string().email().nullable().optional(),
+   30 |    30 | 	role: roleSchema.optional(),
+   31 |    31 | });
+   32 |    32 | 
+   33 |    33 | export const userAdminSchema = userMemberSchema.extend({
+   34 |    34 | 	isPending: z.boolean().optional(),
+   35 |    35 | 	isOwner: z.boolean().optional(),
+   36 |    36 | 	signInType: z.string().optional(),
+   37 |    37 | 	settings: userSettingsSchema.nullable().optional(),
+   38 |    38 | 	personalizationAnswers: z.object({}).passthrough().nullable().optional(),
+   39 |    39 | 	projectRelations: z.array(userProjectSchema).nullable().optional(),
+   40 |    40 | 	mfaEnabled: z.boolean().optional(),
+   41 |    41 | 	lastActiveAt: z.string().nullable().optional(),
+   42 |    42 | 	inviteAcceptUrl: z.string().optional(),
+   43 |    43 | });
+   44 |    44 | 
+   45 |    45 | export const usersListSchema = z.object({
+   46 |    46 | 	count: z.number(),
+   47 |    47 | 	items: z.array(userAdminSchema),
+   48 |    48 | });
+   49 |    49 | 
+   50 |    50 | export type User = z.infer<typeof userAdminSchema>;
+   51 |    51 | export type UsersList = z.infer<typeof usersListSchema>;
+   52 | ```
+   53 | 
+
+Return ONLY the JSON verdict object (KEEP or DROP).

@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: cline__cline#pr5177\n\n=== REFERENCE COMMENTS (2) ===\n[REF 0] path=src/core/task/index.ts lines=1320-1320 cat=Maintainability and Readability note=The checkpoint process comment is overly verbose and difficult to parse; restructure it using bullet points or shorter comments for clarity.\n[REF 1] path=src/core/task/index.ts lines=1322-1322 cat=Code Defect note=Missing error handling for the asynchronous checkpoint commit operation may cause unhandled promise rejections and leave checkpoint messages without commit hashes on failure.\n\n=== CANDIDATE FINDINGS (2) ===\n[FINDING 0] path=src/core/task/index.ts lines=1322-1334 cat=Code Defect comment=The fire-and-forget `this.checkpointTracker.commit().then(...)` has no `.catch()`. If `commit()` rejects, the rejection is unhandled. The pre-change code propagated the error through `await`, so this is a new failure mode. The trailing comment `// silently fails for now` is also no longer accurate, because failures now surface as unhandled rejections rather than being contained. Add a `.catch` that logs the error, or otherwise handle the failure explicitly.\n[FINDING 1] path=src/core/task/index.ts lines=1321-1332 cat=Code Defect comment=`await this.say(\"checkpoint_created\")` now runs unconditionally, before the commit result is known. Previously the message was emitted only when `commitHash` was truthy, so a no-change commit that returns undefined now produces a checkpoint entry with no hash. The hash is also attached later by re-finding the last `checkpoint_created` message index after an async gap. If another checkpoint is created in the meantime, the hash can be written to the wrong message.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "c2d2d5986a1658fe207f780acd4eed9b9a3baaf8fb367fc65abf69c5cf0f9793",
+  "transport": "opencode-go-http"
+}

@@ -1,0 +1,33 @@
+{
+ "model": "claude-sonnet-5-5",
+ "instance_id": "timescale__timescaledb#pr7632",
+ "arm": "high",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "tsl/src/compression/recompress.c",
+   "start_line": 172,
+   "end_line": 174,
+   "side": "right",
+   "category": "Maintainability and Readability",
+   "severity": "medium",
+   "comment": "The elog is unconditional. It sits in the common path of recompress_chunk_segmentwise_impl, so it fires for every segmentwise recompression, including chunks that do have segmentby columns. With debug_compression_path_info on (INFO level), users get \"using non-segmentby index for recompression\" for chunks that are segmented, which is false and misleading. When the GUC is off, an extra DEBUG1 message with the same wrong text is emitted. The message should be guarded by a check that there are no segmentby columns (for example ts_array_length(settings->fd.segmentby) == 0). The statement also has a stray space before the semicolon, which is a formatting violation."
+  },
+  {
+   "path": "tsl/src/compression/api.c",
+   "start_line": 1066,
+   "end_line": 1070,
+   "side": "right",
+   "category": "Performance",
+   "severity": "low",
+   "comment": "The guard that skipped segmentwise recompression for chunks with no segmentby columns is removed. The deleted comment said segmentwise recompression is less performant than a full recompression there, and nothing in this PR shows that has changed. With no segmentby, the whole chunk is one segment, so every compressed batch gets decompressed and re-sorted anyway. That makes this path no better than full recompression, plus the extra index and segment bookkeeping. Existing no-segmentby chunks now take a different code path (note the changed compressed chunk name expectation in an existing test). The change should be justified or benchmarked, and the code should handle the case where get_compressed_chunk_index returns InvalidOid for such chunks."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 62751,
+ "output_tokens": 1944,
+ "reasoning_tokens": 0,
+ "cost_usd_reported": 0.27044,
+ "seconds": 16.8,
+ "missing_usage": false
+}

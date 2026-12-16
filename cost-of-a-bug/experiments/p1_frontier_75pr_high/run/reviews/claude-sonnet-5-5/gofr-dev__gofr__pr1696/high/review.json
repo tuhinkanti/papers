@@ -1,0 +1,33 @@
+{
+ "model": "claude-sonnet-5-5",
+ "instance_id": "gofr-dev__gofr#pr1696",
+ "arm": "high",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "pkg/gofr/handler.go",
+   "start_line": 71,
+   "end_line": 75,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "ServeHTTP mutates `h.container.Logger`, which is a single container shared by every concurrent request, so this is a data race with cross-request effects. Concurrent requests overwrite each other's logger, so logs can carry another request's trace ID. Each deferred restore can also write back another request's ContextLogger instead of the real logger. That leaves a stale request-scoped logger, with its trace ID and context, installed permanently, or builds nested wrappers. The handler goroutine, `panicRecoveryHandler` and `logError` also read `h.container.Logger` while other requests write it, and that goroutine can outlive ServeHTTP after a timeout. Anything else that uses `container.Logger` (services, datasources, middleware) reads this mutated field too. The trace-aware logger should be request-scoped, for example stored on the Context or created per request, instead of swapping a shared field."
+  },
+  {
+   "path": "pkg/gofr/logging/ctx_logger.go",
+   "start_line": 28,
+   "end_line": 35,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`append(args, ...)` on the variadic slice can write into the caller's backing array when it has spare capacity, for example `log.Info(sliceWithCap...)`. That corrupts the caller's data and races if the slice is shared across goroutines. The trace info is also injected as a magic `map[string]any{\"__trace_id__\": ...}` argument that only the built-in `logger.logf` strips. Any other Logger implementation used as `base` will print or serialize the extra map as part of the message. A user-supplied `map[string]any` containing that key could also be swallowed. Copy into a new slice before appending, and prefer an explicit mechanism over a sentinel argument."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 18817,
+ "output_tokens": 1507,
+ "reasoning_tokens": 0,
+ "cost_usd_reported": 0.090334,
+ "seconds": 13.2,
+ "missing_usage": false
+}

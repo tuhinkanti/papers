@@ -1,0 +1,34 @@
+{
+ "model": "claude-sonnet-5-5",
+ "instance_id": "bitcoin__bitcoin#pr31405",
+ "arm": "low2",
+ "effort": "low",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "src/validation.cpp",
+   "start_line": 3767,
+   "end_line": 3772,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "Descendants are cached in cand_invalid_descendants keyed by m_chain.FindFork(candidate), computed once before any disconnecting. The lookup uses equal_range(invalid_walk_tip), but invalid_walk_tip walks down from pindex and only matches blocks whose fork point is exactly that block. Fork-point keys are computed against the original chain, so descendants whose fork is an ancestor of pindex are only marked when the walk reaches that ancestor. The marking also overwrites nStatus with BLOCK_FAILED_CHILD and clears BLOCK_FAILED_VALID, so a block that was genuinely FAILED_VALID can be downgraded. These modified blocks are never inserted into m_dirty_blockindex, so the status change is not persisted. Also, the cache excludes candidates with less work than pindex->pprev, so lower-work descendants of the invalidated block are never marked failed. With m_failed_blocks removed and the AcceptBlockHeader ancestry check dropped, those descendants stay valid-looking, and new headers built on them are accepted. The new CheckBlockIndex assertion that all descendants of an invalid block have FAILED flags can then fire."
+  },
+  {
+   "path": "src/validation.cpp",
+   "start_line": 3779,
+   "end_line": 3788,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The best-header recomputation only runs when m_best_header is failed. It starts from invalid_walk_tip->pprev and scans best_header_blocks_by_work from lower_bound(nChainWork) upward. That cache only contains blocks that satisfy !CBlockIndexWorkComparator()(candidate, pindex->pprev), so it does not include all headers. A valid best header with less work than pindex->pprev, or one on the main chain below the invalidated block, is not considered. Entries marked failed are erased only inside this branch, and the check is skipped on later iterations once m_best_header is valid, so stale failed entries may remain. The result can therefore be wrong relative to the new CheckBlockIndex assertion that no non-failed block has more work than m_best_header."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 12616,
+ "output_tokens": 781,
+ "reasoning_tokens": 0,
+ "cost_usd_reported": 0.05827,
+ "seconds": 7.0,
+ "missing_usage": false
+}

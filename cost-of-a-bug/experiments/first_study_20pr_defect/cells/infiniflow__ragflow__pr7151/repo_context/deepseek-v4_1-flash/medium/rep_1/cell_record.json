@@ -1,0 +1,68 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.0351303,
+  "effort": "medium",
+  "elapsed_seconds": 150.864,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "In the new `remove` handling, `del newValue[k]` was moved into the `else` (dict) branch only. When `v` is a string (the existing caller form such as `{\"remove\": PAGERANK_FLD}`), the `\"remove\"` key is never removed from `newValue`, so the dict passed to `table_instance.update(filter, newValue)` still contains `\"remove\": \"<column>\"`. `remove` is not a real column, so the update will fail/invalid at the final update call. The original code deleted `newValue[k]` before setting the default; that `del` is now missing in the string path.",
+      "end_line": 584,
+      "path": "rag/utils/infinity_conn.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 574
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`if ty.lower().find(\"cha\"):` is wrong: `str.find` returns `-1` when the substring is absent (truthy) and `0` when found at index 0 (falsy), so the check is inverted. Non-character columns (e.g. a numeric `pagerank_fea` whose default `de` is 0/None) enter this branch, `de` gets replaced with the empty string, and `newValue[v] = \"\"` writes an empty string into a numeric column. This regresses the previous `newValue[PAGERANK_FLD] = 0` reset behavior. It should be `if \"cha\" in ty.lower():` (or `find(...) != -1`).",
+      "end_line": 580,
+      "path": "rag/utils/infinity_conn.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 577
+    },
+    {
+      "category": "Code Defect",
+      "comment": "When `remove` is passed as a dict (the new per-row removal path) and it was the only entry in `newValue`, `del newValue[k]` leaves `newValue` empty, yet the code still unconditionally calls `table_instance.update(filter, newValue)` at the end with `{}`. A caller doing `update(cond, {\"remove\": {\"source_id\": doc_id}}, ...)` (the typical use case this branch was added for) will therefore invoke an update with no columns. Guard the final update with `if newValue:`.",
+      "end_line": 609,
+      "path": "rag/utils/infinity_conn.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 588
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Conditions on `*_kwd` fields were changed from exact equality (`k IN (...)`, `k='{v}'`) to full-text matching via `filter_fulltext`. `equivalent_condition_to_str` is also used by `delete`/`update` (e.g. `set_graph` deletes entities with `entity_kwd`/`from_entity_kwd`/`to_entity_kwd`), and full-text matching is token-based, not exact: deleting entity \"JOHN DOE\" may also match documents containing just \"JOHN\", and a multi-token value can delete more graph rows than intended. For fields that store a single value (entity_kwd is written as a plain string in `graph_node_to_chunk`), the exact-match form was already correct.",
+      "end_line": 84,
+      "path": "rag/utils/infinity_conn.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 72
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The scalar keyword branch interpolates `v` directly into the filter SQL without escaping single quotes (the list branch above escapes with `item.replace(\"'\", \"''\")`). A value containing `'` (e.g. an entity/document id string, or a search term) produces a malformed filter expression and a query error. Apply the same escaping here.",
+      "end_line": 84,
+      "path": "rag/utils/infinity_conn.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 84
+    }
+  ],
+  "input_tokens": 40225,
+  "instance_id": "infiniflow__ragflow#pr7151",
+  "language": "Python",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 5,
+  "output_tokens": 19219,
+  "pack_sha256": "5cd5cd7f9427dd712b71389dc3c4a2a0b04d517aefe3d2fa1540ad50c45558a0",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 71131,
+  "reasoning_tokens": 18282,
+  "recorded_at": "2026-11-30T01:48:29.080830Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

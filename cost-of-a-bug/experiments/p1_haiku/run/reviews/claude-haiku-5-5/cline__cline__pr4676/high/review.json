@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "src/core/storage/state.ts",
+   "start_line": 623,
+   "end_line": 623,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The original sequential awaits stopped at the first failed write. This change starts every global-state and secret write at once via Promise.all([updateGlobalStateBatch, updateSecretsBatch]), and each batch also fans out with its own Promise.all. When one write rejects, Promise.all rejects immediately, but the other in-flight writes keep running. The caller sees a failure, while storage may hold a partial or mixed set of provider fields and secrets. updateApiConfigurationProto then exits before buildApiHandler and postStateToWebview, so the webview and any active task can keep the old configuration while the stored values have changed. The PR does not add rollback or a comment about this new failure behavior."
+  },
+  {
+   "path": "src/core/storage/state.ts",
+   "start_line": 32,
+   "end_line": 37,
+   "side": "right",
+   "category": "Performance",
+   "severity": "medium",
+   "comment": "The 'batched' helpers still call context.globalState.update once per key (about 47 calls) and storeSecret once per key (about 23 calls). Wrapping them in Promise.all does not reduce the number of storage operations, so the stated optimization is not delivered by this code. The added unconditional console.log and performance.now() calls also run on every provider switch and every getAllExtensionState call, which is a hot path for state posts. The hard-coded message 'was ~535ms, now should be <50ms' at the end of updateApiConfiguration is an unverified claim that will be written to user logs."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 17894,
+ "output_tokens": 4964
+}

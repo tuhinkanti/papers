@@ -1,0 +1,68 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.0512549,
+  "effort": "high",
+  "elapsed_seconds": 24.322,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "`update()` takes the target device from the manager's own copy of `_expert_map`/`_expert_mask`. The old code used the layer's registered buffer (`self._expert_map.device`). `register_buffer` only stores a reference, so when the module is moved (`.to()`, `.cuda()` or `_apply`), the layer's buffers are replaced but the manager keeps the original tensors. After such a move, `update()` can rebuild the maps and routing tables on the old device, and `update_expert_map_info` then registers them as layer buffers on that wrong device, causing device-mismatch errors in the kernels.",
+      "end_line": 397,
+      "path": "vllm/model_executor/layers/fused_moe/expert_map_manager.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 385
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The weight loader now maps global to local expert IDs through `expert_map_manager._expert_map` instead of the layer's `_expert_map` buffer. These are separate tensor references that can diverge: after module device moves, or if anything reassigns or edits `layer._expert_map` directly, as EPLB/elastic code paths may. That creates two sources of truth for the expert map.",
+      "end_line": 835,
+      "path": "vllm/model_executor/layers/fused_moe/layer.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 834
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`update_expert_map_info` registers the routing-table buffers only when the manager's `routing_tables` is not None, and never clears them. `_expert_routing_tables()` returns whatever buffers exist (`hasattr` check). If a reconfiguration makes routing tables unnecessary, the stale tables from the previous EP topology are still returned and passed to prepare/finalize.",
+      "end_line": 553,
+      "path": "vllm/model_executor/layers/fused_moe/layer.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 524
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "`_determine_placement_strategy` repeats the all2all/needs_round_robin_routing_tables fallback that `determine_expert_placement_strategy` already ran in `__init__`, and logs a second, slightly different warning. Two overlapping strategy resolvers make the effective strategy harder to reason about and risk the two drifting apart.",
+      "end_line": 438,
+      "path": "vllm/model_executor/layers/fused_moe/expert_map_manager.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 417
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "The new public helpers don't match their documented contracts. `map_global_to_local` says it raises `ValueError` for non-local experts but actually returns -1. `is_local_expert` is annotated `-> bool` but returns a 0-dim tensor. The `use_ep` property is annotated `-> int`. The `_init_routing_tables` docstring calls a private method public.",
+      "end_line": 358,
+      "path": "vllm/model_executor/layers/fused_moe/expert_map_manager.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 336
+    }
+  ],
+  "input_tokens": 113311,
+  "instance_id": "vllm-project__vllm#pr41046",
+  "language": "Python",
+  "model": "claude-sonnet-5-5",
+  "n_findings": 5,
+  "output_tokens": 3251,
+  "pack_sha256": "9699ba618b07b4e6c74772a6fe931e4c8d6c136258a285c70174177e2b215927",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 2177,
+  "recorded_at": "2026-11-30T05:47:42.045486Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

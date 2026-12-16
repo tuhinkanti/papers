@@ -1,0 +1,750 @@
+# Pull Request Under Review
+- Repository: kestra-io/kestra
+- Language: Java
+- PR Number: #12176
+- Title: feat(core): add file type validation for FileInput and enhance Inputs Form component
+- Base Commit: 364540c45ae3c97beff21e1710fbab14c4f9bf3f
+- Review Commit: 440e57f38970bd21e3540b030cdc850e012667af
+
+## Unified Diff
+```diff
+diff --git a/core/src/main/java/io/kestra/core/models/flows/input/FileInput.java b/core/src/main/java/io/kestra/core/models/flows/input/FileInput.java
+index 14c3a6f..3b0a94c 100644
+--- a/core/src/main/java/io/kestra/core/models/flows/input/FileInput.java
++++ b/core/src/main/java/io/kestra/core/models/flows/input/FileInput.java
+@@ -1,5 +1,6 @@
+ package io.kestra.core.models.flows.input;
+ 
++import java.util.Set;
+ import io.kestra.core.models.flows.Input;
+ import io.kestra.core.validations.FileInputValidation;
+ import jakarta.validation.ConstraintViolationException;
+@@ -22,10 +23,35 @@ public class FileInput extends Input<URI> {
+ 
+     @Deprecated(since = "0.24", forRemoval = true)
+     public String extension;
++    
++    /**
++     * List of allowed file extensions (e.g., [".csv", ".txt", ".pdf"]).
++     * Each extension must start with a dot.
++     */
++    private List<String> allowedFileExtensions;
++    
++    /**
++     * Gets the file extension from the URI's path
++     */
++    private String getFileExtension(URI uri) {
++        String path = uri.getPath();
++        int lastDotIndex = path.lastIndexOf(".");
++        return lastDotIndex >= 0 ? path.substring(lastDotIndex).toLowerCase() : "";
++    }
+ 
+     @Override
+     public void validate(URI input) throws ConstraintViolationException {
+-        // no validation yet
++        if (input == null || allowedFileExtensions == null || allowedFileExtensions.isEmpty()) {
++            return;
++        }
++
++        String extension = getFileExtension(input);
++        if (!allowedFileExtensions.contains(extension.toLowerCase())) {
++            throw new ConstraintViolationException(
++                "File type not allowed. Accepted extensions: " + String.join(", ", allowedFileExtensions),
++                Set.of()
++            );
++        }
+     }
+ 
+     public static String findFileInputExtension(@NotNull final List<Input<?>> inputs, @NotNull final String fileName) {
+diff --git a/core/src/test/java/io/kestra/core/models/flows/input/FileInputTest.java b/core/src/test/java/io/kestra/core/models/flows/input/FileInputTest.java
+index e1deb91..f59897e 100644
+--- a/core/src/test/java/io/kestra/core/models/flows/input/FileInputTest.java
++++ b/core/src/test/java/io/kestra/core/models/flows/input/FileInputTest.java
+@@ -1,10 +1,18 @@
+ package io.kestra.core.models.flows.input;
+ 
+ import io.kestra.core.models.flows.Input;
++import jakarta.validation.ConstraintViolationException;
+ import org.junit.jupiter.api.Assertions;
+ import org.junit.jupiter.api.Test;
+ 
++import java.net.URI;
+ import java.util.List;
++import java.util.Arrays;
++
++import static org.hamcrest.MatcherAssert.assertThat;
++import static org.hamcrest.Matchers.containsString;
++import static org.junit.jupiter.api.Assertions.*;
++
+ class FileInputTest {
+ 
+     @Test
+@@ -28,4 +36,101 @@ class FileInputTest {
+         String result = FileInput.findFileInputExtension(inputs, "???");
+         Assertions.assertEquals(".upl", result);
+     }
+-}
+\ No newline at end of file
++
++    @Test
++    void validateValidFileTypes() {
++        final FileInput csvInput = FileInput.builder()
++            .id("csvFile")
++            .allowedFileExtensions(List.of(".csv"))
++            .build();
++
++        // Test valid CSV file
++        assertDoesNotThrow(() -> csvInput.validate(URI.create("file:///path/to/file.csv")));
++        assertDoesNotThrow(() -> csvInput.validate(URI.create("nsfile:///path/to/file.CSV"))); // Test case-insensitive
++
++        // Test multiple extensions
++        final FileInput docInput = FileInput.builder()
++            .id("docFile")
++            .allowedFileExtensions(List.of(".doc", ".docx", ".pdf"))
++            .build();
++
++        assertDoesNotThrow(() -> docInput.validate(URI.create("file:///path/to/file.doc")));
++        assertDoesNotThrow(() -> docInput.validate(URI.create("file:///path/to/file.docx")));
++        assertDoesNotThrow(() -> docInput.validate(URI.create("file:///path/to/file.pdf")));
++    }
++
++    @Test
++    void validateInvalidFileTypes() {
++        final FileInput csvInput = FileInput.builder()
++            .id("csvFile")
++            .allowedFileExtensions(List.of(".csv"))
++            .build();
++
++        // Test invalid extension
++        ConstraintViolationException exception = assertThrows(
++            ConstraintViolationException.class,
++            () -> csvInput.validate(URI.create("file:///path/to/file.txt"))
++        );
++        assertThat(exception.getMessage(), containsString("Accepted extensions: .csv"));
++
++        // Test multiple allowed types
++        final FileInput imageInput = FileInput.builder()
++            .id("imageFile")
++            .allowedFileExtensions(List.of(".jpg", ".png"))
++            .build();
++
++        exception = assertThrows(
++            ConstraintViolationException.class,
++            () -> imageInput.validate(URI.create("file:///path/to/file.gif"))
++        );
++        assertThat(exception.getMessage(), containsString("Accepted extensions: .jpg, .png"));
++    }
++
++    @Test
++    void validateMimeTypes() {
++        final FileInput textInput = FileInput.builder()
++            .id("textFile")
++            .allowedFileExtensions(List.of(".csv", ".json"))
++            .build();
++
++        // Test valid file types
++        assertDoesNotThrow(() -> textInput.validate(URI.create("file:///path/to/file.csv")));
++        assertDoesNotThrow(() -> textInput.validate(URI.create("file:///path/to/file.json")));
++
++        // Test invalid file type
++        ConstraintViolationException exception = assertThrows(
++            ConstraintViolationException.class,
++            () -> textInput.validate(URI.create("file:///path/to/file.xml"))
++        );
++        assertThat(exception.getMessage(), containsString("Accepted extensions: .csv, .json"));
++    }
++
++    @Test
++    void validateNullValues() {
++        final FileInput csvInput = FileInput.builder()
++            .id("csvFile")
++            .allowedFileExtensions(List.of(".csv"))
++            .build();
++
++        // Null input should be allowed (for optional inputs)
++        assertDoesNotThrow(() -> csvInput.validate(null));
++
++        // Null extensions should not enforce any validation
++        final FileInput anyInput = FileInput.builder()
++            .id("anyFile")
++            .allowedFileExtensions(null)
++            .build();
++        assertDoesNotThrow(() -> anyInput.validate(URI.create("file:///path/to/any.file")));
++    }
++
++    @Test
++    void validateEmptyAccept() {
++        final FileInput anyInput = FileInput.builder()
++            .id("anyFile")
++            .allowedFileExtensions(List.of())
++            .build();
++
++        // Empty extensions list should not enforce any validation
++        assertDoesNotThrow(() -> anyInput.validate(URI.create("file:///path/to/any.file")));
++    }
++}
+diff --git a/ui/src/components/inputs/InputsForm.vue b/ui/src/components/inputs/InputsForm.vue
+index 623be32..1e4af22 100644
+--- a/ui/src/components/inputs/InputsForm.vue
++++ b/ui/src/components/inputs/InputsForm.vue
+@@ -155,6 +155,7 @@
+                         :id="input.id+'-file'"
+                         class="el-input__inner custom-file-input"
+                         type="file"
++                        :accept="getAcceptedFileTypes(input)"
+                         @change="onFileChange(input, $event)"
+                         autocomplete="off"
+                     >
+@@ -260,10 +261,9 @@
+         {{ $t("no inputs") }}
+     </el-alert>
+ </template>
+-<script setup>
++<script lang="ts">
++    import {ElMessage} from "element-plus";
+     import ValidationError from "../flows/ValidationError.vue";
+-</script>
+-<script>
+     import {toRaw} from "vue";
+     import {mapStores} from "pinia";
+     import {useExecutionsStore} from "../../stores/executions";
+@@ -272,15 +272,15 @@
+     import Markdown from "../layout/Markdown.vue";
+     import Inputs from "../../utils/inputs";
+     import DurationPicker from "./DurationPicker.vue";
+-    import {inputsToFormData} from "../../utils/submitTask"
+-
++    import {inputsToFormData} from "../../utils/submitTask";
+     import DeleteOutline from "vue-material-design-icons/DeleteOutline.vue";
+-    import Plus from "vue-material-design-icons/Plus.vue";
+     import Pencil from "vue-material-design-icons/Pencil.vue";
++    import Plus from "vue-material-design-icons/Plus.vue";
+     import ContentSave from "vue-material-design-icons/ContentSave.vue";
+     import ChevronUp from "vue-material-design-icons/ChevronUp.vue";
+     import ChevronDown from "vue-material-design-icons/ChevronDown.vue";
+ 
++
+     export default {
+         computed: {
+             ...mapStores(useExecutionsStore),
+@@ -293,7 +293,7 @@
+                     null
+             }
+         },
+-        components: {Editor, Markdown, DurationPicker},
++        components: {Editor, Markdown, DurationPicker, ValidationError, ChevronUp, ChevronDown},
+         props: {
+             executeClicked: {
+                 type: Boolean,
+@@ -337,6 +337,11 @@
+                 selectedTriggerLocal: {},
+                 editingArrayId: null,
+                 editableItems: {},
++                // expose icon components to the template so linters and the template can resolve them
++                DeleteOutline,
++                Pencil,
++                Plus,
++                ContentSave,
+             };
+         },
+         emits: ["update:modelValue", "update:modelValueNoDefault", "confirm", "validation"],
+@@ -462,7 +467,42 @@
+                     return;
+                 }
+ 
+-                this.inputsValues[input.id] = files[0];
++                const file = files[0];
++                
++                // Sanitize the filename: remove spaces and special characters
++                const sanitizedName = file.name
++                    .replace(/[^a-zA-Z0-9.-]/g, "_") // Replace special chars with underscore
++                    .replace(/\s+/g, "_");           // Replace spaces with underscore
++                
++                // Create a new File object with the sanitized name
++                const sanitizedFile = new File([file], sanitizedName, {
++                    type: file.type,
++                    lastModified: file.lastModified,
++                });
++                
++                const acceptedTypes = this.getAcceptedFileTypes(input);
++                if (acceptedTypes) {
++                    const allowedTypes = acceptedTypes.toLowerCase().split(",");
++                    const fileName = sanitizedName.toLowerCase();
++                    const fileType = file.type.toLowerCase();
++                    
++                    const isAllowed = allowedTypes.some(type => {
++                        type = type.trim();
++                        if (type.startsWith(".")) {
++                            return fileName.endsWith(type);
++                        } else {
++                            return fileType === type;
++                        }
++                    });
++                    
++                    if (!isAllowed) {
++                        ElMessage.error(this.$t("fileTypeNotAllowed", {types: acceptedTypes}));
++                        e.target.value = "";
++                        return;
++                    }
++                }
++
++                this.inputsValues[input.id] = sanitizedFile;
+                 setTimeout(() => this.onChange(input), 300);
+             },
+             onYamlChange(input, e) {
+@@ -617,6 +657,12 @@
+                 }
+                 return this.$t("no_file_choosen");
+             },
++            getAcceptedFileTypes(input: { allowedFileExtensions?: string[]; accept?: string; }) {
++                if (input.allowedFileExtensions && input.allowedFileExtensions.length > 0) {
++                    return input.allowedFileExtensions.join(",");
++                }
++                return input.accept || "";
++            },
+         },
+         watch: {
+             flow () {
+@@ -802,9 +848,34 @@
+   visibility: hidden;
+ }
+ 
+-.file-placeholder {
+-  margin-left: 8px;
+-  color: var(--ks-content-secondary);
+-  font-size: 0.9em;
++.el-input-file {
++  .el-input__wrapper {
++    display: flex;
++    align-items: center;
++    padding: 4px 0 4px 0;
++    position: relative;
++    max-width: 100%;
++  }
++
++  .custom-file-input {
++    max-width: 110px;
++    min-width: 110px;
++    position: relative;
++    z-index: 1;
++  }
++
++  .file-placeholder {
++    margin-left: 8px;
++    color: var(--ks-content-secondary) !important;
++    font-size: 0.9em;
++    flex: 1;
++    max-width: calc(100% - 140px); /* 110px for button + 30px for margins/padding */
++    min-width: 0;
++    display: block;
++    overflow: hidden;
++    text-overflow: ellipsis;
++    white-space: nowrap;
++    padding-right: 16px;
++  }
+ }
+-</style>
+\ No newline at end of file
++</style>
+diff --git a/ui/src/translations/en.json b/ui/src/translations/en.json
+index fe457a6..f1d6b23 100644
+--- a/ui/src/translations/en.json
++++ b/ui/src/translations/en.json
+@@ -48,6 +48,7 @@
+     "saved": "Successfully saved",
+     "saved done": "<em>{name}</em> is successfully saved",
+     "multiple saved done": "{name} have been saved",
++    "fileTypeNotAllowed": "File type not allowed. Accepted types: {types}",
+     "delete": "Delete",
+     "deleted": "Successfully deleted",
+     "deleted confirm": "<em>{name}</em> is successfully deleted!",
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `core/src/main/java/io/kestra/core/models/flows/input/FileInput.java` (at 440e57f38970)
+```
+    1 | package io.kestra.core.models.flows.input;
+    2 | 
+    3 | import java.util.Set;
+    4 | import io.kestra.core.models.flows.Input;
+    5 | import io.kestra.core.validations.FileInputValidation;
+    6 | import jakarta.validation.ConstraintViolationException;
+    7 | import jakarta.validation.constraints.NotNull;
+    8 | import lombok.Builder;
+    9 | import lombok.Getter;
+   10 | import lombok.NoArgsConstructor;
+   11 | import lombok.experimental.SuperBuilder;
+   12 | 
+   13 | import java.net.URI;
+   14 | import java.util.List;
+   15 | 
+   16 | @SuperBuilder
+   17 | @Getter
+   18 | @NoArgsConstructor
+   19 | @FileInputValidation
+   20 | public class FileInput extends Input<URI> {
+   21 | 
+   22 |     private static final String DEFAULT_EXTENSION = ".upl";
+   23 | 
+   24 |     @Deprecated(since = "0.24", forRemoval = true)
+   25 |     public String extension;
+   26 |     
+   27 |     /**
+   28 |      * List of allowed file extensions (e.g., [".csv", ".txt", ".pdf"]).
+   29 |      * Each extension must start with a dot.
+   30 |      */
+   31 |     private List<String> allowedFileExtensions;
+   32 |     
+   33 |     /**
+   34 |      * Gets the file extension from the URI's path
+   35 |      */
+   36 |     private String getFileExtension(URI uri) {
+   37 |         String path = uri.getPath();
+   38 |         int lastDotIndex = path.lastIndexOf(".");
+   39 |         return lastDotIndex >= 0 ? path.substring(lastDotIndex).toLowerCase() : "";
+   40 |     }
+   41 | 
+   42 |     @Override
+   43 |     public void validate(URI input) throws ConstraintViolationException {
+   44 |         if (input == null || allowedFileExtensions == null || allowedFileExtensions.isEmpty()) {
+   45 |             return;
+   46 |         }
+   47 | 
+   48 |         String extension = getFileExtension(input);
+   49 |         if (!allowedFileExtensions.contains(extension.toLowerCase())) {
+   50 |             throw new ConstraintViolationException(
+   51 |                 "File type not allowed. Accepted extensions: " + String.join(", ", allowedFileExtensions),
+   52 |                 Set.of()
+   53 |             );
+   54 |         }
+   55 |     }
+   56 | 
+   57 |     public static String findFileInputExtension(@NotNull final List<Input<?>> inputs, @NotNull final String fileName) {
+   58 |         String res = inputs.stream()
+   59 |             .filter(in -> in instanceof FileInput)
+   60 |             .filter(in -> in.getId().equals(fileName))
+   61 |             .filter(flowInput -> ((FileInput) flowInput).getExtension() != null)
+   62 |             .map(flowInput -> ((FileInput) flowInput).getExtension())
+   63 |             .findFirst()
+   64 |             .orElse(FileInput.DEFAULT_EXTENSION);
+   65 |         return res.startsWith(".") ? res : "." + res;
+   66 |     }
+   67 | }
+```
+
+### File: `core/src/test/java/io/kestra/core/models/flows/input/FileInputTest.java` (at 440e57f38970)
+```
+    1 | package io.kestra.core.models.flows.input;
+    2 | 
+    3 | import io.kestra.core.models.flows.Input;
+    4 | import jakarta.validation.ConstraintViolationException;
+    5 | import org.junit.jupiter.api.Assertions;
+    6 | import org.junit.jupiter.api.Test;
+    7 | 
+    8 | import java.net.URI;
+    9 | import java.util.List;
+   10 | import java.util.Arrays;
+   11 | 
+   12 | import static org.hamcrest.MatcherAssert.assertThat;
+   13 | import static org.hamcrest.Matchers.containsString;
+   14 | import static org.junit.jupiter.api.Assertions.*;
+   15 | 
+   16 | class FileInputTest {
+   17 | 
+   18 |     @Test
+   19 |     void shouldGetExtensionWhenFindingFileExtensionForExistingFile() {
+   20 |         List<Input<?>> inputs = List.of(
+   21 |             FileInput.builder().id("test-file1").extension(".zip").build(),
+   22 |             FileInput.builder().id("test-file2").extension(".gz").build()
+   23 |         );
+   24 | 
+   25 |         String result = FileInput.findFileInputExtension(inputs, "test-file1");
+   26 |         Assertions.assertEquals(".zip", result);
+   27 |     }
+   28 | 
+   29 |     @Test
+   30 |     void shouldReturnDefaultExtensionWhenFindingExtensionForUnknownFile() {
+   31 |         List<Input<?>> inputs = List.of(
+   32 |             FileInput.builder().id("test-file1").extension(".zip").build(),
+   33 |             FileInput.builder().id("test-file2").extension(".gz").build()
+   34 |         );
+   35 | 
+   36 |         String result = FileInput.findFileInputExtension(inputs, "???");
+   37 |         Assertions.assertEquals(".upl", result);
+   38 |     }
+   39 | 
+   40 |     @Test
+   41 |     void validateValidFileTypes() {
+   42 |         final FileInput csvInput = FileInput.builder()
+   43 |             .id("csvFile")
+   44 |             .allowedFileExtensions(List.of(".csv"))
+   45 |             .build();
+   46 | 
+   47 |         // Test valid CSV file
+   48 |         assertDoesNotThrow(() -> csvInput.validate(URI.create("file:///path/to/file.csv")));
+   49 |         assertDoesNotThrow(() -> csvInput.validate(URI.create("nsfile:///path/to/file.CSV"))); // Test case-insensitive
+   50 | 
+   51 |         // Test multiple extensions
+   52 |         final FileInput docInput = FileInput.builder()
+   53 |             .id("docFile")
+   54 |             .allowedFileExtensions(List.of(".doc", ".docx", ".pdf"))
+   55 |             .build();
+   56 | 
+   57 |         assertDoesNotThrow(() -> docInput.validate(URI.create("file:///path/to/file.doc")));
+   58 |         assertDoesNotThrow(() -> docInput.validate(URI.create("file:///path/to/file.docx")));
+   59 |         assertDoesNotThrow(() -> docInput.validate(URI.create("file:///path/to/file.pdf")));
+   60 |     }
+   61 | 
+   62 |     @Test
+   63 |     void validateInvalidFileTypes() {
+   64 |         final FileInput csvInput = FileInput.builder()
+   65 |             .id("csvFile")
+   66 |             .allowedFileExtensions(List.of(".csv"))
+   67 |             .build();
+   68 | 
+   69 |         // Test invalid extension
+   70 |         ConstraintViolationException exception = assertThrows(
+   71 |             ConstraintViolationException.class,
+   72 |             () -> csvInput.validate(URI.create("file:///path/to/file.txt"))
+   73 |         );
+   74 |         assertThat(exception.getMessage(), containsString("Accepted extensions: .csv"));
+   75 | 
+   76 |         // Test multiple allowed types
+   77 |         final FileInput imageInput = FileInput.builder()
+   78 |             .id("imageFile")
+   79 |             .allowedFileExtensions(List.of(".jpg", ".png"))
+   80 |             .build();
+   81 | 
+   82 |         exception = assertThrows(
+   83 |             ConstraintViolationException.class,
+   84 |             () -> imageInput.validate(URI.create("file:///path/to/file.gif"))
+   85 |         );
+   86 |         assertThat(exception.getMessage(), containsString("Accepted extensions: .jpg, .png"));
+   87 |     }
+   88 | 
+   89 |     @Test
+   90 |     void validateMimeTypes() {
+   91 |         final FileInput textInput = FileInput.builder()
+   92 |             .id("textFile")
+   93 |             .allowedFileExtensions(List.of(".csv", ".json"))
+   94 |             .build();
+   95 | 
+   96 |         // Test valid file types
+   97 |         assertDoesNotThrow(() -> textInput.validate(URI.create("file:///path/to/file.csv")));
+   98 |         assertDoesNotThrow(() -> textInput.validate(URI.create("file:///path/to/file.json")));
+   99 | 
+  100 |         // Test invalid file type
+  101 |         ConstraintViolationException exception = assertThrows(
+  102 |             ConstraintViolationException.class,
+  103 |             () -> textInput.validate(URI.create("file:///path/to/file.xml"))
+  104 |         );
+  105 |         assertThat(exception.getMessage(), containsString("Accepted extensions: .csv, .json"));
+  106 |     }
+  107 | 
+  108 |     @Test
+  109 |     void validateNullValues() {
+  110 |         final FileInput csvInput = FileInput.builder()
+  111 |             .id("csvFile")
+  112 |             .allowedFileExtensions(List.of(".csv"))
+  113 |             .build();
+  114 | 
+  115 |         // Null input should be allowed (for optional inputs)
+  116 |         assertDoesNotThrow(() -> csvInput.validate(null));
+  117 | 
+  118 |         // Null extensions should not enforce any validation
+  119 |         final FileInput anyInput = FileInput.builder()
+  120 |             .id("anyFile")
+  121 |             .allowedFileExtensions(null)
+  122 |             .build();
+  123 |         assertDoesNotThrow(() -> anyInput.validate(URI.create("file:///path/to/any.file")));
+  124 |     }
+  125 | 
+  126 |     @Test
+  127 |     void validateEmptyAccept() {
+  128 |         final FileInput anyInput = FileInput.builder()
+  129 |             .id("anyFile")
+  130 |             .allowedFileExtensions(List.of())
+  131 |             .build();
+  132 | 
+  133 |         // Empty extensions list should not enforce any validation
+  134 |         assertDoesNotThrow(() -> anyInput.validate(URI.create("file:///path/to/any.file")));
+  135 |     }
+  136 | }
+```
+
+### File: `ui/src/components/inputs/InputsForm.vue` (at 440e57f38970)
+```
+    1 | <template>
+    2 |     <template v-if="initialInputs">
+    3 |         <el-form-item
+    4 |             v-for="input in inputsMetaData || []"
+    5 |             :key="input.id"
+    6 |             :required="input.required !== false"
+    7 |             :rules="requiredRules(input)"
+    8 |             :prop="input.id"
+    9 |             :error="inputError(input.id)"
+   10 |             :inlineMessage="true"
+   11 |         >
+   12 |             <template #label>
+   13 |                 <Markdown :source="input.displayName ? input.displayName : input.id" class="d-inline-flex md-label" />
+   14 |             </template>
+   15 |             <Editor
+   16 |                 :fullHeight="false"
+   17 |                 :input="true"
+   18 |                 :navbar="false"
+   19 |                 v-if="input.type === 'STRING' || input.type === 'URI' || input.type === 'EMAIL'"
+   20 |                 :data-testid="`input-form-${input.id}`"
+   21 |                 v-model="inputsValues[input.id]"
+   22 |                 @update:model-value="onChange(input)"
+   23 |                 @confirm="onSubmit"
+   24 |             />
+   25 |             <el-select
+   26 |                 :fullHeight="false"
+   27 |                 :input="true"
+   28 |                 :navbar="false"
+   29 |                 v-if="(input.type === 'ENUM' || input.type === 'SELECT') && !input.isRadio"
+   30 |                 :data-testid="`input-form-${input.id}`"
+   31 |                 v-model="selectedTriggerLocal[input.id]"
+   32 |                 @update:model-value="onChange(input)"
+   33 |                 :allowCreate="input.allowCustomValue"
+   34 |                 filterable
+   35 |                 clearable
+   36 |             >
+   37 |                 <el-option
+   38 |                     v-for="item in input.values"
+   39 |                     :key="item"
+   40 |                     :label="item"
+   41 |                     :value="item"
+   42 |                 >
+   43 |                     <Markdown :source="item" />
+   44 |                 </el-option>
+   45 |             </el-select>
+   46 |             <el-radio-group
+   47 |                 v-if="(input.type === 'ENUM' || input.type === 'SELECT') && input.isRadio"
+   48 |                 :data-testid="`input-form-${input.id}`"
+   49 |                 v-model="inputsValues[input.id]"
+   50 |                 @update:model-value="onChange(input)"
+   51 |             >
+   52 |                 <el-radio v-for="item in input.values" :key="item" :label="item" :value="item" />
+   53 |                 <el-input
+   54 |                     v-if="input.allowCustomValue"
+   55 |                     v-model="inputsValues[input.id]"
+   56 |                     @update:model-value="onChange(input)"
+   57 |                     :placeholder="$t('custom value')"
+   58 |                 />
+   59 |             </el-radio-group>
+   60 |             <el-select
+   61 |                 :fullHeight="false"
+   62 |                 :input="true"
+   63 |                 :navbar="false"
+   64 |                 v-if="input.type === 'MULTISELECT'"
+   65 |                 :data-testid="`input-form-${input.id}`"
+   66 |                 v-model="multiSelectInputs[input.id]"
+   67 |                 @update:model-value="onMultiSelectChange(input, $event)"
+   68 |                 multiple
+   69 |                 filterable
+   70 |                 clearable
+   71 |                 :allowCreate="input.allowCustomValue"
+   72 |             >
+   73 |                 <el-option
+   74 |                     v-for="item in (input.values ?? input.options)"
+   75 |                     :key="item"
+   76 |                     :label="item"
+   77 |                     :value="item"
+   78 |                 >
+   79 |                     <Markdown :source="item" />
+   80 |                 </el-option>
+   81 |             </el-select>
+   82 |             <el-input
+   83 |                 type="password"
+   84 |                 v-if="input.type === 'SECRET'"
+   85 |                 :data-testid="`input-form-${input.id}`"
+   86 |                 v-model="inputsValues[input.id]"
+   87 |                 @update:model-value="onChange(input)"
+   88 |                 showPassword
+   89 |             />
+   90 |             <span v-if="input.type === 'INT'">
+   91 |                 <el-input-number
+   92 |                     :data-testid="`input-form-${input.id}`"
+   93 |                     v-model="inputsValues[input.id]"
+   94 |                     @update:model-value="onChange(input)"
+   95 |                     :min="input.min"
+   96 |                     :max="input.max && input.max >= (input.min || -Infinity) ? input.max : Infinity"
+   97 |                     :step="1"
+   98 |                 />
+   99 |                 <div v-if="input.min || input.max" class="hint">{{ numberHint(input) }}</div>
+  100 |             </span>
+  101 |             <span v-if="input.type === 'FLOAT'">
+  102 |                 <el-input-number
+  103 |                     :data-testid="`input-form-${input.id}`"
+  104 |                     v-model="inputsValues[input.id]"
+  105 |                     @update:model-value="onChange(input)"
+  106 |                     :min="input.min"
+  107 |                     :max="input.max && input.max >= (input.min || -Infinity) ? input.max : Infinity"
+  108 |                     :step="0.001"
+  109 |                 />
+  110 |                 <div v-if="input.min || input.max" class="hint">{{ numberHint(input) }}</div>
+  111 |             </span>
+  112 |             <el-radio-group
+  113 |                 :data-testid="`input-form-${input.id}`"
+  114 |                 v-if="input.type === 'BOOLEAN'"
+  115 |                 v-model="inputsValues[input.id]"
+  116 |                 @update:model-value="onChange(input)"
+  117 |                 class="w-100 boolean-inputs"
+  118 |             >
+  119 |                 <el-radio-button :label="$t('true')" :value="true" />
+  120 |                 <el-radio-button :label="$t('false')" :value="false" />
+  121 |                 <el-radio-button :label="$t('undefined')" value="undefined" />
+  122 |             </el-radio-group>
+  123 |             <el-switch
+  124 |                 :data-testid="`input-form-${input.id}`"
+  125 |                 v-if="input.type === 'BOOL'"
+  126 |                 v-model="inputsValues[input.id]"
+  127 |                 @update:model-value="onChange(input)"
+  128 |                 class="w-100 boolean-inputs"
+  129 |             />
+  130 |             <el-date-picker
+  131 |                 :data-testid="`input-form-${input.id}`"
+  132 |                 v-if="input.type === 'DATETIME'"
+  133 |                 v-model="inputsValues[input.id]"
+  134 |                 @update:model-value="onChange(input)"
+  135 |                 type="datetime"
+  136 |             />
+  137 |             <el-date-picker
+  138 |                 :data-testid="`input-form-${input.id}`"
+  139 |                 v-if="input.type === 'DATE'"
+  140 |                 v-model="inputsValues[input.id]"
+  141 |                 @update:model-value="onChange(input)"
+  142 |                 type="date"
+  143 |             />
+  144 |             <el-time-picker
+  145 |                 :data-testid="`input-form-${input.id}`"
+  146 |                 v-if="input.type === 'TIME'"
+  147 |                 v-model="inputsValues[input.id]"
+  148 |                 @update:model-value="onChange(input)"
+  149 |                 type="time"
+  150 |             />
+  151 |             <div class="el-input el-input-file" v-if="input.type === 'FILE'">
+  152 |                 <div class="el-input__wrapper">
+  153 |                     <input
+  154 |                         :data-testid="`input-form-${input.id}`"
+  155 |                         :id="input.id+'-file'"
+  156 |                         class="el-input__inner custom-file-input"
+  157 |                         type="file"
+  158 |                         :accept="getAcceptedFileTypes(input)"
+  159 |                         @change="onFileChange(input, $event)"
+  160 |                         autocomplete="off"
+  161 |                     >
+  162 |                     <span class="file-placeholder" v-html="getFilePlaceholder(inputsValues[input.id])" />
+  163 |                 </div>
+  164 |             </div>
+  165 |             <div
+  166 |                 v-if="input.type === 'ARRAY'"
+  167 |                 :data-testid="`input-form-${input.id}`"
+  168 |                 class="w-100"
+  169 |             >
+  170 |                 <div v-if="editingArrayId !== input.id" class="preview">
+  171 |                     <div class="tags">
+  172 |                         <el-tag
+  173 |                             v-for="(i

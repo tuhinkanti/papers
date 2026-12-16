@@ -1,0 +1,95 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.0464542,
+  "effort": "high",
+  "elapsed_seconds": 24.708,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "This list only contains bf16-scale group keys: GroupShape(1,128), (1,64), (1,32) and (1,-1). For a channel-wise checkpoint (group_size=None), CompressedTensorsW4A8Int8MoEMethod builds QuantKey(int8, ScaleDesc(float32, static, GroupShape(-1,1))), which matches nothing here. Backend selection then raises in __init__, so channel-wise W4A8 models that loaded before this PR no longer load. Group sizes other than 32, 64 and 128 (for example 256) are also rejected, because GroupShape(1,-1) does not equal GroupShape(1,256), even though the old code and the KleidiAI kernel accepted them.",
+      "end_line": 96,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 89
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The group size passed to the kernel is wrong for channel-wise weights. get_fused_moe_quant_config sets the block shape to (-1, 1) for channel-wise, and that shape is (-1,1), not per-token (1,-1). So `is_per_act_token` is false and group_size becomes block_shape[1] == 1 instead of -1. If block_shape is only returned for per-group shapes, the assert fails instead. The old code passed layer.group_size (-1) directly. The kernel should get the real group size, e.g. stored on the experts or quant config, not one inferred from the activation descriptor.",
+      "end_line": 214,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 210
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The weight group shape is copied onto the activation descriptors (_a1/_a2). Activations are unquantized bf16/fp32 here and are quantized per token inside the kernel. Tagging them with a (1, g) or (-1, 1) shape misdescribes the scheme. It is also what makes `is_per_act_token` / `block_shape` unreliable for choosing the kernel's group size.",
+      "end_line": 188,
+      "path": "vllm/model_executor/layers/fused_moe/oracle/w4a8_int8.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 178
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The mapping key \"cpu\" is not a valid MoEBackend literal, and KernelConfig validates moe_backend against that literal. A user can never pick this backend explicitly, and any non-auto value raises ValueError. This branch can never succeed.",
+      "end_line": 70,
+      "path": "vllm/model_executor/layers/fused_moe/oracle/w4a8_int8.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 60
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The new non-monolithic `apply` forwards pre-routed topk_weights/topk_ids to moe_kernel.apply. The only experts class allowed is CPUExpertsInt4 (make_w4a8_int8_moe_kernel raises for anything else), and it is a FusedMoEExpertsMonolithic that takes router_logits. This path is either unreachable or will fail at runtime.",
+      "end_line": 332,
+      "path": "vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a8_int8.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 310
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The reference uses plain SiLU(first half) * second half (silu_and_mul), but the kernel is called with activation_kind=1, which the code maps from SWIGLUOAI (SwiGLU_Ug). In the experts class, plain SiLU maps to kind 2. Reference and kernel compute different activations, so the test is either wrong or checks an unintended mode. Also, it calls torch.ops._C.dynamic_4bit_int_moe directly, so CPUExpertsInt4, the oracle and the packing helper added in this PR are not tested at all.",
+      "end_line": 285,
+      "path": "tests/kernels/moe/test_cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 268
+    },
+    {
+      "category": "Performance",
+      "comment": "The reference dequantization loops element by element in Python over E*2N*K and E*K*N. For (768, 2048, 16 experts) that is about 75M scalar tensor operations per test case, multiplied across 4 token counts and 2 seeds, which makes the suite impractically slow. Use vectorized dequantization instead, e.g. repeat_interleave the scales along the input dimension and multiply.",
+      "end_line": 179,
+      "path": "tests/kernels/moe/test_cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 160
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "The docstring says this returns (w13_packed, w2_packed), but it returns six tensors. The last four are the same shared `torch.empty(0)` object, which the caller then wraps into several distinct Parameters. The return annotation also marks the bias entries as Optional, but they are never None.",
+      "end_line": 309,
+      "path": "vllm/model_executor/layers/fused_moe/oracle/w4a8_int8.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 268
+    }
+  ],
+  "input_tokens": 114404,
+  "instance_id": "vllm-project__vllm#pr42789",
+  "language": "Python",
+  "model": "claude-sonnet-5-5",
+  "n_findings": 8,
+  "output_tokens": 3501,
+  "pack_sha256": "db10a109196d0ecf1cb8be7d0ae712f2cc2ad77b9d7022618067b6a65ae8c074",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 1625,
+  "recorded_at": "2026-12-01T07:03:55.040399Z",
+  "replicate": 3,
+  "status": "DELIVERED"
+}

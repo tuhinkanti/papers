@@ -1,0 +1,700 @@
+# Pull Request Under Review
+- Repository: alibaba/spring-ai-alibaba
+- Language: Java
+- PR Number: #903
+- Title: (unavailable)
+- Base Commit: 71e7eeb27dfe42c5a805da413ef6e9faf84fe9d0
+- Review Commit: 4bc73055c7b33f53433d9725eab5010b85a59632
+
+## Unified Diff
+```diff
+diff --git a/spring-ai-alibaba-jmanus/pom.xml b/spring-ai-alibaba-jmanus/pom.xml
+index f3610a6..a56508a 100644
+--- a/spring-ai-alibaba-jmanus/pom.xml
++++ b/spring-ai-alibaba-jmanus/pom.xml
+@@ -7,7 +7,7 @@
+     <groupId>com.alibaba.cloud.ai</groupId>
+     <name>Spring AI Alibaba JManus</name>
+     <artifactId>spring-ai-alibaba-jmanus</artifactId>
+-    <version>0.1.0</version>
++    <version>0.1.1</version>
+ 
+     <!-- The required dependencies are maintained separately by the JManus module -->
+     <properties>
+diff --git a/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/dynamic/agent/entity/DynamicAgentEntity.java b/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/dynamic/agent/entity/DynamicAgentEntity.java
+index 22c2358..cbab808 100644
+--- a/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/dynamic/agent/entity/DynamicAgentEntity.java
++++ b/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/dynamic/agent/entity/DynamicAgentEntity.java
+@@ -42,9 +42,9 @@ public class DynamicAgentEntity {
+ 	@Column(nullable = false, length = 1000)
+ 	private String agentDescription;
+ 
+-	@Column(nullable = false, length = 40000)
++	@Column(length = 40000)
+ 	@Deprecated
+-	private String systemPrompt;
++	private String systemPrompt = " ";
+ 
+ 	@Column(nullable = false, length = 40000)
+ 	private String nextStepPrompt;
+diff --git a/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/dynamic/agent/service/AgentServiceImpl.java b/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/dynamic/agent/service/AgentServiceImpl.java
+index a7fb26d..0987dfc 100644
+--- a/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/dynamic/agent/service/AgentServiceImpl.java
++++ b/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/dynamic/agent/service/AgentServiceImpl.java
+@@ -197,7 +197,7 @@ public class AgentServiceImpl implements AgentService {
+ 			log.warn(
+ 					"Agent[{}]的SystemPrompt不为空， 但属性已经废弃，只保留nextPrompt， 本次将agent 的内容合并，如需要该内容在prompt生效，请直接更新界面的唯一的那个prompt , 当前制定的值: {}",
+ 					agentName, nextPrompt);
+-			entity.setSystemPrompt(null);
++			entity.setSystemPrompt(" ");
+ 		}
+ 		return entity;
+ 	}
+diff --git a/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/InputTextAction.java b/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/InputTextAction.java
+index 2f1bd22..bfd6149 100644
+--- a/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/InputTextAction.java
++++ b/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/InputTextAction.java
+@@ -19,8 +19,9 @@ import java.util.List;
+ import java.util.Random;
+ 
+ import com.microsoft.playwright.ElementHandle;
++import com.microsoft.playwright.Locator;
+ import com.microsoft.playwright.Page;
+-
++import com.microsoft.playwright.options.WaitForSelectorState;
+ import com.alibaba.cloud.ai.example.manus.tool.browser.BrowserUseTool;
+ import com.alibaba.cloud.ai.example.manus.tool.browser.InteractiveElement;
+ import com.alibaba.cloud.ai.example.manus.tool.code.ToolExecuteResult;
+@@ -41,58 +42,50 @@ public class InputTextAction extends BrowserAction {
+ 			return new ToolExecuteResult("Index and text are required for 'input_text' action");
+ 		}
+ 
+-		// 获取交互元素（InteractiveElement）
+-		List<InteractiveElement> interactiveElements = getInteractiveElements(page);
++		// 获取交互元素（InteractiveElement），支持所有 frame（包括 iframe）
++		List<InteractiveElement> interactiveElements = getInteractiveElements(page); // 已支持递归
++																						// frame
+ 		if (index < 0 || index >= interactiveElements.size()) {
+ 			return new ToolExecuteResult("Element with index " + index + " not found");
+ 		}
+ 
+-		com.alibaba.cloud.ai.example.manus.tool.browser.InteractiveElement inputElement = interactiveElements
+-			.get(index);
++		InteractiveElement inputElement = interactiveElements.get(index);
++
+ 		String tagName = inputElement.getTagName();
+ 		if (!"input".equals(tagName) && !"textarea".equals(tagName)) {
+ 			return new ToolExecuteResult("Element at index " + index + " is not an input element");
+ 		}
+ 
+-		// 先清空输入框内容
+-		ElementHandle handle = inputElement.getLocator().elementHandle();
+-		handle.click();
+-		handle.fill("");
+-
+-		// 再输入新内容
+-		typeWithHumanDelay(handle, text);
+-		// 直接通过 InteractiveElementRegistry 刷新缓存，避免使用已废弃方法
+-		return new ToolExecuteResult("成功输入: '" + text + "' 到指定的对象.其索引编号为 ： " + index);
+-	}
+-
+-	private void typeWithHumanDelay(ElementHandle element, String text) {
+-		// 模拟人类输入速度
+-		Random random = new Random();
+-
+-		// 首先点击元素以确保获得焦点
+-		element.click();
++		// 获取元素定位器
++		Locator elementLocator = inputElement.getLocator();
++		// 3. 尝试 fill
++		try {
++			elementLocator.fill(""); // 先清空
++			// 设置每个字符输入间隔 100ms，可根据需要调整
++			com.microsoft.playwright.Locator.PressSequentiallyOptions options = new com.microsoft.playwright.Locator.PressSequentiallyOptions()
++				.setDelay(100);
++			elementLocator.pressSequentially(text, options);
+ 
+-		for (char c : text.toCharArray()) {
++		}
++		catch (Exception e) {
++			// 4. fill 失败，尝试 pressSequentially
+ 			try {
+-				// 使用type方法代替evaluate，以触发正确的键盘事件
+-				element.type(String.valueOf(c), new ElementHandle.TypeOptions().setDelay(random.nextInt(100) + 50));
+-
+-				// 在字符之间添加一个短暂的停顿，使输入更加自然
+-				Thread.sleep(random.nextInt(50) + 20);
++				elementLocator.fill(""); // 再清空一次
++				elementLocator.fill(text); // 直接填充
+ 			}
+-			catch (InterruptedException e) {
+-				Thread.currentThread().interrupt();
+-				break;
++			catch (Exception e2) {
++				// 5. 还不行，直接用 JS 赋值并触发 input 事件
++				try {
++					elementLocator.evaluate(
++							"(el, value) => { el.value = value; el.dispatchEvent(new Event('input', { bubbles: true })); }",
++							text);
++				}
++				catch (Exception e3) {
++					return new ToolExecuteResult("输入失败: " + e3.getMessage());
++				}
+ 			}
+ 		}
+-
+-		try {
+-			// 输入完成后增加一个短暂的停顿
+-			Thread.sleep(random.nextInt(150) + 100);
+-		}
+-		catch (InterruptedException e) {
+-			Thread.currentThread().interrupt();
+-		}
++		return new ToolExecuteResult("成功输入: '" + text + "' 到指定的对象.其索引编号为 ： " + index);
+ 	}
+ 
+ }
+diff --git a/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/MoveToAndClickAction.java b/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/MoveToAndClickAction.java
+index bccc707..1ae834f 100644
+--- a/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/MoveToAndClickAction.java
++++ b/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/MoveToAndClickAction.java
+@@ -43,12 +43,38 @@ public class MoveToAndClickAction extends BrowserAction {
+ 
+ 		// 记录点击前的窗口状态
+ 		List<String> beforeWindowHandles = page.context().pages().stream().map(Page::url).toList();
+-
++		boolean isDebug = getBrowserUseTool().getManusProperties().getBrowserDebug();
+ 		try {
+-			// 使用 Playwright 的 mouse API 移动并点击
++			// 1. 滚动到目标位置（让目标点尽量在视窗中央）
++			int scrollX = Math.max(0, x - page.viewportSize().width / 2);
++			int scrollY = Math.max(0, y - page.viewportSize().height / 2);
++			page.evaluate("(args) => window.scrollTo({left: args[0], top: args[1], behavior: 'instant'})",
++					new Object[] { scrollX, scrollY });
++
++			String markerId = "__move_click_marker__";
++			if (isDebug) {
++				// 2. 注入大红点（仅debug模式）
++				page.evaluate("(args) => {\n" + "  const [x, y, id] = args;\n"
++						+ "  let dot = document.getElementById(id);\n" + "  if (!dot) {\n"
++						+ "    dot = document.createElement('div');\n" + "    dot.id = id;\n"
++						+ "    dot.style.position = 'absolute';\n" + "    dot.style.left = x + 'px';\n"
++						+ "    dot.style.top = y + 'px';\n" + "    dot.style.width = '24px';\n"
++						+ "    dot.style.height = '24px';\n" + "    dot.style.background = 'red';\n"
++						+ "    dot.style.borderRadius = '50%';\n" + "    dot.style.zIndex = 99999;\n"
++						+ "    dot.style.boxShadow = '0 0 8px 4px #f00';\n" + "    dot.style.pointerEvents = 'none';\n"
++						+ "    document.body.appendChild(dot);\n" + "  }\n" + "}", new Object[] { x, y, markerId });
++			}
++
++			// 3. 鼠标移动并点击
+ 			page.mouse().move(x, y);
+ 			page.mouse().click(x, y);
+ 			log.info("Clicked at position ({}, {})", x, y);
++
++			if (isDebug) {
++				// 4. 移除大红点（仅debug模式）
++				page.evaluate("(id) => { const dot = document.getElementById(id); if (dot) dot.remove(); }",
++						new Object[] { markerId });
++			}
+ 		}
+ 		catch (Exception e) {
+ 			log.error("Failed to click at position ({}, {})", x, y, e);
+diff --git a/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/NavigateAction.java b/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/NavigateAction.java
+index 9a663d1..bbb0c7b 100644
+--- a/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/NavigateAction.java
++++ b/spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/NavigateAction.java
+@@ -38,12 +38,12 @@ public class NavigateAction extends BrowserAction {
+ 		if (url == null) {
+ 			return new ToolExecuteResult("URL is required for 'navigate' action");
+ 		}
++		// 自动补全 URL 前缀
++		if (!url.startsWith("http://") && !url.startsWith("https://")) {
++			url = "https://" + url;
++		}
+ 		Page page = getCurrentPage(); // 获取 Playwright 的 Page 实例
+-		page.navigate(url, new Page.NavigateOptions().setTimeout(timeout * 1000)); // 使用
+-																					// Playwright
+-																					// 的
+-																					// navigate
+-																					// 方法
++		page.navigate(url, new Page.NavigateOptions().setTimeout(timeout * 1000));
+ 
+ 		// 在调用 page.content() 之前，确保页面已完全加载
+ 		page.waitForLoadState(LoadState.DOMCONTENTLOADED, new WaitForLoadStateOptions().setTimeout(timeout * 1000));
+
+```
+
+## Source excerpt: spring-ai-alibaba-core/src/main/java/com/alibaba/cloud/ai/advisor/DocumentRetrievalAdvisor.java (line 1)
+/*
+ * Copyright 2024-2025 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.alibaba.cloud.ai.advisor;
+
+import org.springframework.ai.chat.client.ChatClientRequest;
+import org.springframework.ai.chat.client.ChatClientResponse;
+import org.springframework.ai.chat.client.advisor.api.*;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.rag.retrieval.search.DocumentRetriever;
+import org.springframework.util.StringUtils;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
+
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
+
+/**
+ * Title Document retrieval advisor.<br>
+ * Description Document retrieval advisor.<br>
+ *
+ * @author yuanci.ytb
+ * @since 1.0.0-M2
+ */
+public class DocumentRetrievalAdvisor implements CallAdvisor, StreamAdvisor {
+
+	private static final String DEFAULT_USER_TEXT_ADVISE = """
+			Context information is below.
+			---------------------
+			{question_answer_context}
+			---------------------
+			Given the context and provided history information and not prior knowledge,
+			reply to the user comment. If the answer is not in the context, inform
+			the user that you can't answer the question.
+			""";
+
+	private static final int DEFAULT_ORDER = 0;
+
+	public static String RETRIEVED_DOCUMENTS = "question_answer_context";
+
+	private final DocumentRetriever retriever;
+
+	private final String userTextAdvise;
+
+	private final boolean protectFromBlocking;
+
+	private final int order;
+
+	public DocumentRetrievalAdvisor(DocumentRetriever retriever) {
+		this(retriever, DEFAULT_USER_TEXT_ADVISE);
+	}
+
+	public DocumentRetrievalAdvisor(DocumentRetriever retriever, String userTextAdvise) {
+		this(retriever, userTextAdvise, true);
+	}
+
+	public DocumentRetrievalAdvisor(DocumentRetriever retriever, String userTextAdvise, boolean protectFromBlocking) {
+		this(retriever, userTextAdvise, protectFromBlocking, DEFAULT_ORDER);
+	}
+
+	public DocumentRetrievalAdvisor(DocumentRetriever retriever, String userTe
+## Source excerpt: community/vector-stores/spring-ai-alibaba-starter-oceanbase-store/src/main/java/com/alibaba/cloud/ai/vectorstore/oceanbase/OceanBaseVectorStore.java (line 1)
+/*
+ * Copyright 2024-2025 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.alibaba.cloud.ai.vectorstore.oceanbase;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.ai.document.Document;
+import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.ai.embedding.EmbeddingOptionsBuilder;
+import org.springframework.ai.util.JacksonUtils;
+import org.springframework.ai.vectorstore.AbstractVectorStoreBuilder;
+import org.springframework.ai.vectorstore.SearchRequest;
+import org.springframework.ai.vectorstore.filter.Filter;
+import org.springframework.ai.vectorstore.filter.FilterExpressionConverter;
+import org.springframework.ai.vectorstore.observation.AbstractObservationVectorStore;
+import org.springframework.ai.vectorstore.observation.VectorStoreObservationContext;
+import org.springframework.beans.factory.InitializingBean;
+import org.springframework.util.Assert;
+import org.springframework.util.CollectionUtils;
+
+import javax.sql.DataSource;
+
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.*;
+import java.util.stream.IntStream;
+
+import static org.springframework.ai.vectorstore.SearchRequest.DEFAULT_TOP_K;
+
+public class OceanBaseVectorStore extends AbstractObservationVectorStore implements InitializingBean {
+
+	private static final Logger logger = LoggerFactory.getLogger(OceanBaseVectorStore.class);
+
+	private static final String DATA_BASE_SYSTEM = "oceanbase";
+
+	private static final String REF_DOC_NAME = "refDocId";
+
+	private static final String METADATA_FIELD_NAME = "metadata";
+
+	private static final String CONTENT_FIELD_NAME = "content";
+
+	private static final String DOC_NAME = "docId";
+
+	private static final Double DEFAULT_SIMILARITY_THRESHOLD = 0.0;
+
+	private static final String CREATE_TABLE_SQL_TEMPLATE = "CREATE TABLE IF NOT EXISTS %s ("
+			+ "id varchar(100) PRIMARY KEY, " + "vector VECTOR(384) NOT NULL, " + "description text, "
+			+ "metadata text)";
+
+	private static final String INSERT_DOC_SQL_TEMPLATE = "INSERT INTO %s (id, vector, description, metadata) VALUES (?, ?, ?, ?)";
+
+	private static final String DELETE_DOC_SQL_TEMPLATE = "DELETE FROM %s WHERE id = ?";
+
+	private static final String DELETE_DOC_BY_FILTER_SQL_TEMPLATE = "DELETE FROM %s WHERE %s";
+
+	private static final String SIMILARITY_SEARCH_SQL_TEMPLATE = "SELECT id, vector, description, metadata, l2_distance(vector,?) as distance FROM %s "
+			+ "ORDER BY vector_distance(vector, ?) ASC LIMIT ?";
+
+	public final FilterExpressionConverter filterExpressionConverter = new OceanBaseVectorFilterExpressionConverter();
+
+	private final String tableName;
+
+	private final Integer defaultTopK;
+
+	private final Double defaultSimilarityThreshold;
+
+	private final DataSource dataSource;
+
+	private final ObjectMapper objectMapper;
+
+	protected OceanBaseVectorStore(Builder builder) {
+		super(builder);
+		this.tableName = builder.tableName;
+		this.dataSource = builder.dataSource;
+		this.objectMapper = JsonMapper.builder().addModules(JacksonUtils.instantiateAvailableModules()).build();
+		this.defaultSimilarityThreshold = builder.defaultSimilarityThreshold;
+		this.defaultTopK = builder.defaultTopK;
+	}
+
+	public static Builder builder(String tableName, DataSource dataSource, EmbeddingModel embeddingModel) {
+		return new Builder(tableName, dataSource, embeddingModel);
+	}
+
+	@Override
+	public void afterPropertiesSet() {
+		initializeDatabase();
+	}
+
+	private void initializeDatabase() {
+		executeUpdate(String.format(CREATE_TABLE_SQL_TEMPLATE, tableName));
+		logger.debug("Successfully created or verified table: {}", tableName);
+	}
+
+	@Override
+	public void doAdd(List<Document> documents) {
+		Assert.notNull(documents, "The document list should not be null.");
+		if (CollectionUtils.isEmpty(documents)) {
+			return;
+		}
+		List<float[]> embeddings = this.embeddingModel.embed(documents, EmbeddingOptionsBuilder.builder().build(),
+				this.batchingStrategy);
+		String sql = String.format(INSERT_DOC_SQL_TEMPLATE, tableName);
+		try (Connection connection = dataSource.getConnection();
+				PreparedStatement pstmt = connection.prepareStatement(sql)) {
+			for (int i = 0; i < documents.size(); i++) {
+				Document doc = documents.get(i);
+				Map<String, String> metadata = createMetadata(doc);
+				String vectorString = convertEmbeddingToString(embeddings.get(i));
+				pstmt.setString(1, doc.getId());
+				pstmt.setString(2, vectorString);
+				pstmt.setString(3, doc.getText());
+				pstmt.setString(4, objectMapper.writeValueAsString(metadata));
+				pstmt.addBatch();
+			}
+			pstmt.executeBatch();
+		}
+		catch (Exception e) {
+			logger.error("Failed to add documents", e);
+			throw new RuntimeException("Failed to add documents to OceanBase", e);
+		}
+	}
+
+	private Map<String, String> createMetadata(Document doc) throws JsonProcessingException {
+		Map<String, String> metadata = new HashMap<>();
+		String refDocId = Optional.ofNullable(doc.getMetadata().get(DOC_NAME))
+			.map(Object::toString)
+			.orElse(doc.getId());
+		metadata.put(REF_DOC_NAME, refDocId);
+		metadata.put(CONTENT_FIELD_NAME, doc.getText());
+		metadata.put(METADATA_FIELD_NA
+## Source excerpt: community/document-readers/spring-ai-alibaba-starter-document-reader-github/src/main/java/com/alibaba/cloud/ai/reader/github/GitHubResource.java (line 1)
+/*
+ * Copyright 2024-2025 the original author or authors.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.alibaba.cloud.ai.reader.github;
+
+import org.kohsuke.github.GHContent;
+import org.kohsuke.github.GitHub;
+import org.kohsuke.github.GitHubBuilder;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.core.io.Resource;
+import org.springframework.util.Assert;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+
+/**
+ * @author HeYQ
+ * @since 1.0.0
+ */
+public class GitHubResource implements Resource {
+
+	private static final Logger logger = LoggerFactory.getLogger(GitHubResource.class);
+
+	private final InputStream inputStream;
+
+	private final GHContent content;
+
+	public GitHubResource(GitHub gitHub, String owner, String repo, String branch, String path) {
+		if (Objects.isNull(branch)) {
+			branch = "main";
+		}
+		try {
+			content = gitHub.getRepository(owner + "/" + repo).getFileContent(path, branch);
+			Assert.isTrue(content.isFile(), "Path must be a file");
+			inputStream = content.read();
+		}
+		catch (IOException ioException) {
+			throw new RuntimeException(ioException);
+		}
+	}
+
+	public GitHubResource(GHContent content) {
+		try {
+			this.content = content;
+			inputStream = content.read();
+		}
+		catch (IOException ioException) {
+			throw new RuntimeException(ioException);
+		}
+	}
+
+	public static GitHubResource getInstance(GHContent content) {
+		return new GitHubResource(content);
+	}
+
+	public GHContent getText() {
+		return content;
+	}
+
+	@Override
+	public boolean exists() {
+		return false;
+	}
+
+	@Override
+	public URL getURL() throws IOException {
+		return null;
+	}
+
+	@Override
+	public URI getURI() throws IOException {
+		return null;
+	}
+
+	@Override
+	public File getFile() throws IOException {
+		return null;
+	}
+
+	@Override
+	public long contentLength() throws IOException {
+		return 0;
+	}
+
+	@Override
+	public long lastModified() throws IOException {
+		return 0;
+	}
+
+	@Override
+	public Resource createRelative(String relativePath) throws IOException {
+		return null;
+	}
+
+	@Override
+	public String getFilename() {
+		return "";
+	}
+
+	@Override
+	public String getDescription() {
+		return "";
+	}
+
+	@Override
+	public InputStream getInputStream() throws IOException {
+		return inputStream;
+	}
+
+	public static Builder builder() {
+		return new Builder();
+	}
+
+	public static class Builder {
+
+		private String apiUrl;
+
+		private String gitHubToken;
+
+		private String gitHubTokenOrganization;
+
+		private GitHub gitHub;
+
+		private String owner;
+
+		private String repo;
+
+		private String branch;
+
+		private String path;
+
+		public Builder apiUrl(String apiUrl) {
+			this.apiUrl = apiUrl;
+			return this;
+		}
+
+		public Builder gitHubToken(String gitHubToken) {
+			this.gitHubToken = gitHubToken;
+			return this;
+		}
+
+		public Builder gitHubTokenOrganization(String gitHubTokenOrganization) {
+			this.gitHubTokenOrganization = gitHubTokenOrganization;
+			return this;
+		}
+
+		public Builder gitHub(GitHub gitHub) {
+			this.gitHub = gitHub;
+			return this;
+		}
+
+		public Builder owner(String owner) {
+			this.owner = owner;
+			return this;
+		}
+
+		public Builder repo(String repo) {
+			this.repo = repo;
+			return this;
+		}
+
+		public Builder branch(String branch) {
+			this.branch = branch;
+			return this;
+		}
+
+		public Builder path(String path) {
+			this.path = path;
+			return this;
+		}
+
+		public GitHubResource build() {
+			createGithub();
+			return new GitHubResource(gitHub, owner, repo, branch, path);
+		}
+
+		public List<GitHubResource> buildBatch() {
+			createGithub();
+			return loadGitHubResources();
+		}
+
+		private void createGithub() {
+			Assert.notNull(owner, "Owner must not be null");
+			Assert.notNull(repo, "Repo must not be null");
+			Assert.notNull(path, "Path must not be null");
+			if (Objects.isNull(gitHub)) {
+				Assert.notNull(gitHubToken, "GitHub token must not be null");
+				GitHubBuilder gitHubBuilder = new GitHubBuilder();
+				if (apiUrl != null) {
+					gitHubBuilder.withEndpoint(apiUrl);
+				}
+				if (gitHubToken != null) {
+					if (gitHubTokenOrganization == null) {
+						gitHubBuilder.withOAuthToken(gitHubToken);
+					}
+					else {
+						gitHubBuilder.withOAuthToken(gitHubToken, gitHubTokenOrganization);
+					}
+				}
+				try {
+					this.gitHub = gitHubBuilder.build();
+				}
+				catch (IOException ioException) {
+					throw new RuntimeException(ioException);
+				}
+			}
+		}
+
+		private List<GitHubResource> loadGitHubResources() {
+			List<GitHubResource> gitHubResources = new ArrayList<>();
+			try {
+				gitHub.getRepository(owner + "/" + repo)
+					.getDirectoryContent(path, branch)
+					.forEach(ghDirectoryContent -> Builder.scanDirectory(ghDirectoryContent, gitHubResources));
+			}
+			catch (IOException ioException) {
+				throw new RuntimeException(ioException);
+			}
+			return gitHubResources;
+		}
+
+		private static void scanDirectory(GHContent ghContent, List<GitHubResource> gitHubResources) {
+			if (ghContent.isDirectory()) {
+				try {
+					ghContent.listDirectoryContent()
+						.forEach(ghDirectoryContent -> Builder.scanDirectory(gh

@@ -1,0 +1,86 @@
+{
+  "context": "diff_only",
+  "cost_usd_reported": 0.00072596,
+  "effort": "none",
+  "elapsed_seconds": 8.188,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "dedupeDirectoryPaths resolves paths for comparison but pushes the original un-normalized `directory` value, so the output list still contains unnormalized paths. Callers (e.g. createSkillsConfigDefinition, which then does `dedupeDirectoryPaths([...directories, managedRoot])` and potentially re-runs discovery) may see inconsistent paths; pushing `normalized` would be safer. Minor behavioral inconsistency.",
+      "end_line": 135,
+      "path": "sdk/packages/core/src/extensions/config/user-instruction-config-loader.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 120
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`resolveConfiguredPluginModulePathsBestEffort` swallows all exceptions with an empty `catch {}`. If a plugin path resolves to a directory that itself contains invalid config, the error is silently dropped, meaning bundled skills may silently be excluded without any diagnostic. At minimum the swallowed error should surface via warnings so users can debug why skills aren't loading.",
+      "end_line": 175,
+      "path": "sdk/packages/core/src/extensions/plugin/plugin-config-loader.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 150
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`collectPluginSkillRootCandidates` reads `package.json` synchronously (`readFileSync`) for each candidate ancestor directory per plugin path. Combined with `isDirectory`/`existsSync`/`statSync` in the discovery path invoked from `createSkillsConfigDefinition` during config service startup, this adds blocking filesystem I/O. For large plugin sets this is a perf concern; consider caching parsed manifests per directory or restricting the number of ancestor walks.",
+      "end_line": 210,
+      "path": "sdk/packages/core/src/extensions/plugin/plugin-config-loader.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 175
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The ancestor-walk stops at the *first* directory containing `package.json` and only treats that directory as a skill root. If a plugin's entry is at `src/index.ts` inside a package whose `package.json` exists but the entry is declared with a different relative form (e.g. path with `./` prefix vs without, or via `exports`/string entry form), `packageDeclaresPluginEntry` uses strict `resolve(packageRoot, declaredPath) === normalizedEntryPath` string equality. Any mismatch (e.g. symlinks, trailing slash, or declared path that itself does not resolve to the loaded entry after `resolveConfiguredPluginModulePaths` transformation) silently drops the plugin's skills, so a plugin can declare skills but they never appear. Consider comparing realpath-normalized paths or documenting the strict requirement.",
+      "end_line": 200,
+      "path": "sdk/packages/core/src/extensions/plugin/plugin-config-loader.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 190
+    },
+    {
+      "category": "Code Defect",
+      "comment": "When `pluginsEnabled` is true and `input.pluginSkillDirectories` is `undefined`, `createUserInstructionConfigService` is invoked with both `pluginSkillDirectories: undefined` and `includePluginSkills: true`, which triggers `resolveAgentPluginSkillDirectories` (a *fresh* plugin discovery pass) inside the skills config loader. This duplicates the discovery already performed in `prepareLocalRuntimeBootstrap`, potentially racing with it and re-reading the filesystem on every config-service start. More importantly, this path is only guarded by `pluginsEnabled`, not by whether plugins are actually loaded successfully \u2014 so plugin skills can surface from configured plugin paths even when `resolveAndLoadAgentPlugins` failed to load those plugins (or when plugin loading was skipped because targeting disallowed them), which contradicts the intent implied by 'only include skills from active plugins'.",
+      "end_line": 345,
+      "path": "sdk/packages/core/src/runtime/orchestration/runtime-builder.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 329
+    },
+    {
+      "category": "Code Defect",
+      "comment": "This changes the CLI's `userInstructionService` to `includePluginSkills: true`, but the same PR removes `userInstructionService` from the `localRuntime` passed to `sessionManager.start(...)` at session-runtime.ts:173/199/495 and run-agent.ts:288. That means the newly-created service (with plugin skills enabled) is no longer passed into the session runtime; verify it is still actually used. If the runtime now creates its own service via `DefaultRuntimeBuilder`, this CLI-constructed service and its plugin skill enabling is dead code.",
+      "end_line": 796,
+      "path": "sdk/apps/cli/src/main.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 788
+    },
+    {
+      "category": "Performance",
+      "comment": "`resolvePluginSkillDirectoriesFromPaths(loadedPlugins?.pluginPaths ?? [])` performs synchronous `existsSync`/`statSync`/`readFileSync` for every active plugin path on each local runtime bootstrap. Combined with the additional discovery pass triggered by `includePluginSkills: true` in the runtime-builder when `pluginSkillDirectories` is undefined, this doubles filesystem work in the hot startup path. Consider caching the resolved directories keyed by active plugin paths.",
+      "end_line": 391,
+      "path": "sdk/packages/core/src/services/local-runtime-bootstrap.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 386
+    }
+  ],
+  "input_tokens": 12338,
+  "instance_id": "cline__cline#pr11161",
+  "language": "TypeScript",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 7,
+  "output_tokens": 1136,
+  "pack_sha256": "9c84ed3fc9058cc1871846f31d03e1ed408d9cb101a720bb117fb53e261be0e7",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-12-01T10:32:36.749583Z",
+  "replicate": 2,
+  "status": "DELIVERED"
+}

@@ -1,0 +1,126 @@
+diff --git a/src/metabase/model_persistence/api.clj b/src/metabase/model_persistence/api.clj
+index ef93de002281..d8c572e7dec1 100644
+--- a/src/metabase/model_persistence/api.clj
++++ b/src/metabase/model_persistence/api.clj
+@@ -4,6 +4,7 @@
+    [medley.core :as m]
+    [metabase.api.common :as api]
+    [metabase.api.macros :as api.macros]
++   [metabase.app-db.core :as mdb]
+    [metabase.driver.connection :as driver.conn]
+    [metabase.driver.ddl.interface :as ddl.i]
+    [metabase.driver.util :as driver.u]
+@@ -27,6 +28,13 @@
+ 
+ (set! *warn-on-reflection* true)
+ 
++;;; Model persistence is a setting and a Database setting, which every remote sync worktree shares, and one set of
++;;; scheduled jobs; only the default worktree changes them.
++(defn- check-default-worktree
++  "Throws a 400 in a remote sync worktree other than the default one."
++  []
++  (mdb/check-default-worktree (tru "Model persistence can only be changed in the default worktree.")))
++
+ (defn- fetch-persisted-info
+   "Returns a list of persisted info, annotated with database_name, card_name, and schema_name."
+   [{:keys [persisted-info-id card-id db-ids]} limit offset]
+@@ -102,6 +110,7 @@
+    {:keys [cron], :as _body} :- [:map {:closed true}
+                                  [:cron CronSchedule]]]
+   (perms/check-has-application-permission :setting)
++  (check-default-worktree)
+   (when cron
+     (when-not (and (string? cron)
+                    (org.quartz.CronExpression/isValidExpression cron)
+@@ -117,6 +126,7 @@
+   []
+   (workspaces/check-not-in-workspace-mode! "Model persistence")
+   (perms/check-has-application-permission :setting)
++  (check-default-worktree)
+   (log/info "Enabling model persistence")
+   (model-persistence.settings/persisted-models-enabled! true)
+   (task.persist-refresh/enable-persisting!)
+@@ -142,6 +152,7 @@
+   that option from databases which might have it enabled, and delete all cached tables."
+   []
+   (perms/check-has-application-permission :setting)
++  (check-default-worktree)
+   (when (model-persistence.settings/persisted-models-enabled)
+     (try (model-persistence.settings/persisted-models-enabled! false)
+          (disable-persisting)
+@@ -227,6 +238,7 @@
+              (tru "Persisting models is not enabled."))
+   (api/let-404 [database (model-persistence.db/database id)]
+     (api/write-check database)
++    (check-default-worktree)
+     (if (-> database :settings :persist-models-enabled)
+       ;; todo: some other response if already persisted?
+       api/generic-204-no-content
+@@ -250,6 +262,7 @@
+                     [:id ms/PositiveInt]]]
+   (api/let-404 [database (model-persistence.db/database id)]
+     (api/write-check database)
++    (check-default-worktree)
+     (if (-> database :settings :persist-models-enabled)
+       (do (database/update-databases! [{:id (:id database) :settings (dissoc (:settings database) :persist-models-enabled)}] {:databases [database]})
+           (persisted-info/mark-persisted-infos-for-pruning-for-databases! [id])
+diff --git a/test/metabase/model_persistence/api_test.clj b/test/metabase/model_persistence/api_test.clj
+index 14e533aebd5f..141fb4973bcb 100644
+--- a/test/metabase/model_persistence/api_test.clj
++++ b/test/metabase/model_persistence/api_test.clj
+@@ -2,7 +2,11 @@
+   (:require
+    [clojure.test :refer :all]
+    [clojurewerkz.quartzite.scheduler :as qs]
++   [metabase.app-db.core :as mdb]
++   [metabase.config.core :as config]
++   [metabase.model-persistence.settings :as model-persistence.settings]
+    [metabase.model-persistence.task.persist-refresh :as task.persist-refresh]
++   [metabase.remote-sync.worktree-test-util :as worktree.tu]
+    [metabase.sync.task.sync-databases :as task.sync-databases]
+    [metabase.task.impl :as task]
+    [metabase.test :as mt]
+@@ -249,6 +253,43 @@
+ ;;; Database tests
+ ;;;
+ 
++(deftest worktree-refuses-shared-persistence-changes-test
++  (when config/ee-available?
++    (with-persistence-setup! db
++      (worktree.tu/with-worktree [worktree-id]
++        (mt/with-premium-features #{:cache-granular-controls :remote-sync}
++          (mt/with-temporary-setting-values [persisted-model-refresh-cron-schedule default-cron]
++            (mt/with-temp [:model/Card          model  {:type :model :database_id (u/the-id db)}
++                           :model/PersistedInfo pmodel {:card_id (u/the-id model) :database_id (u/the-id db)}]
++              (let [state     (t2/select-one-fn :state :model/PersistedInfo :id (u/the-id pmodel))
++                    opts      (worktree.tu/worktree-request-options worktree-id)
++                    refused   "Model persistence can only be changed in the default worktree."
++                    db-id     (u/the-id db)
++                    db-on?    #(boolean (t2/select-one-fn (comp :persist-models-enabled :settings) :model/Database :id db-id))
++                    schedule  (model-persistence.settings/persisted-model-refresh-cron-schedule)]
++                (doseq [[url body] [["persist/database/%d/unpersist" nil]
++                                    ["persist/database/%d/persist" nil]
++                                    ["persist/disable" nil]
++                                    ["persist/enable" nil]
++                                    ["persist/set-refresh-schedule" {:cron "0 0 1 * * ? *"}]]]
++                  (testing url
++                    (is (= refused
++                           (apply mt/user-http-request :crowberto :post 400 (format url db-id) opts (some-> body vector))))))
++                (testing "nothing shared changed"
++                  (is (db-on?))
++                  (is (model-persistence.settings/persisted-models-enabled))
++                  (is (= schedule (model-persistence.settings/persisted-model-refresh-cron-schedule)))
++                  (is (= state (t2/select-one-fn :state :model/PersistedInfo :id (u/the-id pmodel)))))
++                (testing "unpersisting a card of the worktree changes only the worktree's own rows, so it still works"
++                  (mdb/with-worktree-scope worktree-id
++                    (mt/with-temp [:model/Card          wt-model  {:type :model :database_id db-id}
++                                   :model/PersistedInfo wt-pmodel {:card_id (u/the-id wt-model) :database_id db-id}]
++                      (mt/user-http-request :crowberto :post 204 (format "persist/card/%d/unpersist" (u/the-id wt-model)) opts)
++                      (is (= "off" (t2/select-one-fn :state :model/PersistedInfo :id (u/the-id wt-pmodel)))))))
++                (testing "the default worktree can still unpersist the database"
++                  (mt/user-http-request :crowberto :post 204 (format "persist/database/%d/unpersist" db-id))
++                  (is (not (db-on?))))))))))))
++
+ (deftest persist-database-test
+   (mt/test-drivers (mt/normal-drivers-with-feature :persist-models)
+     (let [db-id (mt/id)]

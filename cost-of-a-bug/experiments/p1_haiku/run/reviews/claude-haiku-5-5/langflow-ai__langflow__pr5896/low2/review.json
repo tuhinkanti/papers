@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "src/backend/base/langflow/graph/vertex/base.py",
+   "start_line": 635,
+   "end_line": 636,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "`_log_transaction_async` now acquires `self._lock` (an `asyncio.Lock`, which is not reentrant). `_get_result` is called from `get_result` inside `async with self._lock:` (shown in the hunk context just above the diff), and this PR makes `_get_result` `await self._log_transaction_async(...)` when `flow_id` is set. That second acquisition of the same lock from the same task waits forever, so any result retrieval with a flow_id deadlocks on both the 'error' and 'success' paths. The lock should not be taken inside the logging helper when callers already hold it, or the logging should happen outside the locked section."
+  },
+  {
+   "path": "src/backend/base/langflow/graph/vertex/base.py",
+   "start_line": 640,
+   "end_line": 645,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`await asyncio.gather(*tasks)` is called without `return_exceptions=True`. If any previously scheduled `log_transaction` task raised an exception, that exception is re-raised here and propagates into `_log_transaction_async` and then into `_get_result`, so a failure in best-effort transaction logging would fail the component result retrieval itself. Logging errors should be isolated from the result path, for example by gathering with `return_exceptions=True` or by catching and logging per-task errors."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 9817,
+ "output_tokens": 1960
+}

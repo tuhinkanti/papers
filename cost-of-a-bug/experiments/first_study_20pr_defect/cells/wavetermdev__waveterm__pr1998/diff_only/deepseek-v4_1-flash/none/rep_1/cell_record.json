@@ -1,0 +1,113 @@
+{
+  "context": "diff_only",
+  "cost_usd_reported": 0.0055608,
+  "effort": "none",
+  "elapsed_seconds": 17.38,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "PrefixCopyRemote builds destPathPrefix by calling CleanPathPrefix on destConn.Path, then unconditionally appends fspath.Separator. However, DetermineCopyDestPath mutates destConn.Path (it may append the base name when dest doesn't exist and src is a dir). The prefix used for walking directory entries is computed before this mutation, so for a copy into a non-existent directory destination, entries get written under the original dest path plus '/', not under the actual destination. This can write files to the wrong key. Also, if CleanPathPrefix returns an empty string (allowed now that CleanPathPrefix returns \"\", nil for empty paths), destPathPrefix becomes just \"/\", resulting in all entries being written to root-relative keys.",
+      "end_line": 90,
+      "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 85
+    },
+    {
+      "category": "Code Defect",
+      "comment": "In PrefixCopyRemote, the copy walk uses destPathPrefix only for directory copies. For directory sources, it walks entries and joins destPathPrefix with next.Name, but then determines `fileName = destPath` when singleFile. More importantly, the `srcInfo.IsDir` flag passed to the walk callback is computed from a top-level stat, yet the destination path for nested directory semantics is never adjusted to preserve the source directory name when the caller intended a directory copy. The determination is split from DetermineCopyDestPath which may have changed destConn.Path; using the stale prefix can double-nest or omit the source directory name on prefix filesystems.",
+      "end_line": 115,
+      "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 100
+    },
+    {
+      "category": "Code Defect",
+      "comment": "DetermineCopyDestPath checks `if !srcHasSlash` before deciding whether to append the source basename. When moving/copying a file whose source path lacks a trailing slash into a destination that also lacks a trailing slash and does not exist, destPath remains the raw dest path. That matches file-to-file rename semantics, but for prefix filesystems moving a directory named `foo` into `/bar` without trailing slash, the condition `!destExists && !destHasSlash && srcInfo.IsDir` appends the basename, while for a file it does not. This asymmetry may cause directory moves to unintentionally create nested paths where file moves overwrite, so the destination intent should be validated or documented.",
+      "end_line": 180,
+      "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 130
+    },
+    {
+      "category": "Code Defect",
+      "comment": "If overwrite is set, DetermineCopyDestPath calls destClient.Delete(ctx, destConn, destInfo.IsDir) where destInfo may be a stale result from before destConn.Path was reassigned. Although the code re-stats when originalDestPath != destPath, `destInfo` is not reloaded in the branch where the path was unchanged but the earlier stat returned an error and destExists was false. In that case, if stat was NotFound but destInfo is nil, `destInfo.IsDir` will panic. The code checks err != nil && !errors.Is(err, fs.ErrNotExist), so for fs.ErrNotExist the destInfo value may be a zero-value struct vs nil depending on client, which is unsafe.",
+      "end_line": 195,
+      "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 175
+    },
+    {
+      "category": "Code Defect",
+      "comment": "GetParentPathString was changed to return \"\" for the root and for paths with no parent, but continues returning hostAndPath[:lastSlash+1] otherwise. In s3fs.ReadTarStream, tarPathPrefix is set to GetParentPathString when singleFile or includeDir; returning \"\" instead of the separator changes behavior for root-level objects, potentially stripping the bucket/root prefix and producing tar entries with empty paths.",
+      "end_line": 42,
+      "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 30
+    },
+    {
+      "category": "Code Defect",
+      "comment": "srcIsDir is set to `!singleFile` inside the walk callback that iterates over remote entries. If the walk processes zero entries (empty directory or all entries skipped), srcIsDir remains false, so a subsequent Move in fileshare.Move will call Delete with recursive=false and fail to remove the source directory contents. Also, setting srcIsDir per iteration overwrites the value; if the first entries are files and the last is a directory (or vice versa), the final value depends on walk order rather than the actual source type.",
+      "end_line": 500,
+      "path": "pkg/wshrpc/wshremote/wshremote.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 487
+    },
+    {
+      "category": "Code Defect",
+      "comment": "In Delete with recursive=true, when listing objects returns an error it is logged and returned. However when the subsequent DeleteObjects call fails, the error is logged but the original `err` variable from `listFilesPrefix` may be shadowed/reassigned, and the function returns err. If listing succeeded and DeleteObjects failed, it's returned correctly; but the log-only paths are transient debug noise. More importantly, Delete is invoked with `recursive` now based on a boolean that may be false for directories (see wshremote). The combined behavior means S3 directory moves can silently leave objects behind.",
+      "end_line": 770,
+      "path": "pkg/remote/fileshare/s3fs/s3fs.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 740
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "Numerous log.Printf debug statements were added directly into pathtree.Add and related functions. These run for every node insertion and will produce heavy log spam for large directory copies, potentially degrading performance and polluting logs. They should be removed or gated behind a debug logger.",
+      "end_line": 100,
+      "path": "pkg/remote/fileshare/pathree/pathtree.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 35
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "Additional debug log.Printf statements were added to ReadTarStream (e.g., \"writing %v\", \"singleFile or includeDir; tarPathPrefix\"). These are per-object logs during streaming and should be removed or use a debug level to avoid excessive output.",
+      "end_line": 296,
+      "path": "pkg/remote/fileshare/s3fs/s3fs.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 207
+    },
+    {
+      "category": "Code Defect",
+      "comment": "updateName now appends a trailing slash to srcuri when isDir. This means the source URI path always ends with '/', so fsutil.DetermineCopyDestPath treats srcHasSlash as true and skips appending the source basename to destPath. For renaming a directory into a new non-existent name, destPath remains the user-provided new name path, which is likely correct. However, when combined with prefix FS logic in CopyInternal, the srcHasSlash branch in PrefixCopyInternal also skips stripping the directory into the parent, so renaming a directory may flatten entries into the destination rather than preserving the directory name for tools that expect basename append.",
+      "end_line": 320,
+      "path": "frontend/app/view/preview/directorypreview.tsx",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 294
+    }
+  ],
+  "input_tokens": 11548,
+  "instance_id": "wavetermdev__waveterm#pr1998",
+  "language": "Go",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 10,
+  "output_tokens": 1747,
+  "pack_sha256": "57f05a84c59a775aa8e381342dee9e8ec164f9419e4f407866bd794a76b743ed",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-11-30T02:20:34.417285Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

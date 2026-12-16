@@ -1,0 +1,260 @@
+diff --git a/enterprise/backend/test/metabase_enterprise/search/semantic/scoring_test.clj b/enterprise/backend/test/metabase_enterprise/search/semantic/scoring_test.clj
+index ba4eaacbe26c..3484dd166662 100644
+--- a/enterprise/backend/test/metabase_enterprise/search/semantic/scoring_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/search/semantic/scoring_test.clj
+@@ -352,39 +352,23 @@
+   (mt/with-premium-features #{:semantic-search}
+     (let [crowberto (mt/user->id :crowberto)
+           rasta     (mt/user->id :rasta)]
+-      (mt/with-temp [:model/Card {c1 :id} {}
+-                     :model/Card {c2 :id} {}]
+-        (testing "bookmarked items are ranker higher"
+-          (with-index-contents!
+-            [{:model "card" :id c1 :name "card normal"}
+-             {:model "card" :id c2 :name "card crowberto loved"}]
+-            (mt/with-temp [:model/CardBookmark _ {:card_id c2 :user_id crowberto}
+-                           :model/CardBookmark _ {:card_id c1 :user_id rasta}]
+-              (is (= [["card" c2 "card crowberto loved"]
+-                      ["card" c1 "card normal"]]
+-                     (search-results :bookmarked "card" {:current-user-id crowberto})))))))
+-      (mt/with-temp [:model/Dashboard {d1 :id} {}
+-                     :model/Dashboard {d2 :id} {}]
+-        (testing "bookmarked dashboard"
+-          (with-index-contents!
+-            [{:model "dashboard" :id d1 :name "dashboard normal"}
+-             {:model "dashboard" :id d2 :name "dashboard crowberto loved"}]
+-            (mt/with-temp [:model/DashboardBookmark _ {:dashboard_id d2 :user_id crowberto}
+-                           :model/DashboardBookmark _ {:dashboard_id d1 :user_id rasta}]
+-              (is (= [["dashboard" d2 "dashboard crowberto loved"]
+-                      ["dashboard" d1 "dashboard normal"]]
+-                     (search-results :bookmarked "dashboard" {:current-user-id crowberto})))))))
+-      (mt/with-temp [:model/Collection {c1 :id} {}
+-                     :model/Collection {c2 :id} {}]
+-        (testing "bookmarked collection"
+-          (with-index-contents!
+-            [{:model "collection" :id c1 :name "collection normal"}
+-             {:model "collection" :id c2 :name "collection crowberto loved"}]
+-            (mt/with-temp [:model/CollectionBookmark _ {:collection_id c2 :user_id crowberto}
+-                           :model/CollectionBookmark _ {:collection_id c1 :user_id rasta}]
+-              (is (= [["collection" c2 "collection crowberto loved"]
+-                      ["collection" c1 "collection normal"]]
+-                     (search-results :bookmarked "collection" {:current-user-id crowberto}))))))))))
++      (doseq [[search-model  model             bookmark-model             fk]
++              [["card"        :model/Card        :model/CardBookmark        :card_id]
++               ["dashboard"   :model/Dashboard   :model/DashboardBookmark   :dashboard_id]
++               ["collection"  :model/Collection  :model/CollectionBookmark  :collection_id]
++               ["document"    :model/Document    :model/DocumentBookmark    :document_id]
++               ["exploration" :model/Exploration :model/ExplorationBookmark :exploration_id]]]
++        (testing (str "a bookmarked " search-model " ranks higher")
++          (mt/with-temp [model {id-1 :id} {}
++                         model {id-2 :id} {}]
++            (with-index-contents!
++              [{:model search-model :id id-1 :name (str search-model " normal")}
++               {:model search-model :id id-2 :name (str search-model " crowberto loved")}]
++              (mt/with-temp [bookmark-model _ {fk id-2, :user_id crowberto}
++                             bookmark-model _ {fk id-1, :user_id rasta}]
++                (is (= [[search-model id-2 (str search-model " crowberto loved")]
++                        [search-model id-1 (str search-model " normal")]]
++                       (search-results :bookmarked search-model {:current-user-id crowberto})))))))))))
+ 
+ (deftest user-recency-test
+   (mt/with-premium-features #{:semantic-search}
+diff --git a/src/metabase/metabot/db.clj b/src/metabase/metabot/db.clj
+index f23fe4b809c0..55248a864461 100644
+--- a/src/metabase/metabot/db.clj
++++ b/src/metabase/metabot/db.clj
+@@ -1170,9 +1170,12 @@
+ 
+ (mu/defn documents-in-archived-state
+   "Documents in `document-ids` whose live archived state matches `archived?`.
+-  Select only the ID, collection ID and exploration ID used for permission checks."
++  Select only the ID, collection ID and exploration ID used for permission checks.
++  Pass the archived state the search asked for, not a constant."
+   [document-ids :- [:set ms/PositiveInt]
+    archived?    :- :boolean]
++  ;; An archived search validates its hits against the archived set. A hardcoded `false` would drop every archived
++  ;; hit while the caller's total still counts it (GHY-4137).
+   (mdb/select-batched #(t2/select [:model/Document :id :collection_id :exploration_id]
+                                   :id [:in %] :archived (boolean archived?))
+                       document-ids))
+diff --git a/src/metabase/search/scoring.clj b/src/metabase/search/scoring.clj
+index 3c2023eb39f8..74e5c0f4fff2 100644
+--- a/src/metabase/search/scoring.clj
++++ b/src/metabase/search/scoring.clj
+@@ -196,7 +196,14 @@
+         (into [:else [:inline 0.01]]))))
+ 
+ ;; TODO move these to the spec definitions
+-(def ^:private bookmarked-models [:card :collection :dashboard])
++(def ^:private bookmark-models
++  {:card        :model/CardBookmark
++   :collection  :model/CollectionBookmark
++   :dashboard   :model/DashboardBookmark
++   :document    :model/DocumentBookmark
++   :exploration :model/ExplorationBookmark})
++
++(def ^:private bookmarked-models (sort (keys bookmark-models)))
+ 
+ (def ^:private bookmarked-sub-models {:card [:card :metric :dataset]})
+ 
+@@ -206,33 +213,32 @@
+ 
+ (def bookmark-score-expr
+   "Score an item based on whether it has been bookmarked."
+-  (let [match-clause (fn [m] [[:and
+-                               (if-let [sms (bookmarked-sub-models (keyword m))]
+-                                 [:in :search_index.model (mapv name sms)]
+-                                 [:= :search_index.model m])
+-                               [:!= nil (keyword (str m "_bookmark." m "_id"))]]
+-                              [:inline 1]])]
+-    (into [:case] (concat (mapcat (comp match-clause name) bookmarked-models) [:else [:inline 0]]))))
+-
+-(def ^:private bookmark-models
+-  {:card :model/CardBookmark, :collection :model/CollectionBookmark, :dashboard :model/DashboardBookmark})
++  (let [match-clause (fn [model]
++                       (let [m (name model)]
++                         [[:and
++                           (if-let [sms (bookmarked-sub-models model)]
++                             [:in :search_index.model (mapv name sms)]
++                             [:= :search_index.model m])
++                           [:!= nil (keyword (str m "_bookmark." m "_id"))]]
++                          [:inline 1]]))]
++    (into [:case] (concat (mapcat match-clause bookmarked-models) [:else [:inline 0]]))))
+ 
+ (defn bookmark-membership-expr
+   "Score membership in the current user's bookmarks, restricted to the requested models."
+   [{:keys [current-user-id models]}]
+   (let [requested-models (some-> models seq set)
+-        cases (for [model bookmarked-models
+-                    :let [model-names (mapv name (get bookmarked-sub-models model [model]))
+-                          table (t2/table-name (bookmark-models model))]
+-                    :when (or (nil? requested-models) (some requested-models model-names))]
+-                [[:and
+-                  [:in :search_index.model model-names]
+-                  [:in :search_index.model_id
+-                   ^:allow-subquery
+-                   {:select [[(cast-to-text (u/qualified-key table (str (name model) "_id"))) :model_id]]
+-                    :from   [table]
+-                    :where  [:= (u/qualified-key table :user_id) current-user-id]}]]
+-                 [:inline 1]])]
++        cases            (for [model bookmarked-models
++                               :let  [model-names (mapv name (get bookmarked-sub-models model [model]))
++                                      table       (t2/table-name (bookmark-models model))]
++                               :when (or (nil? requested-models) (some requested-models model-names))]
++                           [[:and
++                             [:in :search_index.model model-names]
++                             [:in :search_index.model_id
++                              ^:allow-subquery
++                              {:select [[(cast-to-text (u/qualified-key table (str (name model) "_id"))) :model_id]]
++                               :from   [table]
++                               :where  [:= (u/qualified-key table :user_id) current-user-id]}]]
++                            [:inline 1]])]
+     (if (seq cases)
+       (into (into [:case] cat cases) [:else [:inline 0]])
+       [:inline 0])))
+diff --git a/test/metabase/metabot/db_test.clj b/test/metabase/metabot/db_test.clj
+index fd6d93fa9341..14fb13b9bd29 100644
+--- a/test/metabase/metabot/db_test.clj
++++ b/test/metabase/metabot/db_test.clj
+@@ -51,6 +51,9 @@
+                              :where  [:in :id metric-ids]})
+               (mt/with-dynamic-fn-redefs [metrics/compute-full-dimension-set
+                                           (fn [& _] (throw (ex-info "compute-full-dimension-set was armed" {})))]
++                (testing "a whole-Card read upgrades the dimensions, so the redef above is reached"
++                  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"armed"
++                                        (t2/select-one :model/Card :id table-metric))))
+                 (is (= {table-metric table-eid} (metabot.db/card-entity-ids [table-metric])))
+                 (is (= {table-metric          {:kind :table, :table-id (mt/id :orders), :bare-table-only? false}
+                         card-metric           {:kind :card, :card-id source-id}
+diff --git a/test/metabase/metabot/tools/search_test.clj b/test/metabase/metabot/tools/search_test.clj
+index 5cd9bc822497..2ad20b8f8ae1 100644
+--- a/test/metabase/metabot/tools/search_test.clj
++++ b/test/metabase/metabot/tools/search_test.clj
+@@ -1281,6 +1281,11 @@
+         (mt/with-test-user :rasta
+           (is (= [(assoc hit :can_write false)]
+                  (#'search/validate-and-enrich-documents false [hit]))))
++        (perms/grant-collection-readwrite-permissions! (perms-group/all-users) collection-id)
++        (testing "a non-admin with write access gets can_write from the narrow rows"
++          (mt/with-test-user :rasta
++            (is (= [(assoc hit :can_write true)]
++                   (#'search/validate-and-enrich-documents false [hit])))))
+         (perms/revoke-collection-permissions! (perms-group/all-users) collection-id)
+         (mt/with-test-user :rasta
+           (is (empty? (#'search/validate-and-enrich-documents false [hit]))))))))
+diff --git a/test/metabase/search/appdb/scoring_test.clj b/test/metabase/search/appdb/scoring_test.clj
+index 56f42caa8ea6..cd033c9ff5d9 100644
+--- a/test/metabase/search/appdb/scoring_test.clj
++++ b/test/metabase/search/appdb/scoring_test.clj
+@@ -315,39 +315,27 @@
+   (search.tu/with-temp-index-table
+     (let [crowberto (mt/user->id :crowberto)
+           rasta     (mt/user->id :rasta)]
+-      (mt/with-temp [:model/Card {c1 :id} {}
+-                     :model/Card {c2 :id} {}]
+-        (testing "bookmarked items are ranker higher"
+-          (with-index-contents
+-            [{:model "card" :id c1 :name "card normal"}
+-             {:model "card" :id c2 :name "card crowberto loved"}]
+-            (mt/with-temp [:model/CardBookmark _ {:card_id c2 :user_id crowberto}
+-                           :model/CardBookmark _ {:card_id c1 :user_id rasta}]
+-              (is (= [["card" c2 "card crowberto loved"]
+-                      ["card" c1 "card normal"]]
+-                     (search-results :bookmarked "card" {:current-user-id crowberto})))))))
+-      (mt/with-temp [:model/Dashboard {d1 :id} {}
+-                     :model/Dashboard {d2 :id} {}]
+-        (testing "bookmarked dashboard"
+-          (with-index-contents
+-            [{:model "dashboard" :id d1 :name "dashboard normal"}
+-             {:model "dashboard" :id d2 :name "dashboard crowberto loved"}]
+-            (mt/with-temp [:model/DashboardBookmark _ {:dashboard_id d2 :user_id crowberto}
+-                           :model/DashboardBookmark _ {:dashboard_id d1 :user_id rasta}]
+-              (is (= [["dashboard" d2 "dashboard crowberto loved"]
+-                      ["dashboard" d1 "dashboard normal"]]
+-                     (search-results :bookmarked "dashboard" {:current-user-id crowberto})))))))
+-      (mt/with-temp [:model/Collection {c1 :id} {}
+-                     :model/Collection {c2 :id} {}]
+-        (testing "bookmarked collection"
+-          (with-index-contents
+-            [{:model "collection" :id c1 :name "collection normal"}
+-             {:model "collection" :id c2 :name "collection crowberto loved"}]
+-            (mt/with-temp [:model/CollectionBookmark _ {:collection_id c2 :user_id crowberto}
+-                           :model/CollectionBookmark _ {:collection_id c1 :user_id rasta}]
+-              (is (= [["collection" c2 "collection crowberto loved"]
+-                      ["collection" c1 "collection normal"]]
+-                     (search-results :bookmarked "collection" {:current-user-id crowberto}))))))))))
++      (doseq [[search-model  model             bookmark-model             fk]
++              [["card"        :model/Card        :model/CardBookmark        :card_id]
++               ["dashboard"   :model/Dashboard   :model/DashboardBookmark   :dashboard_id]
++               ["collection"  :model/Collection  :model/CollectionBookmark  :collection_id]
++               ["document"    :model/Document    :model/DocumentBookmark    :document_id]
++               ["exploration" :model/Exploration :model/ExplorationBookmark :exploration_id]]]
++        (testing (str "a bookmarked " search-model " ranks higher")
++          (mt/with-temp [model {id-1 :id} {}
++                         model {id-2 :id} {}]
++            (with-index-contents
++              [{:model search-model :id id-1 :name (str search-model " normal")}
++               {:model search-model :id id-2 :name (str search-model " crowberto loved")}]
++              (mt/with-temp [bookmark-model _ {fk id-2, :user_id crowberto}
++                             bookmark-model _ {fk id-1, :user_id rasta}]
++                (is (= [[search-model id-2 (str search-model " crowberto loved")]
++                        [search-model id-1 (str search-model " normal")]]
++                       (search-results :bookmarked search-model {:current-user-id crowberto})))
++                (testing "and reports which one the user bookmarked"
++                  (is (= {id-1 false, id-2 true}
++                         (into {} (map (juxt :id :bookmark))
++                               (search-results** search-model {:current-user-id crowberto})))))))))))))
+ 
+ (deftest user-recency-test
+   ;; Create the temporary index table before `with-temp` opens its transaction. On H2 and MySQL, DDL on the
+@@ -796,6 +784,10 @@
+       (let [score (bookmark-score #{"collection"})]
+         (is (= [[(t2/table-name :model/CollectionBookmark)]]
+                (into [] (keep :from) (tree-seq coll? seq score))))))
++    (testing "A document search reads only the document bookmark table"
++      (let [score (bookmark-score #{"document"})]
++        (is (= [[(t2/table-name :model/DocumentBookmark)]]
++               (into [] (keep :from) (tree-seq coll? seq score))))))
+     (testing "Tables have no bookmark score or bookmark lookup"
+       (is (= [:inline 0] (bookmark-score #{"table"}))))))
+ 

@@ -1,0 +1,165 @@
+=== CANDIDATE FINDING ===
+path: authz/client/src/main/java/org/keycloak/authorization/client/AuthzClient.java
+lines: 94-96
+category: Code Defect
+severity: medium
+comment: Client creation can install the limited authz provider in the shared CryptoIntegration singleton before the host initializes crypto. If the client's defining classloader sees only the fallback but the host can see a full provider through another loader, the later host init call does nothing because the singleton is already set. Subsequent host operations such as certificate parsing then hit the fallback's UnsupportedOperationException. Keep the client fallback local or ensure it cannot prevent later full-provider initialization.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: keycloak/keycloak
+- Language: Java
+- PR Number: #33832
+- Title: Add AuthzClientCryptoProvider to authz-client in keycloak main reposi…
+- Base Commit: 10aca5552314d6e5c9226f3c6d0107861c38c693
+- Review Commit: 79d11c4890cc4792e3dc3535af59e4e5f7a2739d
+
+
+=== TARGET FILE DIFF (authz/client/src/main/java/org/keycloak/authorization/client/AuthzClient.java) ===
+diff --git a/authz/client/src/main/java/org/keycloak/authorization/client/AuthzClient.java b/authz/client/src/main/java/org/keycloak/authorization/client/AuthzClient.java
+index f3768ed7..d20c227e 100644
+--- a/authz/client/src/main/java/org/keycloak/authorization/client/AuthzClient.java
++++ b/authz/client/src/main/java/org/keycloak/authorization/client/AuthzClient.java
+@@ -30,6 +30,7 @@ import org.keycloak.authorization.client.resource.AuthorizationResource;
+ import org.keycloak.authorization.client.resource.ProtectionResource;
+ import org.keycloak.authorization.client.util.Http;
+ import org.keycloak.authorization.client.util.TokenCallable;
++import org.keycloak.common.crypto.CryptoIntegration;
+ import org.keycloak.common.util.KeycloakUriBuilder;
+ import org.keycloak.representations.AccessTokenResponse;
+ import org.keycloak.util.SystemPropertiesJsonParserFactory;
+@@ -91,6 +92,7 @@ public class AuthzClient {
+      * @return a new instance
+      */
+     public static AuthzClient create(Configuration configuration) {
++        CryptoIntegration.init(AuthzClient.class.getClassLoader());
+         return new AuthzClient(configuration);
+     }
+ 
+
+=== SURROUNDING CODE WINDOW (authz/client/src/main/java/org/keycloak/authorization/client/AuthzClient.java, lines 34-156) ===
+   34 |    34 | import org.keycloak.common.util.KeycloakUriBuilder;
+   35 |    35 | import org.keycloak.representations.AccessTokenResponse;
+   36 |    36 | import org.keycloak.util.SystemPropertiesJsonParserFactory;
+   37 |    37 | 
+   38 |    38 | /**
+   39 |    39 |  * <p>This is class serves as an entry point for clients looking for access to Keycloak Authorization Services.
+   40 |    40 |  *
+   41 |    41 |  * <p>When creating a new instances make sure you have a Keycloak Server running at the location specified in the client
+   42 |    42 |  * configuration. The client tries to obtain server configuration by invoking the UMA Discovery Endpoint, usually available
+   43 |    43 |  * from the server at <i>http(s)://{server}:{port}/auth/realms/{realm}/.well-known/uma-configuration</i>.
+   44 |    44 |  *
+   45 |    45 |  * @author <a href="mailto:psilva@redhat.com">Pedro Igor</a>
+   46 |    46 |  */
+   47 |    47 | public class AuthzClient {
+   48 |    48 | 
+   49 |    49 |     private final Http http;
+   50 |    50 |     private TokenCallable patSupplier;
+   51 |    51 | 
+   52 |    52 |     /**
+   53 |    53 |      * <p>Creates a new instance.
+   54 |    54 |      *
+   55 |    55 |      * <p>This method expects a <code>keycloak.json</code> in the classpath, otherwise an exception will be thrown.
+   56 |    56 |      *
+   57 |    57 |      * @return a new instance
+   58 |    58 |      * @throws RuntimeException in case there is no <code>keycloak.json</code> file in the classpath or the file could not be parsed
+   59 |    59 |      */
+   60 |    60 |     public static AuthzClient create() throws RuntimeException {
+   61 |    61 |         InputStream configStream = Thread.currentThread().getContextClassLoader().getResourceAsStream("keycloak.json");
+   62 |    62 | 
+   63 |    63 |         return create(configStream);
+   64 |    64 |     }
+   65 |    65 | 
+   66 |    66 |     /**
+   67 |    67 |      * <p>Creates a new instance.
+   68 |    68 |      *
+   69 |    69 |      * @param configStream the input stream with the configuration data
+   70 |    70 |      * @return a new instance
+   71 |    71 |      */
+   72 |    72 |     public static AuthzClient create(InputStream configStream) throws RuntimeException {
+   73 |    73 |         if (configStream == null) {
+   74 |    74 |             throw new IllegalArgumentException("Config input stream can not be null");
+   75 |    75 |         }
+   76 |    76 | 
+   77 |    77 |         try {
+   78 |    78 |             ObjectMapper mapper = new ObjectMapper(new SystemPropertiesJsonParserFactory());
+   79 |    79 | 
+   80 |    80 |             mapper.setSerializationInclusion(JsonInclude.Include.NON_DEFAULT);
+   81 |    81 | 
+   82 |    82 |             return create(mapper.readValue(configStream, Configuration.class));
+   83 |    83 |         } catch (IOException e) {
+   84 |    84 |             throw new RuntimeException("Could not parse configuration.", e);
+   85 |    85 |         }
+   86 |    86 |     }
+   87 |    87 | 
+   88 |    88 |     /**
+   89 |    89 |      * <p>Creates a new instance.
+   90 |    90 |      *
+   91 |    91 |      * @param configuration the client configuration
+   92 |    92 |      * @return a new instance
+   93 |    93 |      */
+   94 |    94 |     public static AuthzClient create(Configuration configuration) {
+   95 |    95 |         CryptoIntegration.init(AuthzClient.class.getClassLoader());
+   96 |    96 |         return new AuthzClient(configuration);
+   97 |    97 |     }
+   98 |    98 | 
+   99 |    99 |     private final ServerConfiguration serverConfiguration;
+  100 |   100 |     private final Configuration configuration;
+  101 |   101 | 
+  102 |   102 |     /**
+  103 |   103 |      * <p>Creates a {@link ProtectionResource} instance which can be used to access the Protection API.
+  104 |   104 |      *
+  105 |   105 |      * <p>When using this method, the PAT (the access token with the uma_protection scope) is obtained for the client
+  106 |   106 |      * itself, using any of the supported credential types (client/secret, jwt, etc).
+  107 |   107 |      *
+  108 |   108 |      * @return a {@link ProtectionResource}
+  109 |   109 |      */
+  110 |   110 |     public ProtectionResource protection() {
+  111 |   111 |         return new ProtectionResource(this.http, this.serverConfiguration, configuration, createPatSupplier());
+  112 |   112 |     }
+  113 |   113 | 
+  114 |   114 |     /**
+  115 |   115 |      * <p>Creates a {@link ProtectionResource} instance which can be used to access the Protection API.
+  116 |   116 |      *
+  117 |   117 |      * @param accessToken the PAT (the access token with the uma_protection scope)
+  118 |   118 |      * @return a {@link ProtectionResource}
+  119 |   119 |      */
+  120 |   120 |     public ProtectionResource protection(final String accessToken) {
+  121 |   121 |         return new ProtectionResource(this.http, this.serverConfiguration, configuration, new TokenCallable(http, configuration, serverConfiguration) {
+  122 |   122 |             @Override
+  123 |   123 |             public String call() {
+  124 |   124 |                 return accessToken;
+  125 |   125 |             }
+  126 |   126 | 
+  127 |   127 |             @Override
+  128 |   128 |             protected boolean isRetry() {
+  129 |   129 |                 return false;
+  130 |   130 |             }
+  131 |   131 |         });
+  132 |   132 |     }
+  133 |   133 | 
+  134 |   134 |     /**
+  135 |   135 |      * <p>Creates a {@link ProtectionResource} instance which can be used to access the Protection API.
+  136 |   136 |      *
+  137 |   137 |      * <p>When using this method, the PAT (the access token with the uma_protection scope) is obtained for a given user.
+  138 |   138 |      *
+  139 |   139 |      * @return a {@link ProtectionResource}
+  140 |   140 |      */
+  141 |   141 |     public ProtectionResource protection(String userName, String password) {
+  142 |   142 |         return new ProtectionResource(this.http, this.serverConfiguration, configuration, createPatSupplier(userName, password));
+  143 |   143 |     }
+  144 |   144 | 
+  145 |   145 |     /**
+  146 |   146 |      * <p>Creates a {@link AuthorizationResource} instance which can be used to obtain permissions from the server.
+  147 |   147 |      *
+  148 |   148 |      * @return a {@link AuthorizationResource}
+  149 |   149 |      */
+  150 |   150 |     public AuthorizationResource authorization() {
+  151 |   151 |         return new AuthorizationResource(configuration, serverConfiguration, this.http, null);
+  152 |   152 |     }
+  153 |   153 | 
+  154 |   154 |     /**
+  155 |   155 |      * <p>Creates a {@link AuthorizationResource} instance which can be used to obtain permissions from the server.
+  156 |   156 |      *
+
+Return ONLY the JSON verdict object (KEEP or DROP).

@@ -1,0 +1,140 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.0169611,
+  "effort": "none",
+  "elapsed_seconds": 25.02,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "destInfo is dereferenced without checking destExists: `if destInfo.IsDir || ...`. When the destination does not exist, Stat likely returns an error plus a non-nil NotFound FileInfo, but if destClient.Stat returns (nil, err) this panics; and when err is fs.ErrNotExist the code intentionally ignores it and proceeds to read destInfo. The predicate should be guarded with destExists (e.g. `destExists && destInfo.IsDir`). This is more dangerous in PrefixCopyInternal which previously appended fspath.Base(srcPath) for files whenever the destination lacked a trailing slash; now if destInfo is non-nil but NotFound, it may still be treated as a directory incorrectly.",
+      "end_line": 159,
+      "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 149
+    },
+    {
+      "category": "Code Defect",
+      "comment": "CleanPathPrefix now silently returns (\"\", nil) for an empty path instead of an error. Callers such as DetermineCopyDestPath no longer fail fast on empty destination paths, and PrefixCopyRemote concatenates fspath.Separator to produce \"/\", potentially causing writes to a root/empty prefix. Previously an empty path was rejected, which protected against accidentally copying to bucket/zone root.",
+      "end_line": 189,
+      "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 186
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The error from CleanPathPrefix is checked only after the `if singleFile { fileName = destPath }` branch overwrites the result. In the singleFile path the computed `err` is not discarded (it remains checked below), but `fileName` is set before validating; more importantly, in the non-singleFile case this is fine. The real defect is that when `singleFile` is true the code still calls CleanPathPrefix unnecessarily, and if it errors, the function returns an error even though destPath was already cleaned by DetermineCopyDestPath. Since CleanPathPrefix now returns nil for empty paths this is mostly dead code, but it introduces inconsistent behavior. Recommend moving the validation before the singleFile assignment.",
+      "end_line": 116,
+      "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 113
+    },
+    {
+      "category": "Performance",
+      "comment": "Delete's recursive path was changed from a single ListObjectsV2 call to a paginated listing that accumulates all object identifiers in memory and then issues a single DeleteObjects call. S3 DeleteObjects accepts at most 1000 keys per request, so for prefixes with more than 1000 objects the delete will fail with an error (or leave objects behind). The prior code also did this in one request, but the new pagination makes it appear to support large prefixes while still sending a single delete batch. This should batch deletes in chunks of 1000.",
+      "end_line": 740,
+      "path": "pkg/remote/fileshare/s3fs/s3fs.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 699
+    },
+    {
+      "category": "Code Defect",
+      "comment": "When listing fails, Delete now returns err. But if the prefix contains no objects (len(objects)==0) it returns nil, which is fine. The issue is the callback `return true, nil` keeps listing all pages, buffering potentially millions of keys. Combined with the single DeleteObjects call, this is both a memory issue and a functional limit issue. Also, `err` is reassigned in the `_, err = c.client.DeleteObjects(...)` call after being declared with `err := c.listFilesPrefix`, which is fine, but the following `if err != nil { log... }` then `return err` is redundant and noisy.",
+      "end_line": 720,
+      "path": "pkg/remote/fileshare/s3fs/s3fs.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 715
+    },
+    {
+      "category": "Code Defect",
+      "comment": "PrefixCopyInternal computes srcHasSlash before calling DetermineCopyDestPath, and DetermineCopyDestPath mutates destConn.Path (and reads srcConn.Path). However, srcPath returned from DetermineCopyDestPath is `srcConn.Path` (not cleaned via CleanPathPrefix, unlike the old code which used CleanPathPrefix(srcConn.Path)). For prefix filesystems, srcPath may contain leading slashes or '.'/'..' components that were previously normalized by CleanPathPrefix. Appending fspath.Separator and using it as the list prefix and tree root can produce incorrect prefix matching. The source path should be cleaned the same way as the destination.",
+      "end_line": 58,
+      "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 48
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "DetermineCopyDestPath mutates the caller's destConn.Path as a side effect. In PrefixCopyRemote, DetermineCopyDestPath mutates destConn.Path, but destPathPrefix was already computed from the original path before the call (good), while the returned destPath only applies to the non-directory case. This dual-source-of-truth is fragile, and the second Stat (`if originalDestPath != destPath`) may double-stat in the common destination-directory case. The function should avoid mutating shared input and instead return a new destination connection.",
+      "end_line": 167,
+      "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 130
+    },
+    {
+      "category": "Code Defect",
+      "comment": "S3 MoveInternal now passes `isDir` returned from CopyInternal to Delete as the `recursive` argument, instead of the previous hardcoded `true`. For prefix filesystems, when the source is a directory without a trailing slash, the CopyInternal return value is `true`, but the created objects may not include the exact source path as a key. Delete with recursive=true appends a slash to objectKey and deletes by prefix; if isDir is false for a directory that only has children keyed under `dir/...` while `dir` has no exact object, the source will not be deleted. This behavior relies on Stat correctly returning IsDir for prefixes, which may not be true for S3 prefixes without a marker object.",
+      "end_line": 654,
+      "path": "pkg/remote/fileshare/s3fs/s3fs.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 649
+    },
+    {
+      "category": "Code Defect",
+      "comment": "srcIsDir is set to `!singleFile` inside the TarCopyDest callback, meaning it reflects the last file iterated rather than whether the source was a directory overall. For a directory source containing a single file (singleFile may be true when the source path has no trailing slash), srcIsDir will be false even though the source is a directory, causing the subsequent remote delete to be non-recursive. Additionally, if the tar stream is empty, the callback never runs and srcIsDir stays false. srcIsDir should be derived from the source Stat, not guessed from tar entries.",
+      "end_line": 491,
+      "path": "pkg/wshrpc/wshremote/wshremote.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 490
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The condition `destInfo.IsDir || (!destExists && !destHasSlash && srcInfo.IsDir)` only appends the source base name when the source is a directory for the non-existing destination case. For a file source copied to a non-existent destination without trailing slash, the destination path is used directly, which is correct. But when destination exists and is a directory and the source is a file, destPath gets the base appended (correct). When destination exists and is a directory and srcHasSlash is true (directory source with trailing slash), the code skips appending entirely, treating the destination as the target directory itself; this matches old behavior but means rename semantics differ subtly. This is subtle but likely intentional.",
+      "end_line": 158,
+      "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 154
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "A large number of unconditional log.Printf debugging statements were added throughout pathtree (Add, NewTree, Walk), s3fs (ReadTarStream, Delete), and fsutil. These will be extremely noisy in production for every file and tree node, adding log spam and potential performance overhead. These should be removed or gated behind a debug flag before merging.",
+      "end_line": 38,
+      "path": "pkg/remote/fileshare/pathtree/pathtree.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 38
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The error message was changed to reference `srcUri` for a destination parse error: `cannot parse destination URI %q` now formats srcUri instead of destUri. It should format destUri (in the original code it also incorrectly used srcUri, so this is a pre-existing bug that remains; worth fixing while touching this function).",
+      "end_line": 322,
+      "path": "pkg/wshrpc/wshremote/wshremote.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 322
+    },
+    {
+      "category": "Code Defect",
+      "comment": "updateName now appends '/' to the source URI for directories, but the destination URI is not similarly adjusted. For prefix filesystems, the source having a trailing slash changes semantics (copy contents vs. directory itself), while the destination without a trailing slash could be treated as a file target. Rename of a directory on S3 may produce an unexpected structure. At minimum, both source and destination should be handled consistently, or the trailing slash should be added to the destination when the destination directory does not exist.",
+      "end_line": 331,
+      "path": "frontend/app/view/preview/directorypreview.tsx",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 294
+    }
+  ],
+  "input_tokens": 47333,
+  "instance_id": "wavetermdev__waveterm#pr1998",
+  "language": "Go",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 13,
+  "output_tokens": 2301,
+  "pack_sha256": "50a9179ea6e47c8757effb97bf42cfca543afca7a0bf6064fd8cf9f9c553fc04",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-11-30T02:36:44.613423Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

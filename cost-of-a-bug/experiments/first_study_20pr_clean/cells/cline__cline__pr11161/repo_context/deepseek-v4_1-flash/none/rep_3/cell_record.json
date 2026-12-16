@@ -1,0 +1,77 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.01172415,
+  "effort": "none",
+  "elapsed_seconds": 24.092,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "collectPluginSkillRootCandidates walks up from the entry file to the first ancestor containing package.json, but the installed-package wrapper layout puts package.json one level above the `package` directory. For an entry at `.../_installed/local/demo/package/index.ts`, `isInstalledPackageDirectory(dirname(entry))` returns true because basename is `package` and `dirname(path)` (`.../demo`) contains package.json that declares `./package/index.ts`, so it stops with the `package` root. However, if the entry nested deeper (e.g. `package/src/index.ts`), the first ancestor with a package.json would be `package/` (if it has one from the installed tarball), and `packageDeclaresPluginEntry` would fail, causing the walk to break without considering the wrapper `demo/` directory that actually declares the entry\u2014skills would silently not be discovered.",
+      "end_line": 186,
+      "path": "sdk/packages/core/src/extensions/plugin/plugin-config-loader.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 144
+    },
+    {
+      "category": "Code Defect",
+      "comment": "When `options.directories` is supplied explicitly and `includePluginSkills` is also set, plugin skill directories are still appended. The intent of explicitly-provided `directories` (used by tests/callers that want to control the exact roots) is silently overridden. The `pluginSkillDirectories` branch has the same issue: it is mutually exclusive with `includePluginSkills` but both still get appended to explicit `directories`.",
+      "end_line": 148,
+      "path": "sdk/packages/core/src/extensions/config/user-instruction-config-loader.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 133
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "`resolveConfiguredPluginModulePathsBestEffort` swallows all errors with an empty `catch {}` and calls `resolveConfiguredPluginModulePaths` one path at a time. This hides resolution errors (which the non-best-effort `resolveAgentPluginPaths` surfaces as exceptions) and changes semantics: a single unresolvable configured path no longer fails but is silently dropped, meaning a mistyped `pluginPaths` entry will silently cause bundled skills not to be discovered.",
+      "end_line": 72,
+      "path": "sdk/packages/core/src/extensions/plugin/plugin-config-loader.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 56
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`pluginSkillDirectories` is computed from `loadedPlugins?.pluginPaths ?? []` only when the `plugins` extension is enabled. But the loader resolves skill directories from the actual loaded plugin paths (post-targeting). If a plugin loads successfully but produces zero matching loadedEntries (e.g., duplicates overridden by name), pluginPaths reflects only active overrides. This is intentional, but there is no test ensuring an overridden plugin's skills are excluded\u2014only that incompatible provider/model plugins are excluded. Worth confirming that duplicate-name overrides also exclude the overridden plugin's skills.",
+      "end_line": 392,
+      "path": "sdk/packages/core/src/services/local-runtime-bootstrap.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 386
+    },
+    {
+      "category": "Code Defect",
+      "comment": "In sandboxed mode `pluginPaths` is derived from `descriptors.map(...)`, which is the full list of descriptors passed in, not the subset that was actually loaded/initialized (e.g. after targeting filtering or override deduping). In in-process mode the value is the post-load actual set. This asymmetry means that in sandboxed mode, bundled skills could be discovered from plugin packages whose plugin failed to initialize or was filtered out by provider/model targeting, leaking skills from inactive plugins.",
+      "end_line": 362,
+      "path": "sdk/packages/core/src/extensions/plugin/plugin-sandbox.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 358
+    },
+    {
+      "category": "Performance",
+      "comment": "`resolveSkillDirectories` performs synchronous filesystem traversal (walking parents, reading package.json) on each call to `createSkillsConfigDefinition`. In the CLI, `withUserInstructionService` and `runSkillsConfigCommand` recreate this service on every config invocation, so each listing re-reads package.json files for every plugin path. Acceptable for CLI commands, but paths from `pluginPaths` could be large; consider caching.",
+      "end_line": 148,
+      "path": "sdk/packages/core/src/extensions/config/user-instruction-config-loader.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 130
+    }
+  ],
+  "input_tokens": 74265,
+  "instance_id": "cline__cline#pr11161",
+  "language": "TypeScript",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 6,
+  "output_tokens": 974,
+  "pack_sha256": "e54b219eb20bc938ed051a6bb9c9b8bf44f38a7dc60bfa055594fc6d9ff249a2",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-12-01T10:47:45.265174Z",
+  "replicate": 3,
+  "status": "DELIVERED"
+}

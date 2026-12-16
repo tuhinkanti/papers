@@ -1,0 +1,68 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.01915185,
+  "effort": "medium",
+  "elapsed_seconds": 215.804,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "This eval case was not migrated: it still lacks the now-required `suiteName` and `suiteType` fields added to `BaseEvalCase` (evals/test-helper.ts). Because `EvalCase extends BaseEvalCase` and both properties are non-optional, `evalTest('ALWAYS_PASSES', { name: ... })` no longer type-checks, so the evals build/typecheck fails. Even ignoring the type error, `runEval`'s filter (`skipBySuiteType = targetSuiteType && suiteType && suiteType !== targetSuiteType`) treats an undefined `suiteType` as 'never skip', so this behavioral test would also run in the `component-level`/`hero-scenario` nightly jobs.",
+      "end_line": 301,
+      "path": "evals/plan_mode.eval.ts",
+      "severity": "high",
+      "side": "right",
+      "start_line": 300
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Same migration gap as the case above: this eval was not given the required `suiteName`/`suiteType` properties. It fails to satisfy `BaseEvalCase`, breaking TypeScript compilation for the evals project, and at runtime it will escape the new `EVAL_SUITE_TYPE` filtering, so a behavioral eval will be executed when the nightly workflow is run with `suite_type: component-level` or `hero-scenario`.",
+      "end_line": 344,
+      "path": "evals/plan_mode.eval.ts",
+      "severity": "high",
+      "side": "right",
+      "start_line": 343
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`ComponentRig` hardcodes `model: 'test-model'` while the class is documented (and wired via `refreshAuth(AuthType.USE_GEMINI)`) to give component evals 'real API access'. Any component eval that actually issues a model request will ask for a model that does not exist, and it also ignores `EVAL_MODEL`/`GEMINI_MODEL`, so the nightly model matrix (`gemini-3-pro-preview`, `gemini-2.5-flash`, ...) has no effect on component-level suites. Other rigs in this PR default the model to `EVAL_MODEL`; this one should do the same (`model: EVAL_MODEL` / respect `configOverrides`).",
+      "end_line": 93,
+      "path": "evals/component-test-helper.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 74
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Ordering change vs. `internalEvalTest`: here `symlinkNodeModules(testDir)` runs *before* `prepareWorkspace`, whereas test-helper.ts symlinks after `prepareWorkspace`. Since `prepareWorkspace` runs `git init`/`git add`/commit in `testDir`, every AppRig eval's initial commit will now contain the `node_modules` symlink (and, because homeDir === testDir, the `.gemini/acknowledgments/agents.json` file), unlike the CLI rig's pristine commit. That pollutes the repo the model sees and can change the outcome of git-aware assertions.",
+      "end_line": 72,
+      "path": "evals/app-test-helper.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 66
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "`prepareLogDir(evalCase.name)` is awaited but its result (`logDir`/`sanitizedName`) is discarded, and nothing is ever written to that directory. Unlike `appEvalTest`/`internalEvalTest`, component evals therefore produce no per-test log, so failures in the new `component-level` suite cannot be diagnosed from the `evals/logs` artifact the nightly workflow uploads.",
+      "end_line": 115,
+      "path": "evals/component-test-helper.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 115
+    }
+  ],
+  "input_tokens": 50127,
+  "instance_id": "google-gemini__gemini-cli#pr24941",
+  "language": "TypeScript",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 5,
+  "output_tokens": 19388,
+  "pack_sha256": "e8123956d44d5c3a70dc214b5cfcb799fe56ae927ecd407171a11498a5063c0d",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 70558,
+  "reasoning_tokens": 18484,
+  "recorded_at": "2026-12-01T12:01:37.394781Z",
+  "replicate": 3,
+  "status": "DELIVERED"
+}

@@ -1,0 +1,33 @@
+{
+ "model": "claude-sonnet-5-5",
+ "instance_id": "timescale__timescaledb#pr8138",
+ "arm": "high",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "tsl/src/compression/compression.c",
+   "start_line": 779,
+   "end_line": 835,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`build_column_map` and `row_compressor_init` now take their output relation's identity from `settings->fd.compress_relid` and `settings->fd.relid`, not from the relations whose tuple descriptors the caller passes in. Previously they used `compressed_table->rd_id` and `uncompressed_table->rd_id`. The attribute numbers from `get_attnum`, `compressed_column_metadata_attno` and the count-column lookup are therefore taken from the settings' compressed relation, but they index into the `compressed_tupdesc` argument. These are different relations in `compress_and_swap_heap` in hypercore_handler.c, which passes `RelationGetDescr(new_compressed_rel)` while the settings still point at the old compressed relation. The mapping is only correct if both relations have an identical column layout, including dropped columns. If they diverge, values would be written to the wrong compressed columns, or the lookup would index out of range. The tuple descriptors that are already passed in should be the single source of truth, for example by resolving names against `compressed_tupdesc`."
+  },
+  {
+   "path": "tsl/src/compression/compression.c",
+   "start_line": 129,
+   "end_line": 129,
+   "side": "right",
+   "category": "Maintainability and Readability",
+   "severity": "low",
+   "comment": "`row_compressor_append_row` is still forward-declared `static` here, but its definition is changed to a non-static `void` and no header declaration is added. Under C linkage rules the earlier `static` declaration wins, so the function stays file-local. The apparent intent to expose it is silently ineffective, and any external caller would fail to link. The declaration and definition should be made consistent, either by adding it to compression.h and dropping `static`, or by keeping it static. The empty `/* * */` comment above `build_decompress_attrmap` should also be filled in or removed."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 33643,
+ "output_tokens": 9042,
+ "reasoning_tokens": 0,
+ "cost_usd_reported": 0.224988,
+ "seconds": 66.6,
+ "missing_usage": false
+}

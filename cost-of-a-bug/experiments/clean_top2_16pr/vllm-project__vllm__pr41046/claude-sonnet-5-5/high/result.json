@@ -1,0 +1,53 @@
+{
+  "cost_usd_reported": 0.1934293,
+  "effort": "high",
+  "elapsed_seconds": 44.159,
+  "input_tokens": 44887,
+  "model": "claude-sonnet-5-5",
+  "num_turns": 1,
+  "output_tokens": 6682,
+  "reason": null,
+  "reasoning_text": "",
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 5990,
+  "recorded_at": "2026-12-11T03:52:19.535208Z",
+  "reported_model": "claude-sonnet-5-5",
+  "status": "DELIVERED",
+  "text": "{\"findings\": [{\"path\": \"vllm/model_executor/layers/fused_moe/expert_map_manager.py\", \"start_line\": 385, \"end_line\": 392, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"`update()` works out the target device from the manager's own `_expert_map` or `_expert_mask`. The layer registers those tensors as buffers, so `module.to(device)` replaces the layer's buffers with moved copies. The manager keeps its original tensors, so they stay on the CPU where they were created. During elastic EP reconfiguration, `with device:` is therefore the CPU. The new expert map, mask and routing tables are built on the CPU, and `update_expert_map_info()` then registers them on a GPU layer. The old code read the device from the layer's own `_expert_map`, which was the moved buffer. Downstream kernels would then see CPU expert maps or routing tables and fail with device-mismatch errors. The manager also holds a second reference to the same tensors, so it and the layer can disagree. The layer should pass its current buffer device into `update()`.\"}, {\"path\": \"vllm/model_executor/layers/fused_moe/layer.py\", \"start_line\": 524, \"end_line\": 553, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"`update_expert_map_info()` registers the routing-table buffers only when the manager returns non-None tables. `_expert_routing_tables()` now returns whatever buffers exist, and it no longer checks for round-robin placement or `needs_round_robin_routing_tables`. If `update()` produces `routing_tables = None`, for example after an EP resize where the strategy or backend no longer needs them, the buffers from the earlier configuration stay on the layer. Those stale tables are then passed to `maybe_make_prepare_finalize` and the kernel setup. The old `_maybe_init_expert_routing_tables` re-checked the strategy and backend on each call. The stale buffers should be cleared, or the cached-table path should check the manager's current `routing_tables`.\"}]}",
+  "trace_visibility": "hidden_provider_reported",
+  "transport": "claude-isolated-cli-v1",
+  "usage_raw": {
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 31312,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "cache_creation_input_tokens": 31312,
+    "cache_read_input_tokens": 13573,
+    "fallback_credit": null,
+    "inference_geo": "global",
+    "input_tokens": 2,
+    "iterations": [
+      {
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 31312,
+          "ephemeral_5m_input_tokens": 0
+        },
+        "cache_creation_input_tokens": 31312,
+        "cache_read_input_tokens": 13573,
+        "input_tokens": 2,
+        "output_tokens": 6682,
+        "type": "message"
+      }
+    ],
+    "output_tokens": 6682,
+    "output_tokens_details": {
+      "thinking_tokens": 5990
+    },
+    "server_tool_use": {
+      "web_fetch_requests": 0,
+      "web_search_requests": 0
+    },
+    "service_tier": "standard",
+    "speed": "standard"
+  }
+}

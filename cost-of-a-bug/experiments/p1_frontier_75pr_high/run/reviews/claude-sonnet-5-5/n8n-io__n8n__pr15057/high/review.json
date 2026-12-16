@@ -1,0 +1,33 @@
+{
+ "model": "claude-sonnet-5-5",
+ "instance_id": "n8n-io__n8n#pr15057",
+ "arm": "high",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "packages/cli/src/workflows/workflow.service.ts",
+   "start_line": 494,
+   "end_line": 505,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`flattenAndArchive` is not atomic and does not guard against partial failure. It archives workflows one at a time, and each `archive()` call checks `workflow:delete` for the user on that workflow. Only after the loop does it call `moveToFolder`. If one workflow fails (the user lacks permission on a workflow in a subfolder, a deactivation error, or any DB error), the loop throws. Earlier workflows are already archived and possibly deactivated, but they are still in their original folders because the move never runs. The folder is also not deleted. The controller's catch block turns any non-`FolderNotFoundError` and non-`UserError` into a generic 500, so a permission or not-found error from `archive()` surfaces as an Internal Server Error and leaves the data half-modified. A user who has `folder:delete` but lacks permission on some contained workflows cannot complete the delete, and each retry repeats the same partial work. Consider checking permissions for all workflows before changing anything, and making the archive, move and folder delete consistent, for example by wrapping them in a transaction or mapping the errors to proper responses."
+  },
+  {
+   "path": "packages/cli/src/databases/repositories/workflow.repository.ts",
+   "start_line": 689,
+   "end_line": 695,
+   "side": "right",
+   "category": "Performance",
+   "severity": "low",
+   "comment": "`moveToFolder` issues a single UPDATE with `id IN (...)` over every workflow ID in the folder hierarchy, and the list has no upper bound. For large folder trees this can exceed the database's bind-parameter limit (for example SQLite's default of 999 or 32766 depending on version), so the folder delete would fail after all workflows have already been archived. The method also does not short-circuit on an empty `workflowIds` array. The caller likewise archives workflows sequentially, with one permission lookup and one update per workflow. Chunking the IDs and returning early on an empty list would make this more robust."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 13492,
+ "output_tokens": 2302,
+ "reasoning_tokens": 0,
+ "cost_usd_reported": 0.076984,
+ "seconds": 18.8,
+ "missing_usage": false
+}

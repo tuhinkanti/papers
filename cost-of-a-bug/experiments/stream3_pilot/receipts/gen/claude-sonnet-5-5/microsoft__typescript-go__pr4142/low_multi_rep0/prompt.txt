@@ -1,0 +1,2865 @@
+Review the following Pull Request packet and return ONLY the JSON findings object.
+
+# Pull Request Under Review
+- Repository: microsoft/typescript-go
+- Language: Go
+- PR Number: #4142
+- Title: Stabilize hoisted export specifier order after top-level using
+- Base Commit: 73868c8588924d4d972782c9ea102b322d7f3212
+- Review Commit: 5b653702d0bec0bebdadabfcaa6028d068490b6e
+
+## Unified Diff
+```diff
+diff --git a/internal/transformers/estransforms/using.go b/internal/transformers/estransforms/using.go
+index 1b364609e..8b7d769c4 100644
+--- a/internal/transformers/estransforms/using.go
++++ b/internal/transformers/estransforms/using.go
+@@ -1,11 +1,9 @@
+ package estransforms
+ 
+ import (
+-	"maps"
+-	"slices"
+-
+ 	"github.com/microsoft/typescript-go/internal/ast"
+ 	"github.com/microsoft/typescript-go/internal/core"
++	"github.com/microsoft/typescript-go/internal/debug"
+ 	"github.com/microsoft/typescript-go/internal/printer"
+ 	"github.com/microsoft/typescript-go/internal/transformers"
+ )
+@@ -14,6 +12,7 @@ type usingDeclarationTransformer struct {
+ 	transformers.Transformer
+ 
+ 	exportBindings       map[string]*ast.ExportSpecifierNode
++	exportBindingNames   []string
+ 	exportVars           []*ast.VariableDeclarationNode
+ 	defaultExportBinding *ast.IdentifierNode
+ 	exportEqualsBinding  *ast.IdentifierNode
+@@ -132,6 +131,12 @@ func (tx *usingDeclarationTransformer) visitSourceFile(node *ast.SourceFile) *as
+ 
+ 		// add `export {}` declarations for any hoisted bindings.
+ 		if len(tx.exportBindings) > 0 {
++			exportSpecifiers := make([]*ast.ExportSpecifierNode, 0, len(tx.exportBindingNames))
++			for _, name := range tx.exportBindingNames {
++				specifier := tx.exportBindings[name]
++				debug.Assert(specifier != nil, "Missing export binding for hoisted export name")
++				exportSpecifiers = append(exportSpecifiers, specifier)
++			}
+ 			topLevelStatements = append(
+ 				topLevelStatements,
+ 				tx.Factory().NewExportDeclaration(
+@@ -139,7 +144,7 @@ func (tx *usingDeclarationTransformer) visitSourceFile(node *ast.SourceFile) *as
+ 					false, /*isTypeOnly*/
+ 					tx.Factory().NewNamedExports(
+ 						tx.Factory().NewNodeList(
+-							slices.Collect(maps.Values(tx.exportBindings)),
++							exportSpecifiers,
+ 						),
+ 					),
+ 					nil, /*moduleSpecifier*/
+@@ -178,6 +183,7 @@ func (tx *usingDeclarationTransformer) visitSourceFile(node *ast.SourceFile) *as
+ 	tx.EmitContext().AddEmitHelper(visited, tx.EmitContext().ReadEmitHelpers()...)
+ 	tx.exportVars = nil
+ 	tx.exportBindings = nil
++	tx.exportBindingNames = nil
+ 	tx.defaultExportBinding = nil
+ 	tx.exportEqualsBinding = nil
+ 	return visited
+@@ -637,6 +643,9 @@ func (tx *usingDeclarationTransformer) hoistBindingIdentifier(node *ast.Identifi
+ 		if tx.exportBindings == nil {
+ 			tx.exportBindings = make(map[string]*ast.ExportSpecifierNode)
+ 		}
++		if _, ok := tx.exportBindings[name.Text()]; !ok {
++			tx.exportBindingNames = append(tx.exportBindingNames, name.Text())
++		}
+ 		tx.exportBindings[name.Text()] = specifier
+ 	}
+ 	tx.EmitContext().AddVariableDeclaration(name)
+diff --git a/testdata/baselines/reference/compiler/usingDeclarationsHoistedExportOrder.js b/testdata/baselines/reference/compiler/usingDeclarationsHoistedExportOrder.js
+new file mode 100644
+index 000000000..a369d23c3
+--- /dev/null
++++ b/testdata/baselines/reference/compiler/usingDeclarationsHoistedExportOrder.js
+@@ -0,0 +1,56 @@
++//// [tests/cases/compiler/usingDeclarationsHoistedExportOrder.ts] ////
++
++//// [usingDeclarationsHoistedExportOrder.ts]
++using x = null;
++export class C01 {}
++export class C02 {}
++export class C03 {}
++export class C04 {}
++export class C05 {}
++export class C06 {}
++export class C07 {}
++export class C08 {}
++export class C09 {}
++export class C10 {}
++export class C11 {}
++export class C12 {}
++
++
++//// [usingDeclarationsHoistedExportOrder.js]
++export { C01, C02, C03, C04, C05, C06, C07, C08, C09, C10, C11, C12 };
++var x, C01, C02, C03, C04, C05, C06, C07, C08, C09, C10, C11, C12;
++const env_1 = { stack: [], error: void 0, hasError: false };
++try {
++    x = __addDisposableResource(env_1, null, false);
++    C01 = class C01 {
++    };
++    C02 = class C02 {
++    };
++    C03 = class C03 {
++    };
++    C04 = class C04 {
++    };
++    C05 = class C05 {
++    };
++    C06 = class C06 {
++    };
++    C07 = class C07 {
++    };
++    C08 = class C08 {
++    };
++    C09 = class C09 {
++    };
++    C10 = class C10 {
++    };
++    C11 = class C11 {
++    };
++    C12 = class C12 {
++    };
++}
++catch (e_1) {
++    env_1.error = e_1;
++    env_1.hasError = true;
++}
++finally {
++    __disposeResources(env_1);
++}
+diff --git a/testdata/tests/cases/compiler/usingDeclarationsHoistedExportOrder.ts b/testdata/tests/cases/compiler/usingDeclarationsHoistedExportOrder.ts
+new file mode 100644
+index 000000000..370d6cd08
+--- /dev/null
++++ b/testdata/tests/cases/compiler/usingDeclarationsHoistedExportOrder.ts
+@@ -0,0 +1,17 @@
++// @lib: esnext
++// @noEmitHelpers: true
++// @noTypesAndSymbols: true
++
++using x = null;
++export class C01 {}
++export class C02 {}
++export class C03 {}
++export class C04 {}
++export class C05 {}
++export class C06 {}
++export class C07 {}
++export class C08 {}
++export class C09 {}
++export class C10 {}
++export class C11 {}
++export class C12 {}
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `internal/transformers/estransforms/using.go` (at 5b653702d0be)
+```
+    1 | package estransforms
+    2 | 
+    3 | import (
+    4 | 	"github.com/microsoft/typescript-go/internal/ast"
+    5 | 	"github.com/microsoft/typescript-go/internal/core"
+    6 | 	"github.com/microsoft/typescript-go/internal/debug"
+    7 | 	"github.com/microsoft/typescript-go/internal/printer"
+    8 | 	"github.com/microsoft/typescript-go/internal/transformers"
+    9 | )
+   10 | 
+   11 | type usingDeclarationTransformer struct {
+   12 | 	transformers.Transformer
+   13 | 
+   14 | 	exportBindings       map[string]*ast.ExportSpecifierNode
+   15 | 	exportBindingNames   []string
+   16 | 	exportVars           []*ast.VariableDeclarationNode
+   17 | 	defaultExportBinding *ast.IdentifierNode
+   18 | 	exportEqualsBinding  *ast.IdentifierNode
+   19 | }
+   20 | 
+   21 | func newUsingDeclarationTransformer(opts *transformers.TransformOptions) *transformers.Transformer {
+   22 | 	tx := &usingDeclarationTransformer{}
+   23 | 	return tx.NewTransformer(tx.visit, opts.Context)
+   24 | }
+   25 | 
+   26 | type usingKind uint
+   27 | 
+   28 | const (
+   29 | 	usingKindNone usingKind = iota
+   30 | 	usingKindSync
+   31 | 	usingKindAsync
+   32 | )
+   33 | 
+   34 | func (tx *usingDeclarationTransformer) visit(node *ast.Node) *ast.Node {
+   35 | 	if node.SubtreeFacts()&ast.SubtreeContainsUsing == 0 {
+   36 | 		return node
+   37 | 	}
+   38 | 
+   39 | 	switch node.Kind {
+   40 | 	case ast.KindSourceFile:
+   41 | 		node = tx.visitSourceFile(node.AsSourceFile())
+   42 | 	case ast.KindBlock:
+   43 | 		node = tx.visitBlock(node.AsBlock())
+   44 | 	case ast.KindForStatement:
+   45 | 		node = tx.visitForStatement(node.AsForStatement())
+   46 | 	case ast.KindForOfStatement:
+   47 | 		node = tx.visitForOfStatement(node.AsForInOrOfStatement())
+   48 | 	default:
+   49 | 		node = tx.Visitor().VisitEachChild(node)
+   50 | 	}
+   51 | 	return node
+   52 | }
+   53 | 
+   54 | func (tx *usingDeclarationTransformer) visitSourceFile(node *ast.SourceFile) *ast.Node {
+   55 | 	if node.IsDeclarationFile {
+   56 | 		return node.AsNode()
+   57 | 	}
+   58 | 
+   59 | 	var visited *ast.SourceFileNode
+   60 | 	usingKind := getUsingKindOfStatements(node.Statements.Nodes)
+   61 | 	if usingKind != usingKindNone {
+   62 | 		// Imports and exports must stay at the top level. This means we must hoist all imports, exports, and
+   63 | 		// top-level function declarations and bindings out of the `try` statements we generate. For example:
+   64 | 		//
+   65 | 		// given:
+   66 | 		//
+   67 | 		//  import { w } from "mod";
+   68 | 		//  const x = expr1;
+   69 | 		//  using y = expr2;
+   70 | 		//  const z = expr3;
+   71 | 		//  export function f() {
+   72 | 		//    console.log(z);
+   73 | 		//  }
+   74 | 		//
+   75 | 		// produces:
+   76 | 		//
+   77 | 		//  import { x } from "mod";        // <-- preserved
+   78 | 		//  const x = expr1;                // <-- preserved
+   79 | 		//  var y, z;                       // <-- hoisted
+   80 | 		//  export function f() {           // <-- hoisted
+   81 | 		//    console.log(z);
+   82 | 		//  }
+   83 | 		//  const env_1 = { stack: [], error: void 0, hasError: false };
+   84 | 		//  try {
+   85 | 		//    y = __addDisposableResource(env_1, expr2, false);
+   86 | 		//    z = expr3;
+   87 | 		//  }
+   88 | 		//  catch (e_1) {
+   89 | 		//    env_1.error = e_1;
+   90 | 		//    env_1.hasError = true;
+   91 | 		//  }
+   92 | 		//  finally {
+   93 | 		//    __disposeResource(env_1);
+   94 | 		//  }
+   95 | 		//
+   96 | 		// In this transformation, we hoist `y`, `z`, and `f` to a new outer statement list while moving all other
+   97 | 		// statements in the source file into the `try` block, which is the same approach we use for System module
+   98 | 		// emit. Unlike System module emit, we attempt to preserve all statements prior to the first top-level
+   99 | 		// `using` to isolate the complexity of the transformed output to only where it is necessary.
+  100 | 		tx.EmitContext().StartVariableEnvironment()
+  101 | 
+  102 | 		tx.exportBindings = make(map[string]*ast.ExportSpecifierNode)
+  103 | 		tx.exportVars = nil
+  104 | 
+  105 | 		prologue, rest := tx.Factory().SplitStandardPrologue(node.Statements.Nodes)
+  106 | 		var topLevelStatements []*ast.Statement
+  107 | 		topLevelStatements = append(topLevelStatements, core.FirstResult(tx.Visitor().VisitSlice(prologue))...)
+  108 | 
+  109 | 		// Collect and transform any leading statements up to the first `using` or `await using`. This preserves
+  110 | 		// the original statement order much as is possible.
+  111 | 
+  112 | 		pos := 0
+  113 | 		for pos < len(rest) {
+  114 | 			statement := rest[pos]
+  115 | 			if getUsingKind(statement) != usingKindNone {
+  116 | 				if pos > 0 {
+  117 | 					topLevelStatements = append(topLevelStatements, core.FirstResult(tx.Visitor().VisitSlice(rest[:pos]))...)
+  118 | 				}
+  119 | 				break
+  120 | 			}
+  121 | 			pos++
+  122 | 		}
+  123 | 
+  124 | 		if pos >= len(rest) {
+  125 | 			panic("Should have encountered at least one 'using' statement.")
+  126 | 		}
+  127 | 
+  128 | 		// transform the rest of the body
+  129 | 		envBinding := tx.createEnvBinding()
+  130 | 		bodyStatements := tx.transformUsingDeclarations(rest[pos:], envBinding, &topLevelStatements)
+  131 | 
+  132 | 		// add `export {}` declarations for any hoisted bindings.
+  133 | 		if len(tx.exportBindings) > 0 {
+  134 | 			exportSpecifiers := make([]*ast.ExportSpecifierNode, 0, len(tx.exportBindingNames))
+  135 | 			for _, name := range tx.exportBindingNames {
+  136 | 				specifier := tx.exportBindings[name]
+  137 | 				debug.Assert(specifier != nil, "Missing export binding for hoisted export name")
+  138 | 				exportSpecifiers = append(exportSpecifiers, specifier)
+  139 | 			}
+  140 | 			topLevelStatements = append(
+  141 | 				topLevelStatements,
+  142 | 				tx.Factory().NewExportDeclaration(
+  143 | 					nil,   /*modifiers*/
+  144 | 					false, /*isTypeOnly*/
+  145 | 					tx.Factory().NewNamedExports(
+  146 | 						tx.Factory().NewNodeList(
+  147 | 							exportSpecifiers,
+  148 | 						),
+  149 | 					),
+  150 | 					nil, /*moduleSpecifier*/
+  151 | 					nil, /*attributes*/
+  152 | 				),
+  153 | 			)
+  154 | 		}
+  155 | 
+  156 | 		topLevelStatements = append(topLevelStatements, tx.EmitContext().EndVariableEnvironment()...)
+  157 | 		if len(tx.exportVars) > 0 {
+  158 | 			topLevelStatements = append(topLevelStatements, tx.Factory().NewVariableStatement(
+  159 | 				tx.Factory().NewModifierList([]*ast.Node{
+  160 | 					tx.Factory().NewModifier(ast.KindExportKeyword),
+  161 | 				}),
+  162 | 				tx.Factory().NewVariableDeclarationList(
+  163 | 					tx.Factory().NewNodeList(tx.exportVars),
+  164 | 					ast.NodeFlagsLet,
+  165 | 				),
+  166 | 			))
+  167 | 		}
+  168 | 		topLevelStatements = append(topLevelStatements, tx.createDownlevelUsingStatements(bodyStatements, envBinding, usingKind == usingKindAsync)...)
+  169 | 
+  170 | 		if tx.exportEqualsBinding != nil {
+  171 | 			topLevelStatements = append(topLevelStatements, tx.Factory().NewExportAssignment(
+  172 | 				nil,  /*modifiers*/
+  173 | 				true, /*isExportEquals*/
+  174 | 				nil,  /*typeNode*/
+  175 | 				tx.exportEqualsBinding,
+  176 | 			))
+  177 | 		}
+  178 | 
+  179 | 		visited = tx.Factory().UpdateSourceFile(node, tx.Factory().NewNodeList(topLevelStatements), node.EndOfFileToken)
+  180 | 	} else {
+  181 | 		visited = tx.Visitor().VisitEachChild(node.AsNode())
+  182 | 	}
+  183 | 	tx.EmitContext().AddEmitHelper(visited, tx.EmitContext().ReadEmitHelpers()...)
+  184 | 	tx.exportVars = nil
+  185 | 	tx.exportBindings = nil
+  186 | 	tx.exportBindingNames = nil
+  187 | 	tx.defaultExportBinding = nil
+  188 | 	tx.exportEqualsBinding = nil
+  189 | 	return visited
+  190 | }
+  191 | 
+  192 | func (tx *usingDeclarationTransformer) visitBlock(node *ast.Block) *ast.Node {
+  193 | 	usingKind := getUsingKindOfStatements(node.Statements.Nodes)
+  194 | 	if usingKind != usingKindNone {
+  195 | 		prologue, rest := tx.Factory().SplitStandardPrologue(node.Statements.Nodes)
+  196 | 		envBinding := tx.createEnvBinding()
+  197 | 		statements := make([]*ast.Statement, 0, len(prologue)+2)
+  198 | 		statements = append(statements, core.FirstResult(tx.Visitor().VisitSlice(prologue))...)
+  199 | 		statements = append(statements, tx.createDownlevelUsingStatements(
+  200 | 			tx.transformUsingDeclarations(rest, envBinding, nil /*topLevelStatements*/),
+  201 | 			envBinding,
+  202 | 			usingKind == usingKindAsync,
+  203 | 		)...)
+  204 | 		statementList := tx.Factory().NewNodeList(statements)
+  205 | 		statementList.Loc = node.Statements.Loc
+  206 | 		return tx.Factory().UpdateBlock(node, statementList, node.MultiLine)
+  207 | 	}
+  208 | 	return tx.Visitor().VisitEachChild(node.AsNode())
+  209 | }
+  210 | 
+  211 | func (tx *usingDeclarationTransformer) visitForStatement(node *ast.ForStatement) *ast.Node {
+  212 | 	if node.Initializer != nil && isUsingVariableDeclarationList(node.Initializer) {
+  213 | 		// given:
+  214 | 		//
+  215 | 		//  for (using x = expr; cond; incr) { ... }
+  216 | 		//
+  217 | 		// produces a shallow transformation to:
+  218 | 		//
+  219 | 		//  {
+  220 | 		//    using x = expr;
+  221 | 		//    for (; cond; incr) { ... }
+  222 | 		//  }
+  223 | 		//
+  224 | 		// before handing the shallow transformation back to the visitor for an in-depth transformation.
+  225 | 		return tx.Visitor().VisitNode(
+  226 | 			tx.Factory().NewBlock(tx.Factory().NewNodeList([]*ast.Statement{
+  227 | 				tx.Factory().NewVariableStatement(nil /*modifiers*/, node.Initializer),
+  228 | 				tx.Factory().UpdateForStatement(
+  229 | 					node,
+  230 | 					nil, /*initializer*/
+  231 | 					node.Condition,
+  232 | 					node.Incrementor,
+  233 | 					node.Statement,
+  234 | 				),
+  235 | 			}), false /*multiLine*/),
+  236 | 		)
+  237 | 	}
+  238 | 	return tx.Visitor().VisitEachChild(node.AsNode())
+  239 | }
+  240 | 
+  241 | func (tx *usingDeclarationTransformer) visitForOfStatement(node *ast.ForInOrOfStatement) *ast.Node {
+  242 | 	if isUsingVariableDeclarationList(node.Initializer) {
+  243 | 		// given:
+  244 | 		//
+  245 | 		//  for (using x of y) { ... }
+  246 | 		//
+  247 | 		// produces a shallow transformation to:
+  248 | 		//
+  249 | 		//  for (const x_1 of y) {
+  250 | 		//    using x = x;
+  251 | 		//    ...
+  252 | 		//  }
+  253 | 		//
+  254 | 		// before handing the shallow transformation back to the visitor for an in-depth transformation.
+  255 | 		forInitializer := node.Initializer.AsVariableDeclarationList()
+  256 | 		forDecl := core.FirstOrNil(forInitializer.Declarations.Nodes)
+  257 | 		if forDecl == nil {
+  258 | 			forDecl = tx.Factory().NewVariableDeclaration(tx.Factory().NewTempVariable(), nil, nil, nil)
+  259 | 		}
+  260 | 
+  261 | 		isAwaitUsing := getUsingKindOfVariableDeclarationList(forInitializer) == usingKindAsync
+  262 | 		temp := tx.Factory().NewGeneratedNameForNode(forDecl.Name())
+  263 | 		usingVar := tx.Factory().UpdateVariableDeclaration(forDecl.AsVariableDeclaration(), forDecl.Name(), nil /*exclamationToken*/, nil /*type*/, temp)
+  264 | 		usingVarList := tx.Factory().NewVariableDeclarationList(
+  265 | 			tx.Factory().NewNodeList([]*ast.Node{usingVar}),
+  266 | 			core.IfElse(isAwaitUsing, ast.NodeFlagsAwaitUsing, ast.NodeFlagsUsing),
+  267 | 		)
+  268 | 		usingVarStatement := tx.Factory().NewVariableStatement(nil /*modifiers*/, usingVarList)
+  269 | 		var statement *ast.Statement
+  270 | 		if ast.IsBlock(node.Statement) {
+  271 | 			statements := make([]*ast.Statement, 0, len(node.Statement.Statements())+1)
+  272 | 			statements = append(statements, usingVarStatement)
+  273 | 			statements = append(statements, node.Statement.Statements()...)
+  274 | 			statement = tx.Factory().UpdateBlock(
+  275 | 				node.Statement.AsBlock(),
+  276 | 				tx.Factory().NewNodeList(statements),
+  277 | 				node.Statement.AsBlock().MultiLine,
+  278 | 			)
+  279 | 		} else {
+  280 | 			statement = tx.Factory().NewBlock(
+  281 | 				tx.Factory().NewNodeList([]*ast.Statement{
+  282 | 					usingVarStatement,
+  283 | 					node.Statement,
+  284 | 				}),
+  285 | 				true, /*multiLine*/
+  286 | 			)
+  287 | 		}
+  288 | 		return tx.Visitor().VisitNode(
+  289 | 			tx.Factory().UpdateForInOrOfStatement(
+  290 | 				node,
+  291 | 				node.AwaitModifier,
+  292 | 				tx.Factory().NewVariableDeclarationList(
+  293 | 					tx.Factory().NewNodeList([]*ast.VariableDeclarationNode{
+  294 | 						tx.Factory().NewVariableDeclaration(temp, nil /*exclamationToken*/, nil /*type*/, nil),
+  295 | 					}),
+  296 | 					ast.NodeFlagsConst,
+  297 | 				),
+  298 | 				node.Expression,
+  299 | 				statement,
+  300 | 			),
+  301 | 		)
+  302 | 	}
+  303 | 	return tx.Visitor().VisitEachChild(node.AsNode())
+  304 | }
+  305 | 
+  306 | func (tx *usingDeclarationTransformer) transformUsingDeclarations(statementsIn []*ast.Statement, envBinding *ast.IdentifierNode, topLevelStatements *[]*ast.Statement) []*ast.Node {
+  307 | 	var statements []*ast.Statement
+  308 | 
+  309 | 	hoist := func(node *ast.Statement) *ast.Statement {
+  310 | 		if topLevelStatements == nil {
+  311 | 			return node
+  312 | 		}
+  313 | 
+  314 | 		switch node.Kind {
+  315 | 		case ast.KindImportDeclaration,
+  316 | 			ast.KindImportEqualsDeclaration,
+  317 | 			ast.KindExportDeclaration,
+  318 | 			ast.KindFunctionDeclaration:
+  319 | 			tx.hoistImportOrExportOrHoistedDeclaration(node, topLevelStatements)
+  320 | 			return nil
+  321 | 		case ast.KindExportAssignment:
+  322 | 			return tx.hoistExportAssignment(node.AsExportAssignment())
+  323 | 		case ast.KindClassDeclaration:
+  324 | 			return tx.hoistClassDeclaration(node.AsClassDeclaration())
+  325 | 		case ast.KindVariableStatement:
+  326 | 			return tx.hoistVariableStatement(node.AsVariableStatement())
+  327 | 		}
+  328 | 
+  329 | 		return node
+  330 | 	}
+  331 | 
+  332 | 	hoistOrAppendNode := func(node *ast.Node) {
+  333 | 		node = hoist(node)
+  334 | 		if node != nil {
+  335 | 			statements = append(statements, node)
+  336 | 		}
+  337 | 	}
+  338 | 
+  339 | 	for _, statement := range statementsIn {
+  340 | 		usingKind := getUsingKind(statement)
+  341 | 		if usingKind != usingKindNone {
+  342 | 			varStatement := statement.AsVariableStatement()
+  343 | 			declarationList := varStatement.DeclarationList
+  344 | 			var declarations []*ast.VariableDeclarationNode
+  345 | 			for _, declaration := range declarationList.AsVariableDeclarationList().Declarations.Nodes {
+  346 | 				if !ast.IsIdentifier(declaration.Name()) {
+  347 | 					// Since binding patterns are a grammar error, we reset `declarations` so we don't process this as a `using`.
+  348 | 					declarations = nil
+  349 | 					break
+  350 | 				}
+  351 | 
+  352 | 				// perform a shallow transform for any named evaluation
+  353 | 				if isNamedEvaluation(tx.EmitContext(), declaration) {
+  354 | 					declaration = transformNamedEvaluation(tx.EmitContext(), declaration, false /*ignoreEmptyStringLiteral*/, "" /*assignedName*/)
+  355 | 				}
+  356 | 
+  357 | 				initializer := tx.Visitor().VisitNode(declaration.Initializer())
+  358 | 				if initializer == nil {
+  359 | 					initializer = tx.Factory().NewVoidZeroExpression()
+  360 | 				}
+  361 | 				declarations = append(declarations, tx.Factory().UpdateVariableDeclaration(
+  362 | 					declaration.AsVariableDeclaration(),
+  363 | 					declaration.Name(),
+  364 | 					nil, /*exclamationToken*/
+  365 | 					nil, /*type*/
+  366 | 					tx.Factory().NewAddDisposableResourceHelper(
+  367 | 						envBinding,
+  368 | 						initializer,
+  369 | 						usingKind == usingKindAsync,
+  370 | 					),
+  371 | 				))
+  372 | 			}
+  373 | 
+  374 | 			// Only replace the statement if it was valid.
+  375 | 			if len(declarations) > 0 {
+  376 | 				varList := tx.Factory().NewVariableDeclarationList(tx.Factory().NewNodeList(declarations), ast.NodeFlagsConst)
+  377 | 				tx.EmitContext().SetOriginal(varList, declarationList)
+  378 | 				varList.Loc = declarationList.Loc
+  379 | 				hoistOrAppendNode(tx.Factory().UpdateVariableStatement(varStatement, nil /*modifiers*/, varList))
+  380 | 				continue
+  381 | 			}
+  382 | 		}
+  383 | 
+  384 | 		if result := tx.visit(statement); result != nil {
+  385 | 			if result.Kind == ast.KindSyntaxList {
+  386 | 				for _, node := range result.AsSyntaxList().Children {
+  387 | 					hoistOrAppendNode(node)
+  388 | 				}
+  389 | 			} else {
+  390 | 				hoistOrAppendNode(result)
+  391 | 			}
+  392 | 		}
+  393 | 	}
+  394 | 	return statements
+  395 | }
+  396 | 
+  397 | func (tx *usingDeclarationTransformer) hoistImportOrExportOrHoistedDeclaration(node *ast.Statement, topLevelStatements *[]*ast.Statement) {
+  398 | 	// NOTE: `node` has already been visited
+  399 | 	*topLevelStatements = append(*topLevelStatements, node)
+  400 | }
+  401 | 
+  402 | func (tx *usingDeclarationTransformer) hoistExportAssignment(node *ast.ExportAssignment) *ast.Statement {
+  403 | 	if node.IsExportEquals {
+  404 | 		return tx.hoistExportEquals(node)
+  405 | 	} else {
+  406 | 		return tx.hoistExportDefault(node)
+  407 | 	}
+  408 | }
+  409 | 
+  410 | func (tx *usingDeclarationTransformer) hoistExportDefault(node *ast.ExportAssignment) *ast.Statement {
+  411 | 	// NOTE: `node` has already been visited
+  412 | 	if tx.defaultExportBinding != nil {
+  413 | 		// invalid case of multiple `export default` declarations. Don't assert here, just pass it through
+  414 | 		return node.AsNode()
+  415 | 	}
+  416 | 
+  417 | 	// given:
+  418 | 	//
+  419 | 	//   export default expr;
+  420 | 	//
+  421 | 	// produces:
+  422 | 	//
+  423 | 	//   // top level
+  424 | 	//   var default_1;
+  425 | 	//   export { default_1 as default };
+  426 | 	//
+  427 | 	//   // body
+  428 | 	//   default_1 = expr;
+  429 | 
+  430 | 	tx.defaultExportBinding = tx.Factory().NewUniqueNameEx("_default", printer.AutoGenerateOptions{Flags: printer.GeneratedIdentifierFlagsReservedInNestedScopes | printer.GeneratedIdentifierFlagsFileLevel | printer.GeneratedIdentifierFlagsOptimistic})
+  431 | 	tx.hoistBindingIdentifier(tx.defaultExportBinding /*isExport*/, true, tx.Factory().NewIdentifier("default"), node.AsNode())
+  432 | 
+  433 | 	// give a class or function expression an assigned name, if needed.
+  434 | 	expression := node.Expression
+  435 | 	innerExpression := ast.SkipOuterExpressions(expression, ast.OEKAll)
+  436 | 	if isNamedEvaluation(tx.EmitContext(), innerExpression) {
+  437 | 		innerExpression = transformNamedEvaluation(tx.EmitContext(), innerExpression /*ignoreEmptyStringLiteral*/, false, "default")
+  438 | 		expression = tx.Factory().RestoreOuterExpressions(expression, innerExpression, ast.OEKAll)
+  439 | 	}
+  440 | 
+  441 | 	assignment := tx.Factory().NewAssignmentExpression(tx.defaultExportBinding, expression)
+  442 | 	return tx.Factory().NewExpressionStatement(assignment)
+  443 | }
+  444 | 
+  445 | func (tx *usingDeclarationTransformer) hoistExportEquals(node *ast.ExportAssignment) *ast.Statement {
+  446 | 	// NOTE: `node` has already been visited
+  447 | 	if tx.exportEqualsBinding != nil {
+  448 | 		// invalid case of multiple `export default` declarations. Don't assert here, just pass it through
+  449 | 		return node.AsNode()
+  450 | 	}
+  451 | 
+  452 | 	// given:
+  453 | 	//
+  454 | 	//   export = expr;
+  455 | 	//
+  456 | 	// produces:
+  457 | 	//
+  458 | 	//   // top level
+  459 | 	//   var default_1;
+  460 | 	//
+  461 | 	//   try {
+  462 | 	//       // body
+  463 | 	//       default_1 = expr;
+  464 | 	//   } ...
+  465 | 	//
+  466 | 	//   // top level suffix
+  467 | 	//   export = default_1;
+  468 | 
+  469 | 	tx.exportEqualsBinding = tx.Factory().NewUniqueNameEx("_default", printer.AutoGenerateOptions{Flags: printer.GeneratedIdentifierFlagsReservedInNestedScopes | printer.GeneratedIdentifierFlagsFileLevel | printer.GeneratedIdentifierFlagsOptimistic})
+  470 | 	tx.EmitContext().AddVariableDeclaration(tx.exportEqualsBinding)
+  471 | 
+  472 | 	// give a class or function expression an assigned name, if needed.
+  473 | 	assignment := tx.Factory().NewAssignmentExpression(tx.exportEqualsBinding, node.Expression)
+  474 | 	return tx.Factory().NewExpressionStatement(assignment)
+  475 | }
+  476 | 
+  477 | func (tx *usingDeclarationTransformer) hoistClassDeclaration(node *ast.ClassDeclaration) *ast.Statement {
+  478 | 	// NOTE: `node` has already been visited
+  479 | 	if node.Name() == nil && tx.defaultExportBinding != nil {
+  480 | 		// invalid case of multiple `export default` declarations. Don't assert here, just pass it through
+  481 | 		return node.AsNode()
+  482 | 	}
+  483 | 
+  484 | 	isExported := ast.HasSyntacticModifier(node.AsNode(), ast.ModifierFlagsExport)
+  485 | 	isDefault := ast.HasSyntacticModifier(node.AsNode(), ast.ModifierFlagsDefault)
+  486 | 
+  487 | 	// When hoisting a class declaration at the top level of a file containing a top-level `using` statement, we
+  488 | 	// must first convert it to a class expression so that we can hoist the binding outside of the `try`.
+  489 | 	expression := convertClassDeclarationToClassExpression(tx.EmitContext(), node)
+  490 | 	if node.Name() != nil {
+  491 | 		// given:
+  492 | 		//
+  493 | 		//  using x = expr;
+  494 | 		//  class C {}
+  495 | 		//
+  496 | 		// produces:
+  497 | 		//
+  498 | 		//  var x, C;
+  499 | 		//  const env_1 = { ... };
+  500 | 		//  try {
+  501 | 		//    x = __addDisposableResource(env_1, expr, false);
+  502 | 		//    C = class {};
+  503 | 		//  }
+  504 | 		//  catch (e_1) {
+  505 | 		//    env_1.error = e_1;
+  506 | 		//    env_1.hasError = true;
+  507 | 		//  }
+  508 | 		//  finally {
+  509 | 		//    __disposeResources(env_1);
+  510 | 		//  }
+  511 | 		//
+  512 | 		// If the class is exported, we also produce an `export { C };`
+  513 | 		tx.hoistBindingIdentifier(tx.Factory().GetLocalName(node.AsNode()), isExported && !isDefault, nil /*exportAlias*/, node.AsNode())
+  514 | 		expression = tx.Factory().NewAssignmentExpression(tx.Factory().GetDeclarationName(node.AsNode()), expression)
+  515 | 		tx.EmitContext().SetOriginal(expression, node.AsNode())
+  516 | 		tx.EmitContext().SetSourceMapRange(expression, node.Loc)
+  517 | 		tx.EmitContext().SetCommentRange(expression, node.Loc)
+  518 | 		if isNamedEvaluation(tx.EmitContext(), expression) {
+  519 | 			expression = transformNamedEvaluation(tx.EmitContext(), expression, false /*ignoreEmptyStringLiteral*/, "" /*assignedName*/)
+  520 | 		}
+  521 | 	}
+  522 | 
+  523 | 	if isDefault && tx.defaultExportBinding == nil {
+  524 | 		// In the case of a default export, we create a temporary variable that we export as the default and then
+  525 | 		// assign to that variable.
+  526 | 		//
+  527 | 		// given:
+  528 | 		//
+  529 | 		//  using x = expr;
+  530 | 		//  export default class C {}
+  531 | 		//
+  532 | 		// produces:
+  533 | 		//
+  534 | 		//  export { default_1 as default };
+  535 | 		//  var x, C, default_1;
+  536 | 		//  const env_1 = { ... };
+  537 | 		//  try {
+  538 | 		//    x = __addDisposableResource(env_1, expr, false);
+  539 | 		//    default_1 = C = class {};
+  540 | 		//  }
+  541 | 		//  catch (e_1) {
+  542 | 		//    env_1.error = e_1;
+  543 | 		//    env_1.hasError = true;
+  544 | 		//  }
+  545 | 		//  finally {
+  546 | 		//    __disposeResources(env_1);
+  547 | 		//  }
+  548 | 		//
+  549 | 		// Though we will never reassign `default_1`, this most closely matches the specified runtime semantics.
+  550 | 		tx.defaultExportBinding = tx.Factory().NewUniqueNameEx("_default", printer.AutoGenerateOptions{Flags: printer.GeneratedIdentifierFlagsReservedInNestedScopes | printer.GeneratedIdentifierFlagsFileLevel | printer.GeneratedIdentifierFlagsOptimistic})
+  551 | 		tx.hoistBindingIdentifier(tx.defaultExportBinding /*isExport*/, true, tx.Factory().NewIdentifier("default"), node.AsNode())
+  552 | 		expression = tx.Factory().NewAssignmentExpression(tx.defaultExportBinding, expression)
+  553 | 		tx.EmitContext().SetOriginal(expression, node.AsNode())
+  554 | 		if isNamedEvaluation(tx.EmitContext(), expression) {
+  555 | 			expression = transformNamedEvaluation(tx.EmitContext(), expression /*ignoreEmptyStringLiteral*/, false, "default")
+  556 | 		}
+  557 | 	}
+  558 | 
+  559 | 	return tx.Factory().NewExpressionStatement(expression)
+  560 | }
+  561 | 
+  562 | func (tx *usingDeclarationTransformer) hoistVariableStatement(node *ast.VariableStatement) *ast.Statement {
+  563 | 	// NOTE: `node` has already been visited
+  564 | 	var expressions []*ast.Expression
+  565 | 	isExported := ast.HasSyntacticModifier(node.AsNode(), ast.ModifierFlagsExport)
+  566 | 	for _, variable := range node.DeclarationList.AsVariableDeclarationList().Declarations.Nodes {
+  567 | 		tx.hoistBindingElement(variable, isExported, variable)
+  568 | 		if variable.Initializer() != nil {
+  569 | 			expressions = append(expressions, tx.hoistInitializedVariable(variable.AsVariableDeclaration()))
+  570 | 		}
+  571 | 	}
+  572 | 	if len(expressions) > 0 {
+  573 | 		statement := tx.Factory().NewExpressionStatement(tx.Factory().InlineExpressions(expressions))
+  574 | 		tx.EmitContext().SetOriginal(statement, node.AsNode())
+  575 | 		tx.EmitContext().SetCommentRange(statement, node.Loc)
+  576 | 		tx.EmitContext().SetSourceMapRange(statement, node.Loc)
+  577 | 		return statement
+  578 | 	}
+  579 | 	return nil
+  580 | }
+  581 | 
+  582 | func (tx *usingDeclarationTransformer) hoistInitializedVariable(node *ast.VariableDeclaration) *ast.Expression {
+  583 | 	// NOTE: `node` has already been visited
+  584 | 	if node.Initializer == nil {
+  585 | 		panic("Expected initializer")
+  586 | 	}
+  587 | 	var target *ast.Expression
+  588 | 	if ast.IsIdentifier(node.Name()) {
+  589 | 		target = node.Name().Clone(tx.Factory())
+  590 | 		tx.EmitContext().SetEmitFlags(target, tx.EmitContext().EmitFlags(target) & ^(printer.EFLocalName|printer.EFExportName))
+  591 | 	} else {
+  592 | 		target = transformers.ConvertBindingPatternToAssignmentPattern(tx.EmitContext(), node.Name().AsBindingPattern())
+  593 | 	}
+  594 | 
+  595 | 	assignment := tx.Factory().NewAssignmentExpression(target, node.Initializer)
+  596 | 	tx.EmitContext().SetOriginal(assignment, node.AsNode())
+  597 | 	tx.EmitContext().SetCommentRange(assignment, node.Loc)
+  598 | 	tx.EmitContext().SetSourceMapRange(assignment, node.Loc)
+  599 | 	return assignment
+  600 | }
+  601 | 
+  602 | func (tx *usingDeclarationTransformer) hoistBindingElement(node *ast.Node /*VariableDeclaration|BindingElement*/, isExportedDeclaration bool, original *ast.Node) {
+  603 | 	// NOTE: `node` has already been visited
+  604 | 	if ast.IsBindingPattern(node.Name()) {
+  605 | 		for _, element := range node.Name().Elements() {
+  606 | 			if element.Name() != nil {
+  607 | 				tx.hoistBindingElement(element, isExportedDeclaration, original)
+  608 | 			}
+  609 | 		}
+  610 | 	} else {
+  611 | 		tx.hoistBindingIdentifier(node.Name(), isExportedDeclaration, nil /*exportAlias*/, original)
+  612 | 	}
+  613 | }
+  614 | 
+  615 | func (tx *usingDeclarationTransformer) hoistBindingIdentifier(node *ast.IdentifierNode, isExport bool, exportAlias *ast.IdentifierNode, original *ast.Node) {
+  616 | 	// NOTE: `node` has already been visited
+  617 | 	name := node
+  618 | 	if !transformers.IsGeneratedIdentifier(tx.EmitContext(), node) {
+  619 | 		name = name.Clone(tx.Factory())
+  620 | 	}
+  621 | 	if isExport {
+  622 | 		if exportAlias == nil && !transformers.IsLocalName(tx.EmitContext(), name) {
+  623 | 			varDecl := tx.Factory().NewVariableDeclaration(name, nil /*exclamationToken*/, nil /*type*/, nil /*initializer*/)
+  624 | 			if original != nil {
+  625 | 				tx.EmitContext().SetOriginal(varDecl, original)
+  626 | 			}
+  627 | 			tx.exportVars = append(tx.exportVars, varDecl)
+  628 | 			return
+  629 | 		}
+  630 | 
+  631 | 		var localName *ast.ModuleExportName
+  632 | 		var exportName *ast.ModuleExportName
+  633 | 		if exportAlias != nil {
+  634 | 			localName = name
+  635 | 			exportName = exportAlias
+  636 | 		} else {
+  637 | 			exportName = name
+  638 | 		}
+  639 | 		specifier := tx.Factory().NewExportSpecifier( /*isTypeOnly*/ false, localName, exportName)
+  640 | 		if original != nil {
+  641 | 			tx.EmitContext().SetOriginal(specifier, original)
+  642 | 		}
+  643 | 		if tx.exportBindings == nil {
+  644 | 			tx.exportBindings = make(map[string]*ast.ExportSpecifierNode)
+  645 | 		}
+  646 | 		if _, ok := tx.exportBindings[name.Text()]; !ok {
+  647 | 			tx.exportBindingNames = append(tx.exportBindingNames, name.Text())
+  648 | 		}
+  649 | 		tx.exportBindings[name.Text()] = specifier
+  650 | 	}
+  651 | 	tx.EmitContext().AddVariableDeclaration(name)
+  652 | }
+  653 | 
+  654 | func (tx *usingDeclarationTransformer) createEnvBinding() *ast.IdentifierNode {
+  655 | 	return tx.Factory().NewUniqueName("env")
+  656 | }
+  657 | 
+  658 | func (tx *usingDeclarationTransformer) createDownlevelUsingStatements(bodyStatements []*ast.Node, envBinding *ast.IdentifierNode, async bool) []*ast.Statement {
+  659 | 	statements := make([]*ast.Statement, 0, 2)
+  660 | 
+  661 | 	// produces:
+  662 | 	//
+  663 | 	//  const env_1 = { stack: [], error: void 0, hasError: false };
+  664 | 	//
+  665 | 	envObject := tx.Factory().NewObjectLiteralExpression(tx.Factory().NewNodeList([]*ast.Expression{
+  666 | 		tx.Factory().NewPropertyAssignment(nil /*modifiers*/, tx.Factory().NewIdentifier("stack"), nil /*postfixToken*/, nil /*typeNode*/, tx.Factory().NewArrayLiteralExpression(nil, false /*multiLine*/)),
+  667 | 		tx.Factory().NewPropertyAssignment(nil /*modifiers*/, tx.Factory().NewIdentifier("error"), nil /*postfixToken*/, nil /*typeNode*/, tx.Factory().NewVoidZeroExpression()),
+  668 | 		tx.Factory().NewPropertyAssignment(nil /*modifiers*/, tx.Factory().NewIdentifier("hasError"), nil /*postfixToken*/, nil /*typeNode*/, tx.Factory().NewFalseExpression()),
+  669 | 	}), false /*multiLine*/)
+  670 | 	envVar := tx.Factory().NewVariableDeclaration(envBinding, nil /*exclamationToken*/, nil /*typeNode*/, envObject)
+  671 | 	envVarList := tx.Factory().NewVariableDeclarationList(tx.Factory().NewNodeList([]*ast.VariableDeclarationNode{envVar}), ast.NodeFlagsConst)
+  672 | 	envVarStatement := tx.Factory().NewVariableStatement(nil /*modifiers*/, envVarList)
+  673 | 	statements = append(statements, envVarStatement)
+  674 | 
+  675 | 	// when `async` is `false`, produces:
+  676 | 	//
+  677 | 	//  try {
+  678 | 	//    <bodyStatements>
+  679 | 	//  }
+  680 | 	//  catch (e_1) {
+  681 | 	//      env_1.error = e_1;
+  682 | 	//      env_1.hasError = true;
+  683 | 	//  }
+  684 | 	//  finally {
+  685 | 	//    __disposeResources(env_1);
+  686 | 	//  }
+  687 | 
+  688 | 	// when `async` is `true`, produces:
+  689 | 	//
+  690 | 	//  try {
+  691 | 	//    <bodyStatements>
+  692 | 	//  }
+  693 | 	//  catch (e_1) {
+  694 | 	//      env_1.error = e_1;
+  695 | 	//      env_1.hasError = true;
+  696 | 	//  }
+  697 | 	//  finally {
+  698 | 	//    const result_1 = __disposeResources(env_1);
+  699 | 	//    if (result_1) {
+  700 | 	//      await result_1;
+  701 | 	//    }
+  702 | 	//  }
+  703 | 
+  704 | 	// Unfortunately, it is necessary to use two properties to indicate an error because `throw undefined` is legal
+  705 | 	// JavaScript.
+  706 | 	tryBlock := tx.Factory().NewBlock(tx.Factory().NewNodeList(bodyStatements), true /*multiLine*/)
+  707 | 	bodyCatchBinding := tx.Factory().NewUniqueName("e")
+  708 | 	catchClause := tx.Factory().NewCatchClause(
+  709 | 		tx.Factory().NewVariableDeclaration(
+  710 | 			bodyCatchBinding,
+  711 | 			nil, /*exclamationToken*/
+  712 | 			nil, /*type*/
+  713 | 			nil, /*initializer*/
+  714 | 		),
+  715 | 		tx.Factory().NewBlock(tx.Factory().NewNodeList([]*ast.Statement{
+  716 | 			tx.Factory().NewExpressionStatement(
+  717 | 				tx.Factory().NewAssignmentExpression(
+  718 | 					tx.Factory().NewPropertyAccessExpression(envBinding, nil, tx.Factory().NewIdentifier("error"), ast.NodeFlagsNone),
+  719 | 					bodyCatchBinding,
+  720 | 				),
+  721 | 			),
+  722 | 			tx.Factory().NewExpressionStatement(
+  723 | 				tx.Factory().NewAssignmentExpression(
+  724 | 					tx.Factory().NewPropertyAccessExpression(envBinding, nil, tx.Factory().NewIdentifier("hasError"), ast.NodeFlagsNone),
+  725 | 					tx.Factory().NewTrueExpression(),
+  726 | 				),
+  727 | 			),
+  728 | 		}), true /*multiLine*/),
+  729 | 	)
+  730 | 
+  731 | 	var finallyBlock *ast.BlockNode
+  732 | 	if async {
+  733 | 		result := tx.Factory().NewUniqueName("result")
+  734 | 		finallyBlock = tx.Factory().NewBlock(tx.Factory().NewNodeList([]*ast.Statement{
+  735 | 			tx.Factory().NewVariableStatement(
+  736 | 				nil, /*modifiers*/
+  737 | 				tx.Factory().NewVariableDeclarationList(tx.Factory().NewNodeList([]*ast.VariableDeclarationNode{
+  738 | 					tx.Factory().NewVariableDeclaration(
+  739 | 						result,
+  740 | 						nil, /*exclamationToken*/
+  741 | 						nil, /*type*/
+  742 | 						tx.Factory().NewDisposeResourcesHelper(envBinding),
+  743 | 					),
+  744 | 				}), ast.NodeFlagsConst),
+  745 | 			),
+  746 | 			tx.Factory().NewIfStatement(result, tx.Factory().NewExpressionStatement(tx.Factory().NewAwaitExpression(result)), nil /*elseStatement*/),
+  747 | 		}), true /*multiLine*/)
+  748 | 	} else {
+  749 | 		finallyBlock = tx.Factory().NewBlock(tx.Factory().NewNodeList([]*ast.Statement{
+  750 | 			tx.Factory().NewExpressionStatement(
+  751 | 				tx.Factory().NewDisposeResourcesHelper(envBinding),
+  752 | 			),
+  753 | 		}), true /*multiLine*/)
+  754 | 	}
+  755 | 
+  756 | 	tryStatement := tx.Factory().NewTryStatement(tryBlock, catchClause, finallyBlock)
+  757 | 	statements = append(statements, tryStatement)
+  758 | 	return statements
+  759 | }
+  760 | 
+  761 | func isUsingVariableDeclarationList(node *ast.ForInitializer) bool {
+  762 | 	return ast.IsVariableDeclarationList(node) && getUsingKindOfVariableDeclarationList(node.AsVariableDeclarationList()) != usingKindNone
+  763 | }
+  764 | 
+  765 | func getUsingKindOfVariableDeclarationList(node *ast.VariableDeclarationList) usingKind {
+  766 | 	switch node.Flags & ast.NodeFlagsBlockScoped {
+  767 | 	case ast.NodeFlagsAwaitUsing:
+  768 | 		return usingKindAsync
+  769 | 	case ast.NodeFlagsUsing:
+  770 | 		return usingKindSync
+  771 | 	default:
+  772 | 		return usingKindNone
+  773 | 	}
+  774 | }
+  775 | 
+  776 | func getUsingKindOfVariableStatement(node *ast.VariableStatement) usingKind {
+  777 | 	return getUsingKindOfVariableDeclarationList(node.DeclarationList.AsVariableDeclarationList())
+  778 | }
+  779 | 
+  780 | func getUsingKind(statement *ast.Node) usingKind {
+  781 | 	if ast.IsVariableStatement(statement) {
+  782 | 		return getUsingKindOfVariableStatement(statement.AsVariableStatement())
+  783 | 	}
+  784 | 	return usingKindNone
+  785 | }
+  786 | 
+  787 | func getUsingKindOfStatements(statements []*ast.Node) usingKind {
+  788 | 	result := usingKindNone
+  789 | 	for _, statement := range statements {
+  790 | 		usingKind := getUsingKind(statement)
+  791 | 		if usingKind == usingKindAsync {
+  792 | 			return usingKindAsync
+  793 | 		}
+  794 | 		if usingKind > result {
+  795 | 			result = usingKind
+  796 | 		}
+  797 | 	}
+  798 | 	return result
+  799 | }
+```
+
+### File: `testdata/baselines/reference/compiler/usingDeclarationsHoistedExportOrder.js` (at 5b653702d0be)
+```
+    1 | //// [tests/cases/compiler/usingDeclarationsHoistedExportOrder.ts] ////
+    2 | 
+    3 | //// [usingDeclarationsHoistedExportOrder.ts]
+    4 | using x = null;
+    5 | export class C01 {}
+    6 | export class C02 {}
+    7 | export class C03 {}
+    8 | export class C04 {}
+    9 | export class C05 {}
+   10 | export class C06 {}
+   11 | export class C07 {}
+   12 | export class C08 {}
+   13 | export class C09 {}
+   14 | export class C10 {}
+   15 | export class C11 {}
+   16 | export class C12 {}
+   17 | 
+   18 | 
+   19 | //// [usingDeclarationsHoistedExportOrder.js]
+   20 | export { C01, C02, C03, C04, C05, C06, C07, C08, C09, C10, C11, C12 };
+   21 | var x, C01, C02, C03, C04, C05, C06, C07, C08, C09, C10, C11, C12;
+   22 | const env_1 = { stack: [], error: void 0, hasError: false };
+   23 | try {
+   24 |     x = __addDisposableResource(env_1, null, false);
+   25 |     C01 = class C01 {
+   26 |     };
+   27 |     C02 = class C02 {
+   28 |     };
+   29 |     C03 = class C03 {
+   30 |     };
+   31 |     C04 = class C04 {
+   32 |     };
+   33 |     C05 = class C05 {
+   34 |     };
+   35 |     C06 = class C06 {
+   36 |     };
+   37 |     C07 = class C07 {
+   38 |     };
+   39 |     C08 = class C08 {
+   40 |     };
+   41 |     C09 = class C09 {
+   42 |     };
+   43 |     C10 = class C10 {
+   44 |     };
+   45 |     C11 = class C11 {
+   46 |     };
+   47 |     C12 = class C12 {
+   48 |     };
+   49 | }
+   50 | catch (e_1) {
+   51 |     env_1.error = e_1;
+   52 |     env_1.hasError = true;
+   53 | }
+   54 | finally {
+   55 |     __disposeResources(env_1);
+   56 | }
+```
+
+### File: `testdata/tests/cases/compiler/usingDeclarationsHoistedExportOrder.ts` (at 5b653702d0be)
+```
+    1 | // @lib: esnext
+    2 | // @noEmitHelpers: true
+    3 | // @noTypesAndSymbols: true
+    4 | 
+    5 | using x = null;
+    6 | export class C01 {}
+    7 | export class C02 {}
+    8 | export class C03 {}
+    9 | export class C04 {}
+   10 | export class C05 {}
+   11 | export class C06 {}
+   12 | export class C07 {}
+   13 | export class C08 {}
+   14 | export class C09 {}
+   15 | export class C10 {}
+   16 | export class C11 {}
+   17 | export class C12 {}
+```
+
+## 1-Hop Related Repository Files (at Review Commit)
+### Related File: `internal/transformers/estransforms/async.go` (at 5b653702d0be)
+```
+    1 | package estransforms
+    2 | 
+    3 | import (
+    4 | 	"slices"
+    5 | 
+    6 | 	"github.com/microsoft/typescript-go/internal/ast"
+    7 | 	"github.com/microsoft/typescript-go/internal/collections"
+    8 | 	"github.com/microsoft/typescript-go/internal/printer"
+    9 | 	"github.com/microsoft/typescript-go/internal/transformers"
+   10 | )
+   11 | 
+   12 | type asyncContextFlags int
+   13 | 
+   14 | const (
+   15 | 	asyncContextNonTopLevel asyncContextFlags = 1 << iota
+   16 | 	asyncContextHasLexicalThis
+   17 | )
+   18 | 
+   19 | type lexicalArgumentsInfo struct {
+   20 | 	binding *ast.IdentifierNode
+   21 | 	used    bool
+   22 | }
+   23 | 
+   24 | type asyncTransformer struct {
+   25 | 	transformers.Transformer
+   26 | 	superAccessState
+   27 | 
+   28 | 	contextFlags asyncContextFlags
+   29 | 
+   30 | 	enclosingFunctionParameterNames *collections.Set[string]
+   31 | 	lexicalArguments                lexicalArgumentsInfo
+   32 | 
+   33 | 	parentNode  *ast.Node
+   34 | 	currentNode *ast.Node
+   35 | 
+   36 | 	asyncBodyVisitor    *ast.NodeVisitor
+   37 | 	fallbackNodeVisitor *ast.NodeVisitor
+   38 | }
+   39 | 
+   40 | func newAsyncTransformer(opts *transformers.TransformOptions) *transformers.Transformer {
+   41 | 	tx := &asyncTransformer{}
+   42 | 	result := tx.NewTransformer(tx.visit, opts.Context)
+   43 | 	tx.initSuperAccessVisitor(tx.EmitContext(), tx.Factory())
+   44 | 	tx.asyncBodyVisitor = tx.EmitContext().NewNodeVisitor(tx.visitAsyncBodyNode)
+   45 | 	tx.fallbackNodeVisitor = tx.EmitContext().NewNodeVisitor(tx.visitFallback)
+   46 | 	return result
+   47 | }
+   48 | 
+   49 | func (tx *asyncTransformer) visitSourceFile(node *ast.SourceFile) *ast.Node {
+   50 | 	if node.IsDeclarationFile {
+   51 | 		return node.AsNode()
+   52 | 	}
+   53 | 
+   54 | 	tx.setContextFlag(asyncContextNonTopLevel, false)
+   55 | 	tx.setContextFlag(asyncContextHasLexicalThis, false)
+   56 | 	visited := tx.Visitor().VisitEachChild(node.AsNode())
+   57 | 	tx.EmitContext().AddEmitHelper(visited, tx.EmitContext().ReadEmitHelpers()...)
+   58 | 	return visited
+   59 | }
+   60 | 
+   61 | func (tx *asyncTransformer) setContextFlag(flag asyncContextFlags, val bool) {
+   62 | 	if val {
+   63 | 		tx.contextFlags |= flag
+   64 | 	} else {
+   65 | 		tx.contextFlags &^= flag
+   66 | 	}
+   67 | }
+   68 | 
+   69 | func (tx *asyncTransformer) inContext(flags asyncContextFlags) bool {
+   70 | 	return tx.contextFlags&flags != 0
+   71 | }
+   72 | 
+   73 | func (tx *asyncTransformer) inTopLevelContext() bool {
+   74 | 	return !tx.inContext(asyncContextNonTopLevel)
+   75 | }
+   76 | 
+   77 | func (tx *asyncTransformer) inHasLexicalThisContext() bool {
+   78 | 	return tx.inContext(asyncContextHasLexicalThis)
+   79 | }
+   80 | 
+   81 | func (tx *asyncTransformer) doWithContext(flags asyncContextFlags, cb func(*asyncTransformer, *ast.Node) *ast.Node, node *ast.Node) *ast.Node {
+   82 | 	flagsToSet := flags & ^tx.contextFlags
+   83 | 	if flagsToSet != 0 {
+   84 | 		tx.setContextFlag(flagsToSet, true)
+   85 | 		result := cb(tx, node)
+   86 | 		tx.setContextFlag(flagsToSet, false)
+   87 | 		return result
+   88 | 	}
+   89 | 	return cb(tx, node)
+   90 | }
+   91 | 
+   92 | func (tx *asyncTransformer) visitDefault(node *ast.Node) *ast.Node {
+   93 | 	return tx.Visitor().VisitEachChild(node)
+   94 | }
+   95 | 
+   96 | func (tx *asyncTransformer) fallbackVisitor(node *ast.Node) *ast.Node {
+   97 | 	if tx.capturedSuperProperties == nil && tx.lexicalArguments.binding == nil {
+   98 | 		return node
+   99 | 	}
+  100 | 	tx.trackSuperAccess(node)
+  101 | 	switch node.Kind {
+  102 | 	case ast.KindFunctionExpression,
+  103 | 		ast.KindFunctionDeclaration,
+  104 | 		ast.KindMethodDeclaration,
+  105 | 		ast.KindGetAccessor,
+  106 | 		ast.KindSetAccessor,
+  107 | 		ast.KindConstructor:
+  108 | 		return node
+  109 | 	case ast.KindParameter,
+  110 | 		ast.KindBindingElement,
+  111 | 		ast.KindVariableDeclaration:
+  112 | 		// fall through to visitEachChild
+  113 | 	case ast.KindIdentifier:
+  114 | 		if tx.lexicalArguments.binding != nil && node.Text() == "arguments" && !isNameOfPropertyAccessOrAssignment(tx.parentNode, node) {
+  115 | 			tx.lexicalArguments.used = true
+  116 | 			return tx.lexicalArguments.binding
+  117 | 		}
+  118 | 	}
+  119 | 	return tx.fallbackNodeVisitor.VisitEachChild(node)
+  120 | }
+  121 | 
+  122 | func (tx *asyncTransformer) descendInto(node *ast.Node) func() {
+  123 | 	savedParent := tx.parentNode
+  124 | 	tx.parentNode = tx.currentNode
+  125 | 	tx.currentNode = node
+  126 | 	return func() { tx.currentNode = tx.parentNode; tx.parentNode = savedParent }
+  127 | }
+  128 | 
+  129 | func (tx *asyncTransformer) visitFallback(node *ast.Node) *ast.Node {
+  130 | 	cleanup := tx.descendInto(node)
+  131 | 	defer cleanup()
+  132 | 	return tx.fallbackVisitor(node)
+  133 | }
+  134 | 
+  135 | func (tx *asyncTransformer) visit(node *ast.Node) *ast.Node {
+  136 | 	cleanup := tx.descendInto(node)
+  137 | 	defer cleanup()
+  138 | 
+  139 | 	if node.SubtreeFacts()&(ast.SubtreeContainsAnyAwait|ast.SubtreeContainsAwait) == 0 {
+  140 | 		return tx.fallbackVisitor(node)
+  141 | 	}
+  142 | 	tx.trackSuperAccess(node)
+  143 | 	switch node.Kind {
+  144 | 	case ast.KindAsyncKeyword:
+  145 | 		// ES2017 async modifier should be elided for targets < ES2017
+  146 | 		return nil
+  147 | 	case ast.KindSourceFile:
+  148 | 		return tx.visitSourceFile(node.AsSourceFile())
+  149 | 	case ast.KindAwaitExpression:
+  150 | 		return tx.visitAwaitExpression(node.AsAwaitExpression())
+  151 | 	case ast.KindMethodDeclaration:
+  152 | 		return tx.doWithContext(asyncContextNonTopLevel|asyncContextHasLexicalThis, (*asyncTransformer).visitMethodDeclaration, node)
+  153 | 	case ast.KindFunctionDeclaration:
+  154 | 		return tx.doWithContext(asyncContextNonTopLevel|asyncContextHasLexicalThis, (*asyncTransformer).visitFunctionDeclaration, node)
+  155 | 	case ast.KindFunctionExpression:
+  156 | 		return tx.doWithContext(asyncContextNonTopLevel|asyncContextHasLexicalThis, (*asyncTransformer).visitFunctionExpression, node)
+  157 | 	case ast.KindArrowFunction:
+  158 | 		return tx.doWithContext(asyncContextNonTopLevel, (*asyncTransformer).visitArrowFunction, node)
+  159 | 	case ast.KindGetAccessor:
+  160 | 		return tx.doWithContext(asyncContextNonTopLevel|asyncContextHasLexicalThis, (*asyncTransformer).visitGetAccessorDeclaration, node)
+  161 | 	case ast.KindSetAccessor:
+  162 | 		return tx.doWithContext(asyncContextNonTopLevel|asyncContextHasLexicalThis, (*asyncTransformer).visitSetAccessorDeclaration, node)
+  163 | 	case ast.KindConstructor:
+  164 | 		return tx.doWithContext(asyncContextNonTopLevel|asyncContextHasLexicalThis, (*asyncTransformer).visitConstructorDeclaration, node)
+  165 | 	case ast.KindClassDeclaration, ast.KindClassExpression:
+  166 | 		return tx.doWithContext(asyncContextNonTopLevel|asyncContextHasLexicalThis, (*asyncTransformer).visitDefault, node)
+  167 | 	default:
+  168 | 		return tx.Visitor().VisitEachChild(node)
+  169 | 	}
+  170 | }
+  171 | 
+  172 | func (tx *asyncTransformer) visitAsyncBodyNode(node *ast.Node) *ast.Node {
+  173 | 	if isNodeWithPossibleHoistedDeclaration(node) {
+  174 | 		switch node.Kind {
+  175 | 		case ast.KindVariableStatement:
+  176 | 			return tx.visitVariableStatementInAsyncBody(node)
+  177 | 		case ast.KindForStatement:
+  178 | 			return tx.visitForStatementInAsyncBody(node.AsForStatement())
+  179 | 		case ast.KindForInStatement:
+  180 | 			return tx.visitForInStatementInAsyncBody(node.AsForInOrOfStatement())
+  181 | 		case ast.KindForOfStatement:
+  182 | 			return tx.visitForOfStatementInAsyncBody(node.AsForInOrOfStatement())
+  183 | 		case ast.KindCatchClause:
+  184 | 			return tx.visitCatchClauseInAsyncBody(node.AsCatchClause())
+  185 | 		case ast.KindBlock,
+  186 | 			ast.KindSwitchStatement,
+  187 | 			ast.KindCaseBlock,
+  188 | 			ast.KindCaseClause,
+  189 | 			ast.KindDefaultClause,
+  190 | 			ast.KindTryStatement,
+  191 | 			ast.KindDoStatement,
+  192 | 			ast.KindWhileStatement,
+  193 | 			ast.KindIfStatement,
+  194 | 			ast.KindWithStatement,
+  195 | 			ast.KindLabeledStatement:
+  196 | 			return tx.asyncBodyVisitor.VisitEachChild(node)
+  197 | 		}
+  198 | 	}
+  199 | 	return tx.visit(node)
+  200 | }
+  201 | 
+  202 | func (tx *asyncTransformer) visitCatchClauseInAsyncBody(node *ast.CatchClause) *ast.Node {
+  203 | 	catchClauseNames := &collections.Set[string]{}
+  204 | 	if node.VariableDeclaration != nil {
+  205 | 		tx.recordDeclarationName(node.VariableDeclaration, catchClauseNames)
+  206 | 	}
+  207 | 
+  208 | 	// names declared in a catch variable are block scoped
+  209 | 	var catchClauseUnshadowedNames *collections.Set[string]
+  210 | 	for escapedName := range catchClauseNames.Keys() {
+  211 | 		if tx.enclosingFunctionParameterNames != nil && tx.enclosingFunctionParameterNames.Has(escapedName) {
+  212 | 			if catchClauseUnshadowedNames == nil {
+  213 | 				catchClauseUnshadowedNames = tx.enclosingFunctionParameterNames.Clone()
+  214 | 			}
+  215 | 			catchClauseUnshadowedNames.Delete(escapedName)
+  216 | 		}
+  217 | 	}
+  218 | 
+  219 | 	if catchClauseUnshadowedNames != nil {
+  220 | 		savedEnclosingFunctionParameterNames := tx.enclosingFunctionParameterNames
+  221 | 		tx.enclosingFunctionParameterNames = catchClauseUnshadowedNames
+  222 | 		result := tx.asyncBodyVisitor.VisitEachChild(node.AsNode())
+  223 | 		tx.enclosingFunctionParameterNames = savedEnclosingFunctionParameterNames
+  224 | 		return result
+  225 | 	}
+  226 | 	return tx.asyncBodyVisitor.VisitEachChild(node.AsNode())
+  227 | }
+  228 | 
+  229 | func (tx *asyncTransformer) visitVariableStatementInAsyncBody(node *ast.Node) *ast.Node {
+  230 | 	declList := node.AsVariableStatement().DeclarationList
+  231 | 	if tx.isVariableDeclarationListWithCollidingName(declList) {
+  232 | 		expression := tx.visitVariableDeclarationListWithCollidingNames(declList.AsVariableDeclarationList(), false)
+  233 | 		if expression != nil {
+  234 | 			return tx.Factory().NewExpressionStatement(expression)
+  235 | 		}
+  236 | 		return nil
+  237 | 	}
+  238 | 	return tx.Visitor().VisitEachChild(node)
+  239 | }
+  240 | 
+  241 | func (tx *asyncTransformer) visitForInStatementInAsyncBody(node *ast.ForInOrOfStatement) *ast.Node {
+  242 | 	var visitedInitializer *ast.Node
+  243 | 	if tx.isVariableDeclarationListWithCollidingName(node.Initializer) {
+  244 | 		visitedInitializer = tx.visitVariableDeclarationListWithCollidingNames(node.Initializer.AsVariableDeclarationList(), true)
+  245 | 	} else {
+  246 | 		visitedInitializer = tx.Visitor().VisitNode(node.Initializer)
+  247 | 	}
+  248 | 
+  249 | 	return tx.Factory().UpdateForInOrOfStatement(
+  250 | 		node,
+  251 | 		nil, /*awaitModifier*/
+  252 | 		visitedInitializer,
+  253 | 		tx.Visitor().VisitNode(node.Expression),
+  254 | 		tx.asyncBodyVisitor.VisitEmbeddedStatement(node.Statement),
+  255 | 	)
+  256 | }
+  257 | 
+  258 | func (tx *asyncTransformer) visitForOfStatementInAsyncBody(node *ast.ForInOrOfStatement) *ast.Node {
+  259 | 	var visitedInitializer *ast.Node
+  260 | 	if tx.isVariableDeclarationListWithCollidingName(node.Initializer) {
+  261 | 		visitedInitializer = tx.visitVariableDeclarationListWithCollidingNames(node.Initializer.AsVariableDeclarationList(), true)
+  262 | 	} else {
+  263 | 		visitedInitializer = tx.Visitor().VisitNode(node.Initializer)
+  264 | 	}
+  265 | 
+  266 | 	return tx.Factory().UpdateForInOrOfStatement(
+  267 | 		node,
+  268 | 		tx.Visitor().VisitNode(node.AwaitModifier),
+  269 | 		visitedInitializer,
+  270 | 		tx.Visitor().VisitNode(node.Expression),
+  271 | 		tx.asyncBodyVisitor.VisitEmbeddedStatement(node.Statement),
+  272 | 	)
+  273 | }
+  274 | 
+  275 | func (tx *asyncTransformer) visitForStatementInAsyncBody(node *ast.ForStatement) *ast.Node {
+  276 | 	initializer := node.Initializer
+  277 | 	var visitedInitializer *ast.Node
+  278 | 	if initializer != nil && tx.isVariableDeclarationListWithCollidingName(initializer) {
+  279 | 		visitedInitializer = tx.visitVariableDeclarationListWithCollidingNames(initializer.AsVariableDeclarationList(), false)
+  280 | 	} else {
+  281 | 		visitedInitializer = tx.Visitor().VisitNode(node.Initializer)
+  282 | 	}
+  283 | 
+  284 | 	return tx.Factory().UpdateForStatement(
+  285 | 		node,
+  286 | 		visitedInitializer,
+  287 | 		tx.Visitor().VisitNode(node.Condition),
+  288 | 		tx.Visitor().VisitNode(node.Incrementor),
+  289 | 		tx.asyncBodyVisitor.VisitEmbeddedStatement(node.Statement),
+  290 | 	)
+  291 | }
+  292 | 
+  293 | // visitAwaitExpression visits an AwaitExpression node.
+  294 | //
+  295 | // This function will be called any time a ES2017 await expression is encountered.
+  296 | func (tx *asyncTransformer) visitAwaitExpression(node *ast.AwaitExpression) *ast.Node {
+  297 | 	// do not downlevel a top-level await as it is module syntax...
+  298 | 	if tx.inTopLevelContext() {
+  299 | 		return tx.Visitor().VisitEachChild(node.AsNode())
+  300 | 	}
+  301 | 	yieldExpr := tx.Factory().NewYieldExpression(
+  302 | 		nil, /*asteriskToken*/
+  303 | 		tx.Visitor().VisitNode(node.Expression),
+  304 | 	)
+  305 | 	yieldExpr.Loc = node.Loc
+  306 | 	tx.EmitContext().SetOriginal(yieldExpr, node.AsNode())
+  307 | 	return yieldExpr
+  308 | }
+  309 | 
+  310 | func (tx *asyncTransformer) visitConstructorDeclaration(node *ast.Node) *ast.Node {
+  311 | 	decl := node.AsConstructorDeclaration()
+  312 | 	savedLexicalArguments := tx.lexicalArguments
+  313 | 	tx.lexicalArguments = lexicalArgumentsInfo{}
+  314 | 	updated := tx.Factory().UpdateConstructorDeclaration(
+  315 | 		decl,
+  316 | 		tx.Visitor().VisitModifiers(decl.Modifiers()),
+  317 | 		nil, /*typeParameters*/
+  318 | 		tx.EmitContext().VisitParameters(decl.Parameters, tx.Visitor()),
+  319 | 		nil, /*returnType*/
+  320 | 		nil, /*fullSignature*/
+  321 | 		tx.transformMethodBody(node),
+  322 | 	)
+  323 | 	tx.lexicalArguments = savedLexicalArguments
+  324 | 	return updated
+  325 | }
+  326 | 
+  327 | // visitMethodDeclaration visits a MethodDeclaration node.
+  328 | //
+  329 | // This function will be called when one of the following conditions are met:
+  330 | // - The node is marked as async
+  331 | func (tx *asyncTransformer) visitMethodDeclaration(node *ast.Node) *ast.Node {
+  332 | 	decl := node.AsMethodDeclaration()
+  333 | 	functionFlags := ast.GetFunctionFlags(node)
+  334 | 	savedLexicalArguments := tx.lexicalArguments
+  335 | 	tx.lexicalArguments = lexicalArgumentsInfo{}
+  336 | 
+  337 | 	var parameters *ast.NodeList
+  338 | 	var body *ast.Node
+  339 | 	if functionFlags&ast.FunctionFlagsAsync != 0 {
+  340 | 		parameters = tx.transformAsyncFunctionParameterList(node)
+  341 | 		body = tx.transformAsyncFunctionBody(node, parameters)
+  342 | 	} else {
+  343 | 		parameters = tx.EmitContext().VisitParameters(decl.Parameters, tx.Visitor())
+  344 | 		body = tx.transformMethodBody(node)
+  345 | 	}
+  346 | 
+  347 | 	updated := tx.Factory().UpdateMethodDeclaration(
+  348 | 		decl,
+  349 | 		tx.Visitor().VisitModifiers(decl.Modifiers()),
+  350 | 		decl.AsteriskToken,
+  351 | 		decl.Name(),
+  352 | 		nil, /*postfixToken*/
+  353 | 		nil, /*typeParameters*/
+  354 | 		parameters,
+  355 | 		nil, /*returnType*/
+  356 | 		nil, /*fullSignature*/
+  357 | 		body,
+  358 | 	)
+  359 | 	tx.lexicalArguments = savedLexicalArguments
+  360 | 	return updated
+  361 | }
+  362 | 
+  363 | func (tx *asyncTransformer) visitGetAccessorDeclaration(node *ast.Node) *ast.Node {
+  364 | 	decl := node.AsGetAccessorDeclaration()
+  365 | 	savedLexicalArguments := tx.lexicalArguments
+  366 | 	tx.lexicalArguments = lexicalArgumentsInfo{}
+  367 | 	updated := tx.Factory().UpdateGetAccessorDeclaration(
+  368 | 		decl,
+  369 | 		tx.Visitor().VisitModifiers(decl.Modifiers()),
+  370 | 		decl.Name(),
+  371 | 		nil, /*typeParameters*/
+  372 | 		tx.EmitContext().VisitParameters(decl.Parameters, tx.Visitor()),
+  373 | 		nil, /*returnType*/
+  374 | 		nil, /*fullSignature*/
+  375 | 		tx.transformMethodBody(node),
+  376 | 	)
+  377 | 	tx.lexicalArguments = savedLexicalArguments
+  378 | 	return updated
+  379 | }
+  380 | 
+  381 | func (tx *asyncTransformer) visitSetAccessorDeclaration(node *ast.Node) *ast.Node {
+  382 | 	decl := node.AsSetAccessorDeclaration()
+  383 | 	savedLexicalArguments := tx.lexicalArguments
+  384 | 	tx.lexicalArguments = lexicalArgumentsInfo{}
+  385 | 	updated := tx.Factory().UpdateSetAccessorDeclaration(
+  386 | 		decl,
+  387 | 		tx.Visitor().VisitModifiers(decl.Modifiers()),
+  388 | 		decl.Name(),
+  389 | 		nil, /*typeParameters*/
+  390 | 		tx.EmitContext().VisitParameters(decl.Parameters, tx.Visitor()),
+  391 | 		nil, /*returnType*/
+  392 | 		nil, /*fullSignature*/
+  393 | 		tx.transformMethodBody(node),
+  394 | 	)
+  395 | 	tx.lexicalArguments = savedLexicalArguments
+  396 | 	return updated
+  397 | }
+  398 | 
+  399 | // visitFunctionDeclaration visits a FunctionDeclaration node.
+  400 | //
+  401 | // This function will be called when one of the following conditions are met:
+  402 | // - The node is marked async
+  403 | func (tx *asyncTransformer) visitFunctionDeclaration(node *ast.Node) *ast.Node {
+  404 | 	decl := node.AsFunctionDeclaration()
+  405 | 	functionFlags := ast.GetFunctionFlags(node)
+  406 | 	savedLexicalArguments := tx.lexicalArguments
+  407 | 	tx.lexicalArguments = lexicalArgumentsInfo{}
+  408 | 
+  409 | 	var parameters *ast.NodeList
+  410 | 	var body *ast.Node
+  411 | 	if functionFlags&ast.FunctionFlagsAsync != 0 {
+  412 | 		parameters = tx.transformAsyncFunctionParameterList(node)
+  413 | 		body = tx.transformAsyncFunctionBody(node, parameters)
+  414 | 	} else {
+  415 | 		parameters = tx.EmitContext().VisitParameters(decl.Parameters, tx.Visitor())
+  416 | 		body = tx.EmitContext().VisitFunctionBody(decl.Body, tx.Visitor())
+  417 | 	}
+  418 | 
+  419 | 	updated := tx.Factory().UpdateFunctionDeclaration(
+  420 | 		decl,
+  421 | 		tx.Visitor().VisitModifiers(decl.Modifiers()),
+  422 | 		decl.AsteriskToken,
+  423 | 		tx.Visitor().VisitNode(decl.Name()),
+  424 | 		nil, /*typeParameters*/
+  425 | 		parameters,
+  426 | 		nil, /*returnType*/
+  427 | 		nil, /*fullSignature*/
+  428 | 		body,
+  429 | 	)
+  430 | 	tx.lexicalArguments = savedLexicalArguments
+  431 | 	return updated
+  432 | }
+  433 | 
+  434 | // visitFunctionExpression visits a FunctionExpression node.
+  435 | //
+  436 | // This function will be called when one of the following conditions are met:
+  437 | // - The node is marked async
+  438 | func (tx *asyncTransformer) visitFunctionExpression(node *ast.Node) *ast.Node {
+  439 | 	decl := node.AsFunctionExpression()
+  440 | 	functionFlags := ast.GetFunctionFlags(node)
+  441 | 	savedLexicalArguments := tx.lexicalArguments
+  442 | 	tx.lexicalArguments = lexicalArgumentsInfo{}
+  443 | 
+  444 | 	var parameters *ast.NodeList
+  445 | 	var body *ast.Node
+  446 | 	if functionFlags&ast.FunctionFlagsAsync != 0 {
+  447 | 		parameters = tx.transformAsyncFunctionParameterList(node)
+  448 | 		body = tx.transformAsyncFunctionBody(node, parameters)
+  449 | 	} else {
+  450 | 		parameters = tx.EmitContext().VisitParameters(decl.Parameters, tx.Visitor())
+  451 | 		body = tx.EmitContext().VisitFunctionBody(decl.Body, tx.Visitor())
+  452 | 	}
+  453 | 
+  454 | 	updated := tx.Factory().UpdateFunctionExpression(
+  455 | 		decl,
+  456 | 		tx.Visitor().VisitModifiers(decl.Modifiers()),
+  457 | 		decl.AsteriskToken,
+  458 | 		tx.Visitor().VisitNode(decl.Name()),
+  459 | 		nil, /*typeParameters*/
+  460 | 		parameters,
+  461 | 		nil, /*returnType*/
+  462 | 		nil, /*fullSignature*/
+  463 | 		body,
+  464 | 	)
+  465 | 	tx.lexicalArguments = savedLexicalArguments
+  466 | 	return updated
+  467 | }
+  468 | 
+  469 | // visitArrowFunction visits an ArrowFunction.
+  470 | //
+  471 | // This function will be called when one of the following conditions are met:
+  472 | // - The node is marked async
+  473 | func (tx *asyncTransformer) visitArrowFunction(node *ast.Node) *ast.Node {
+  474 | 	// `arguments` in class static blocks is always an error, but we preserve Strada's emit
+  475 | 	// behavior for baseline compatibility. In Strada, checker-based `isArgumentsLocalBinding`
+  476 | 	// returns false for `arguments` in static blocks (since the binding doesn't exist due to
+  477 | 	// the error), so the async transform leaves them untouched.
+  478 | 	if tx.EmitContext().EmitFlags(node)&printer.EFNoLexicalArguments != 0 {
+  479 | 		savedLexicalArguments := tx.lexicalArguments
+  480 | 		tx.lexicalArguments = lexicalArgumentsInfo{}
+  481 | 		defer func() { tx.lexicalArguments = savedLexicalArguments }()
+  482 | 	}
+  483 | 
+  484 | 	decl := node.AsArrowFunction()
+  485 | 	functionFlags := ast.GetFunctionFlags(node)
+  486 | 
+  487 | 	var parameters *ast.NodeList
+  488 | 	var body *ast.Node
+  489 | 	if functionFlags&ast.FunctionFlagsAsync != 0 {
+  490 | 		parameters = tx.transformAsyncFunctionParameterList(node)
+  491 | 		body = tx.transformAsyncFunctionBody(node, parameters)
+  492 | 	} else {
+  493 | 		parameters = tx.EmitContext().VisitParameters(decl.Parameters, tx.Visitor())
+  494 | 		body = tx.EmitContext().VisitFunctionBody(decl.Body, tx.Visitor())
+  495 | 	}
+  496 | 
+  497 | 	return tx.Factory().UpdateArrowFunction(
+  498 | 		decl,
+  499 | 		tx.Visitor().VisitModifiers(decl.Modifiers()),
+  500 | 		nil, /*typeParameters*/
+  501 | 		parameters,
+  502 | 		nil, /*returnType*/
+  503 | 		nil, /*fullSignature*/
+  504 | 		decl.EqualsGreaterThanToken,
+  505 | 		body,
+  506 | 	)
+  507 | }
+  508 | 
+  509 | func (tx *asyncTransformer) recordDeclarationName(node *ast.Node, names *collections.Set[string]) {
+  510 | 	name := node.Name()
+  511 | 	if name == nil {
+  512 | 		return
+  513 | 	}
+  514 | 	if ast.IsIdentifier(name) {
+  515 | 		names.Add(name.Text())
+  516 | 	} else if ast.IsBindingPattern(name) {
+  517 | 		for _, element := range name.AsBindingPattern().Elements.Nodes {
+  518 | 			if !ast.IsOmittedExpression(element) {
+  519 | 				tx.recordDeclarationName(element, names)
+  520 | 			}
+  521 | 		}
+  522 | 	}
+  523 | }
+  524 | 
+  525 | func (tx *asyncTransformer) isVariableDeclarationListWithCollidingName(node *ast.Node) bool {
+  526 | 	return node != nil &&
+  527 | 		ast.IsVariableDeclarationList(node) &&
+  528 | 		node.Flags&ast.NodeFlagsBlockScoped == 0 &&
+  529 | 		slices.ContainsFunc(node.AsVariableDeclarationList().Declarations.Nodes, tx.collidesWithParameterName)
+  530 | }
+  531 | 
+  532 | func (tx *asyncTransformer) visitVariableDeclarationListWithCollidingNames(node *ast.VariableDeclarationList, hasReceiver bool) *ast.Node {
+  533 | 	tx.hoistVariableDeclarationList(node)
+  534 | 
+  535 | 	var variables []*ast.Node
+  536 | 	for _, decl := range node.Declarations.Nodes {
+  537 | 		if decl.AsVariableDeclaration().Initializer != nil {
+  538 | 			variables = append(variables, decl)
+  539 | 		}
+  540 | 	}
+  541 | 
+  542 | 	if len(variables) == 0 {
+  543 | 		if hasReceiver {
+  544 | 			name := node.Declarations.Nodes[0].Name()
+  545 | 			var target *ast.Node
+  546 | 			if ast.IsBindingPattern(name) {
+  547 | 				target = transformers.ConvertBindingPatternToAssignmentPattern(tx.EmitContext(), name.AsBindingPattern())
+  548 | 			} else {
+  549 | 				target = name
+  550 | 			}
+  551 | 			return tx.Visitor().VisitNode(target)
+  552 | 		}
+  553 | 		return nil
+  554 | 	}
+  555 | 
+  556 | 	var expressions []*ast.Node
+  557 | 	for _, variable := range variables {
+  558 | 		expressions = append(expressions, tx.transformInitializedVariable(variable.AsVariableDeclaration()))
+  559 | 	}
+  560 | 	return tx.Factory().InlineExpressions(expressions)
+  561 | }
+  562 | 
+  563 | func (tx *asyncTransformer) hoistVariableDeclarationList(node *ast.VariableDeclarationList) {
+  564 | 	for _, decl := range node.Declarations.Nodes {
+  565 | 		tx.hoistVariable(decl)
+  566 | 	}
+  567 | }
+  568 | 
+  569 | func (tx *asyncTransformer) hoistVariable(node *ast.Node) {
+  570 | 	name := node.Name()
+  571 | 	if name == nil {
+  572 | 		return
+  573 | 	}
+  574 | 	if ast.IsIdentifier(name) {
+  575 | 		tx.EmitContext().AddVariableDeclaration(name)
+  576 | 	} else if ast.IsBindingPattern(name) {
+  577 | 		for _, element := range name.AsBindingPattern().Elements.Nodes {
+  578 | 			if !ast.IsOmittedExpression(element) {
+  579 | 				tx.hoistVariable(element)
+  580 | 			}
+  581 | 		}
+  582 | 	}
+  583 | }
+  584 | 
+  585 | func (tx *asyncTransformer) transformInitializedVariable(node *ast.VariableDeclaration) *ast.Node {
+  586 | 	var target *ast.Node
+  587 | 	if ast.IsBindingPattern(node.Name()) {
+  588 | 		target = transformers.ConvertBindingPatternToAssignmentPattern(tx.EmitContext(), node.Name().AsBindingPattern())
+  589 | 	} else {
+  590 | 		target = node.Name()
+  591 | 	}
+  592 | 	converted := tx.Factory().NewAssignmentExpression(target, node.Initializer)
+  593 | 	tx.EmitContext().SetSourceMapRange(converted, node.Loc)
+  594 | 	return tx.Visitor().VisitNode(converted)
+  595 | }
+  596 | 
+  597 | func (tx *asyncTransformer) collidesWithParameterName(node *ast.Node) bool {
+  598 | 	name := node.Name()
+  599 | 	if name == nil {
+  600 | 		return false
+  601 | 	}
+  602 | 	if ast.IsIdentifier(name) {
+  603 | 		return tx.enclosingFunctionParameterNames != nil && tx.enclosingFunctionParameterNames.Has(name.Text())
+  604 | 	}
+  605 | 	if ast.IsBindingPattern(name) {
+  606 | 		for _, element := range name.AsBindingPattern().Elements.Nodes {
+  607 | 			if !ast.IsOmittedExpression(element) && tx.collidesWithParameterName(element) {
+  608 | 				return true
+  609 | 			}
+  610 | 		}
+  611 | 	}
+  612 | 	return false
+  613 | }
+  614 | 
+  615 | func (tx *asyncTransformer) transformMethodBody(node *ast.Node) *ast.Node {
+  616 | 	savedCapturedSuperProperties := tx.capturedSuperProperties
+  617 | 	savedHasSuperElementAccess := tx.hasSuperElementAccess
+  618 | 	savedHasSuperPropertyAssignment := tx.hasSuperPropertyAssignment
+  619 | 	savedSuperBinding := tx.superBinding
+  620 | 	savedSuperIndexBinding := tx.superIndexBinding
+  621 | 	tx.capturedSuperProperties = &collections.OrderedSet[string]{}
+  622 | 	tx.hasSuperElementAccess = false
+  623 | 	tx.hasSuperPropertyAssignment = false
+  624 | 	tx.superBinding = tx.Factory().NewUniqueNameEx("_super", printer.AutoGenerateOptions{Flags: printer.GeneratedIdentifierFlagsOptimistic | printer.GeneratedIdentifierFlagsFileLevel})
+  625 | 	tx.superIndexBinding = tx.Factory().NewUniqueNameEx("_superIndex", printer.AutoGenerateOptions{Flags: printer.GeneratedIdentifierFlagsOptimistic | printer.GeneratedIdentifierFlagsFileLevel})
+  626 | 
+  627 | 	tx.EmitContext().StartVariableEnvironment()
+  628 | 	updated := tx.EmitContext().VisitFunctionBody(node.Body(), tx.Visitor())
+  629 | 
+  630 | 	// Minor optimization, emit `_super` helper to capture `super` access in an arrow.
+  631 | 	emitSuperHelpers := (tx.capturedSuperProperties.Size() > 0 || tx.hasSuperElementAccess) &&
+  632 | 		(ast.GetFunctionFlags(tx.getOriginalIfFunctionLike(node))&ast.FunctionFlagsAsyncGenerator) != ast.FunctionFlagsAsyncGenerator
+  633 | 
+  634 | 	if emitSuperHelpers {
+  635 | 		if tx.capturedSuperProperties.Size() > 0 {
+  636 | 			tx.EmitContext().AddInitializationStatement(tx.createSuperAccessVariableStatement())
+  637 | 		}
+  638 | 	}
+  639 | 
+  640 | 	mergedStatements := tx.EmitContext().EndAndMergeVariableEnvironmentList(updated.StatementList())
+  641 | 	if emitSuperHelpers && tx.hasSuperElementAccess && !updated.AsBlock().MultiLine {
+  642 | 		newBlock := tx.Factory().NewBlock(mergedStatements, true)
+  643 | 		newBlock.Loc = updated.Loc
+  644 | 		updated = newBlock
+  645 | 	} else {
+  646 | 		updated = tx.Factory().UpdateBlock(updated.AsBlock(), mergedStatements, updated.AsBlock().MultiLine)
+  647 | 	}
+  648 | 
+  649 | 	if emitSuperHelpers && tx.hasSuperElementAccess {
+  650 | 		if tx.hasSuperPropertyAssignment {
+  651 | 			tx.EmitContext().AddEmitHelper(updated, printer.AdvancedAsyncSuperHelper)
+  652 | 		} else {
+  653 | 			tx.EmitContext().AddEmitHelper(updated, printer.AsyncSuperHelper)
+  654 | 		}
+  655 | 	}
+  656 | 
+  657 | 	tx.capturedSuperProperties = savedCapturedSuperProperties
+  658 | 	tx.hasSuperElementAccess = savedHasSuperElementAccess
+  659 | 	tx.hasSuperPropertyAssignment = savedHasSuperPropertyAssignment
+  660 | 	tx.superBinding = savedSuperBinding
+  661 | 	tx.superIndexBinding = savedSuperIndexBinding
+  662 | 	return updated
+  663 | }
+  664 | 
+  665 | func (tx *asyncTransformer) createCaptureArgumentsStatement() *ast.Node {
+  666 | 	variable := tx.Factory().NewVariableDeclaration(
+  667 | 		tx.lexicalArguments.binding,
+  668 | 		nil,
+  669 | 		nil,
+  670 | 		tx.Factory().NewIdentifier("arguments"),
+  671 | 	)
+  672 | 	declList := tx.Factory().NewVariableDeclarationList(tx.Factory().NewNodeList([]*ast.Node{variable}), ast.NodeFlagsNone)
+  673 | 	statement := tx.Factory().NewVariableStatement(nil, declList)
+  674 | 	tx.EmitContext().AddEmitFlags(statement, printer.EFStartOnNewLine|printer.EFCustomPrologue)
+  675 | 	return statement
+  676 | }
+  677 | 
+  678 | func (tx *asyncTransformer) transformAsyncFunctionParameterList(node *ast.Node) *ast.NodeList {
+  679 | 	if isSimpleParameterList(node.Parameters()) {
+  680 | 		return tx.EmitContext().VisitParameters(node.ParameterList(), tx.Visitor())
+  681 | 	}
+  682 | 
+  683 | 	var newParameters []*ast.Node
+  684 | 	for _, parameter := range node.Parameters() {
+  685 | 		param := parameter.AsParameterDeclaration()
+  686 | 		if param.Initializer != nil || param.DotDotDotToken != nil {
+  687 | 			// for an arrow function, capture the remaining arguments in a rest parameter.
+  688 | 			// for any other function/method this isn't necessary as we can just use `arguments`.
+  689 | 			if node.Kind == ast.KindArrowFunction {
+  690 | 				restParameter := tx.Factory().NewParameterDeclaration(
+  691 | 					nil,
+  692 | 					tx.Factory().NewToken(ast.KindDotDotDotToken),
+  693 | 					tx.Factory().NewUniqueNameEx("args", printer.AutoGenerateOptions{Flags: printer.GeneratedIdentifierFlagsReservedInNestedScopes}),
+  694 | 					nil,
+  695 | 					nil,
+  696 | 					nil,
+  697 | 				)
+  698 | 				newParameters = append(newParameters, restParameter)
+  699 | 			}
+  700 | 			break
+  701 | 		}
+  702 | 		// for arrow functions we capture fixed parameters to forward to `__awaiter`. For all other functions
+  703 | 		// we add fixed parameters to preserve the function's `length` property.
+  704 | 		newParameter := tx.Factory().NewParameterDeclaration(
+  705 | 			nil,
+  706 | 			nil,
+  707 | 			tx.Factory().NewGeneratedNameForNodeEx(param.Name(), printer.AutoGenerateOptions{Flags: printer.GeneratedIdentifierFlagsReservedInNestedScopes}),
+  708 | 			nil,
+  709 | 			nil,
+  710 | 			nil,
+  711 | 		)
+  712 | 		newParameters = append(newParameters, newParameter)
+  713 | 	}
+  714 | 	newParametersArray := tx.Factory().NewNodeList(newParameters)
+  715 | 	newParametersArray.Loc = node.ParameterList().Loc
+  716 | 	return newParametersArray
+  717 | }
+  718 | 
+  719 | func (tx *asyncTransformer) transformAsyncFunctionBody(node *ast.Node, outerParameters *ast.NodeList) *ast.Node {
+  720 | 	innerParameters := (*ast.NodeList)(nil)
+  721 | 	if !isSimpleParameterList(node.Parameters()) {
+  722 | 		innerParameters = tx.EmitContext().VisitParameters(node.ParameterList(), tx.Visitor())
+  723 | 	}
+  724 | 
+  725 | 	isArrow := node.Kind == ast.KindArrowFunction
+  726 | 	savedLexicalArguments := tx.lexicalArguments
+  727 | 	captureLexicalArguments := tx.lexicalArguments.binding == nil
+  728 | 	if captureLexicalArguments {
+  729 | 		tx.lexicalArguments = lexicalArgumentsInfo{
+  730 | 			binding: tx.Factory().NewUniqueName("arguments"),
+  731 | 		}
+  732 | 	}
+  733 | 
+  734 | 	var argumentsExpression *ast.Expression
+  735 | 	if innerParameters != nil {
+  736 | 		if isArrow {
+  737 | 			// `node` does not have a simple parameter list, so `outerParameters` refers to placeholders that are
+  738 | 			// forwarded to `innerParameters`, matching how they are introduced in `transformAsyncFunctionParameterList`.
+  739 | 			var parameterBindings []*ast.Node
+  740 | 			outerLen := len(outerParameters.Nodes)
+  741 | 			for i, param := range node.Parameters() {
+  742 | 				if i >= outerLen {
+  743 | 					break
+  744 | 				}
+  745 | 				originalParameter := param.AsParameterDeclaration()
+  746 | 				outerParameter := outerParameters.Nodes[i].AsParameterDeclaration()
+  747 | 				if originalParameter.Initializer != nil || originalParameter.DotDotDotToken != nil {
+  748 | 					parameterBindings = append(parameterBindings, tx.Factory().NewSpreadElement(outerParameter.Name()))
+  749 | 					break
+  750 | 				}
+  751 | 				parameterBindings = append(parameterBindings, outerParameter.Name())
+  752 | 			}
+  753 | 			argumentsExpression = tx.Factory().NewArrayLiteralExpression(tx.Factory().NewNodeList(parameterBindings), false)
+  754 | 		} else {
+  755 | 			argumentsExpression = tx.Factory().NewIdentifier("arguments")
+  756 | 		}
+  757 | 	}
+  758 | 
+  759 | 	// An async function is emit as an outer function that calls an inner
+  760 | 	// generator function. To preserve lexical bindings, we pass the current
+  761 | 	// `this` and `arguments` objects to `__awaiter`. The generator function
+  762 | 	// passed to `__awaiter` is executed inside of the callback to the
+  763 | 	// promise constructor.
+  764 | 
+  765 | 	savedEnclosingFunctionParameterNames := tx.enclosingFunctionParameterNames
+  766 | 	tx.enclosingFunctionParameterNames = &collections.Set[string]{}
+  767 | 	for _, parameter := range node.Parameters() {
+  768 | 		tx.recordDeclarationName(parameter, tx.enclosingFunctionParameterNames)
+  769 | 	}
+  770 | 
+  771 | 	savedCapturedSuperProperties := tx.capturedSuperProperties
+  772 | 	savedHasSuperElementAccess := tx.hasSuperElementAccess
+  773 | 	savedHasSuperPropertyAssignment := tx.hasSuperPropertyAssignment
+  774 | 	savedSuperBinding := tx.superBinding
+  775 | 	savedSuperIndexBinding := tx.superIndexBinding
+  776 | 	if !isArrow {
+  777 | 		tx.capturedSuperProperties = &collections.OrderedSet[string]{}
+  778 | 		tx.hasSuperElementAccess = false
+  779 | 		tx.hasSuperPropertyAssignment = false
+  780 | 		tx.superBinding = tx.Factory().NewUniqueNameEx("_super", printer.AutoGenerateOptions{Flags: printer.GeneratedIdentifierFlagsOptimistic | printer.GeneratedIdentifierFlagsFileLevel})
+  781 | 		tx.superIndexBinding = tx.Factory().NewUniqueNameEx("_superIndex", printer.AutoGenerateOptions{Flags: printer.GeneratedIdentifierFlagsOptimistic | printer.GeneratedIdentifierFlagsFileLevel})
+  782 | 	}
+  783 | 
+  784 | 	hasLexicalThis := tx.inHasLexicalThisContext()
+  785 | 
+  786 | 	asyncBody := tx.transformAsyncFunctionBodyWorker(node.Body())
+  787 | 	asyncBody = tx.Factory().UpdateBlock(
+  788 | 		asyncBody.AsBlock(),
+  789 | 		tx.EmitContext().EndAndMergeVariableEnvironmentList(asyncBody.StatementList()),
+  790 | 		asyncBody.AsBlock().MultiLine,
+  791 | 	)
+  792 | 
+  793 | 	// Substitute super property accesses with _super/_superIndex helpers
+  794 | 	emitSuperHelpers := tx.capturedSuperProperties != nil &&
+  795 | 		(tx.capturedSuperProperties.Size() > 0 || tx.hasSuperElementAccess)
+  796 | 	if emitSuperHelpers {
+  797 | 		asyncBody = tx.substituteSuperAccessesInBody(asyncBody)
+  798 | 	}
+  799 | 
+  800 | 	var result *ast.Node
+  801 | 	if !isArrow {
+  802 | 		tx.EmitContext().StartVariableEnvironment()
+  803 | 
+  804 | 		// Minor optimization, emit `_super` helper to capture `super` access in an arrow.
+  805 | 		if emitSuperHelpers {
+  806 | 			if tx.capturedSuperProperties.Size() > 0 {
+  807 | 				tx.EmitContext().AddInitializationStatement(tx.createSuperAccessVariableStatement())
+  808 | 			}
+  809 | 		}
+  810 | 
+  811 | 		if captureLexicalArguments && tx.lexicalArguments.used {
+  812 | 			tx.EmitContext().AddInitializationStatement(tx.createCaptureArgumentsStatement())
+  813 | 		}
+  814 | 
+  815 | 		statements := []*ast.Node{
+  816 | 			tx.Factory().NewReturnStatement(
+  817 | 				tx.Factory().NewAwaiterHelper(
+  818 | 					hasLexicalThis,
+  819 | 					argumentsExpression,
+  820 | 					innerParameters,
+  821 | 					asyncBody,
+  822 | 				),
+  823 | 			),
+  824 | 		}
+  825 | 
+  826 | 		block := tx.Factory().NewBlock(
+  827 | 			tx.EmitContext().EndAndMergeVariableEnvironmentList(tx.Factory().NewNodeList(statements)),
+  828 | 			true,
+  829 | 		)
+  830 | 		block.Loc = node.Body().Loc
+  831 | 
+  832 | 		if emitSuperHelpers && tx.hasSuperElementAccess {
+  833 | 			if tx.hasSuperPropertyAssignment {
+  834 | 				tx.EmitContext().AddEmitHelper(block, printer.AdvancedAsyncSuperHelper)
+  835 | 			} else {
+  836 | 				tx.EmitContext().AddEmitHelper(block, printer.AsyncSuperHelper)
+  837 | 			}
+  838 | 		}
+  839 | 
+  840 | 		result = block
+  841 | 	} else {
+  842 | 		result = tx.Factory().NewAwaiterHelper(
+  843 | 			hasLexicalThis,
+  844 | 			argumentsExpression,
+  845 | 			innerParameters,
+  846 | 			asyncBody,
+  847 | 		)
+  848 | 
+  849 | 		if captureLexicalArguments && tx.lexicalArguments.used {
+  850 | 			block := tx.convertToFunctionBlock(result)
+  851 | 			result = tx.Factory().UpdateBlock(
+  852 | 				block.AsBlock(),
+  853 | 				tx.EmitContext().MergeEnvironmentList(block.StatementList(), []*ast.Node{tx.createCaptureArgumentsStatement()}),
+  854 | 				block.AsBlock().MultiLine,
+  855 | 			)
+  856 | 		}
+  857 | 	}
+  858 | 
+  859 | 	tx.enclosingFunctionParameterNames = savedEnclosingFunctionParameterNames
+  860 | 	if !isArrow {
+  861 | 		tx.capturedSuperProperties = savedCapturedSuperProperties
+  862 | 		tx.hasSuperElementAccess = savedHasSuperElementAccess
+  863 | 		tx.hasSuperPropertyAssignment = savedHasSuperPropertyAssignment
+  864 | 		tx.superBinding = savedSuperBinding
+  865 | 		tx.superIndexBinding = savedSuperIndexBinding
+  866 | 		tx.lexicalArguments = savedLexicalArguments
+  867 | 	} else if captureLexicalArguments && !tx.lexicalArguments.used {
+  868 | 		// If we created a new binding but it wasn't used, restore the previous state.
+  869 | 		// If it was used, keep the binding alive so sibling arrows can reuse it
+  870 | 		// (the `var` declaration hoists to the enclosing function scope).
+  871 | 		tx.lexicalArguments = savedLexicalArguments
+  872 | 	} else if captureLexicalArguments {
+  873 | 		// Keep the binding but clear the used flag so siblings don't re-emit the capture statement.
+  874 | 		tx.lexicalArguments.used = false
+  875 | 	}
+  876 | 	return result
+  877 | }
+  878 | 
+  879 | func (tx *asyncTransformer) transformAsyncFunctionBodyWorker(body *ast.Node) *ast.Node {
+  880 | 	if ast.IsBlock(body) {
+  881 | 		return tx.Factory().UpdateBlock(
+  882 | 			body.AsBlock(),
+  883 | 			tx.asyncBodyVisitor.VisitNodes(body.StatementList()),
+  884 | 			body.AsBlock().MultiLine,
+  885 | 		)
+  886 | 	}
+  887 | 	// Convert expression body to block body with return statement
+  888 | 	visited := tx.asyncBodyVisitor.VisitNode(body)
+  889 | 	ret := tx.Factory().NewReturnStatement(visited)
+  890 | 	ret.Loc = body.Loc
+  891 | 	list := tx.Factory().NewNodeList([]*ast.Node{ret})
+  892 | 	list.Loc = body.Loc
+  893 | 	block := tx.Factory().NewBlock(list, false /*multiLine*/)
+  894 | 	block.Loc = body.Loc
+  895 | 	return block
+  896 | }
+  897 | 
+  898 | func (tx *asyncTransformer) convertToFunctionBlock(node *ast.Node) *ast.Node {
+  899 | 	if ast.IsBlock(node) {
+  900 | 		return node
+  901 | 	}
+  902 | 	ret := tx.Factory().NewReturnStatement(node)
+  903 | 	ret.Loc = node.Loc
+  904 | 	tx.EmitContext().SetOriginal(ret, node)
+  905 | 	list := tx.Factory().NewNodeList([]*ast.Node{ret})
+  906 | 	list.Loc = node.Loc
+  907 | 	block := tx.Factory().NewBlock(list, true)
+  908 | 	block.Loc = node.Loc
+  909 | 	return block
+  910 | }
+  911 | 
+  912 | // assignmentTargetContainsSuperProperty checks top-down whether an assignment target
+  913 | // expression contains a super property or element access (super.x or super[x]).
+  914 | // This avoids relying on parent pointers (IsAssignmentTarget) which may not be set
+  915 | // on synthesized AST nodes from prior transforms.
+  916 | func assignmentTargetContainsSuperProperty(node *ast.Node) bool {
+  917 | 	switch node.Kind {
+  918 | 	case ast.KindPropertyAccessExpression, ast.KindElementAccessExpression:
+  919 | 		return node.Expression().Kind == ast.KindSuperKeyword
+  920 | 	case ast.KindParenthesizedExpression:
+  921 | 		return assignmentTargetContainsSuperProperty(node.AsParenthesizedExpression().Expression)
+  922 | 	case ast.KindArrayLiteralExpression:
+  923 | 		return slices.ContainsFunc(node.AsArrayLiteralExpression().Elements.Nodes, assignmentTargetContainsSuperProperty)
+  924 | 	case ast.KindObjectLiteralExpression:
+  925 | 		for _, prop := range node.AsObjectLiteralExpression().Properties.Nodes {
+  926 | 			switch prop.Kind {
+  927 | 			case ast.KindPropertyAssignment:
+  928 | 				if assignmentTargetContainsSuperProperty(prop.AsPropertyAssignment().Initializer) {
+  929 | 					return true
+  930 | 				}
+  931 | 			case ast.KindShorthandPropertyAssignment:
+  932 | 				if assignmentTargetContainsSuperProperty(prop.AsShorthandPropertyAssignment().Name()) {
+  933 | 					return true
+  934 | 				}
+  935 | 			case ast.KindSpreadAssignment:
+  936 | 				if assignmentTargetContainsSuperProperty(prop.AsSpreadAssignment().Expression) {
+  937 | 					return true
+  938 | 				}
+  939 | 			}
+  940 | 		}
+  941 | 	case ast.KindSpreadElement:
+  942 | 		return assignmentTargetContainsSuperProperty(node.AsSpreadElement().Expression)
+  943 | 	}
+  944 | 	return false
+  945 | }
+  946 | 
+  947 | // isUpdateExpression checks if a prefix/postfix unary expression is ++ or --.
+  948 | func isUpdateExpression(node *ast.Node) bool {
+  949 | 	if ast.IsPrefixUnaryExpression(node) {
+  950 | 		op := node.AsPrefixUnaryExpression().Operator
+  951 | 		return op == ast.KindPlusPlusToken || op == ast.KindMinusMinusToken
+  952 | 	}
+  953 | 	if ast.IsPostfixUnaryExpression(node) {
+  954 | 		op := node.AsPostfixUnaryExpression().Operator
+  955 | 		return op == ast.KindPlusPlusToken || op == ast.KindMinusMinusToken
+  956 | 	}
+  957 | 	return false
+  958 | }
+  959 | 
+  960 | func (tx *asyncTransformer) getOriginalIfFunctionLike(node *ast.Node) *ast.Node {
+  961 | 	original := tx.EmitContext().MostOriginal(node)
+  962 | 	if original != nil && ast.IsFunctionLikeDeclaration(original) {
+  963 | 		return original
+  964 | 	}
+  965 | 	return node
+  966 | }
+  967 | 
+  968 | func isNameOfPropertyAccessOrAssignment(parent *ast.Node, node *ast.Node) bool {
+  969 | 	return parent != nil &&
+  970 | 		(ast.IsPropertyAccessExpression(parent) || ast.IsPropertyAssignment(parent)) &&
+  971 | 		parent.Name() == node
+  972 | }
+  973 | 
+  974 | // isSimpleParameterList checks if every parameter has no initializer and an Identifier name.
+  975 | func isSimpleParameterList(params []*ast.Node) bool {
+  976 | 	for _, param := range params {
+  977 | 		p := param.AsParameterDeclaration()
+  978 | 		if p.Initializer != nil || !ast.IsIdentifier(p.Name()) {
+  979 | 			return false
+  980 | 		}
+  981 | 	}
+  982 | 	return true
+  983 | }
+  984 | 
+  985 | // isNodeWithPossibleHoistedDeclaration checks if a node could contain hoisted declarations.
+  986 | func isNodeWithPossibleHoistedDeclaration(node *ast.Node) bool {
+  987 | 	switch node.Kind {
+  988 | 	case ast.KindBlock,
+  989 | 		ast.KindVariableStatement,
+  990 | 		ast.KindWithStatement,
+  991 | 		ast.KindIfStatement,
+  992 | 		ast.KindSwitchStatement,
+  993 | 		ast.KindCaseBlock,
+  994 | 		ast.KindCaseClause,
+  995 | 		ast.KindDefaultClause,
+  996 | 		ast.KindLabeledStatement,
+  997 | 		ast.KindForStatement,
+  998 | 		ast.KindForInStatement,
+  999 | 		ast.KindForOfStatement,
+ 1000 | 		ast.KindDoStatement,
+ 1001 | 		ast.KindWhileStatement,
+ 1002 | 		ast.KindTryStatement,
+ 1003 | 		ast.KindCatchClause:
+ 1004 | 		return true
+ 1005 | 	}
+ 1006 | 	return false
+ 1007 | }
+```
+
+### Related File: `internal/transformers/estransforms/classthis.go` (at 5b653702d0be)
+```
+    1 | package estransforms
+    2 | 
+    3 | import (
+    4 | 	"github.com/microsoft/typescript-go/internal/ast"
+    5 | 	"github.com/microsoft/typescript-go/internal/printer"
+    6 | )
+    7 | 
+    8 | // Gets whether a node is a `static {}` block containing only a single assignment of the static `this` to the `_classThis`
+    9 | // (or similar) variable stored in the `classthis` property of the block's `EmitNode`.
+   10 | func isClassThisAssignmentBlock(emitContext *printer.EmitContext, node *ast.Node) bool {
+   11 | 	if ast.IsClassStaticBlockDeclaration(node) {
+   12 | 		n := node.AsClassStaticBlockDeclaration()
+   13 | 		body := n.Body.AsBlock()
+   14 | 		if len(body.Statements.Nodes) == 1 {
+   15 | 			statement := body.Statements.Nodes[0]
+   16 | 			if ast.IsExpressionStatement(statement) {
+   17 | 				expression := statement.Expression()
+   18 | 				if ast.IsAssignmentExpression(expression, true /*excludeCompoundAssignment*/) {
+   19 | 					binary := expression.AsBinaryExpression()
+   20 | 					return ast.IsIdentifier(binary.Left) &&
+   21 | 						emitContext.ClassThis(node) == binary.Left &&
+   22 | 						binary.Right.Kind == ast.KindThisKeyword
+   23 | 				}
+   24 | 			}
+   25 | 		}
+   26 | 	}
+   27 | 	return false
+   28 | }
+```
+
+### Related File: `internal/transformers/estransforms/definitions.go` (at 5b653702d0be)
+```
+    1 | package estransforms
+    2 | 
+    3 | import (
+    4 | 	"github.com/microsoft/typescript-go/internal/core"
+    5 | 	"github.com/microsoft/typescript-go/internal/transformers"
+    6 | )
+    7 | 
+    8 | var (
+    9 | 	esDecoratorAndClassFields = transformers.Chain(newESDecoratorTransformer, newClassFieldsTransformer)
+   10 | 	NewESNextTransformer      = transformers.Chain(newUsingDeclarationTransformer, esDecoratorAndClassFields)
+   11 | 	// 2025: only module system syntax (import attributes, json modules), untransformed regex modifiers
+   12 | 	// 2024: no new downlevel syntax
+   13 | 	// 2023: no new downlevel syntax
+   14 | 	// 2022: class static blocks and class fields are handled by newClassFieldsTransformer
+   15 | 	NewES2021Transformer = transformers.Chain(NewESNextTransformer, newLogicalAssignmentTransformer)
+   16 | 	NewES2020Transformer = transformers.Chain(NewES2021Transformer, newNullishCoalescingTransformer, newOptionalChainTransformer)
+   17 | 	NewES2019Transformer = transformers.Chain(NewES2020Transformer, newOptionalCatchTransformer)
+   18 | 	NewES2018Transformer = transformers.Chain(NewES2019Transformer, newObjectRestSpreadTransformer, newforawaitTransformer, newTaggedTemplateLiftRestrictionTransformer)
+   19 | 	NewES2017Transformer = transformers.Chain(NewES2018Transformer, newAsyncTransformer)
+   20 | 	NewES2016Transformer = transformers.Chain(NewES2017Transformer, newExponentiationTransformer)
+   21 | )
+   22 | 
+   23 | func GetESTransformer(opts *transformers.TransformOptions) *transformers.Transformer {
+   24 | 	options := opts.CompilerOptions
+   25 | 	switch options.GetEmitScriptTarget() {
+   26 | 	case core.ScriptTargetESNext:
+   27 | 		return esDecoratorAndClassFields(opts)
+   28 | 	case core.ScriptTargetES2025, core.ScriptTargetES2024, core.ScriptTargetES2023, core.ScriptTargetES2022, core.ScriptTargetES2021:
+   29 | 		return NewESNextTransformer(opts)
+   30 | 	case core.ScriptTargetES2020:
+   31 | 		return NewES2021Transformer(opts)
+   32 | 	case core.ScriptTargetES2019:
+   33 | 		return NewES2020Transformer(opts)
+   34 | 	case core.ScriptTargetES2018:
+   35 | 		return NewES2019Transformer(opts)
+   36 | 	case core.ScriptTargetES2017:
+   37 | 		return NewES2018Transformer(opts)
+   38 | 	case core.ScriptTargetES2016:
+   39 | 		return NewES2017Transformer(opts)
+   40 | 	default: // other, older, option, transform maximally
+   41 | 		return NewES2016Transformer(opts)
+   42 | 	}
+   43 | }
+```
+
+### Related File: `internal/transformers/estransforms/exponentiation.go` (at 5b653702d0be)
+```
+    1 | package estransforms
+    2 | 
+    3 | import (
+    4 | 	"github.com/microsoft/typescript-go/internal/ast"
+    5 | 	"github.com/microsoft/typescript-go/internal/transformers"
+    6 | )
+    7 | 
+    8 | type exponentiationTransformer struct {
+    9 | 	transformers.Transformer
+   10 | }
+   11 | 
+   12 | func (ch *exponentiationTransformer) visit(node *ast.Node) *ast.Node {
+   13 | 	if node.SubtreeFacts()&ast.SubtreeContainsExponentiationOperator == 0 {
+   14 | 		return node
+   15 | 	}
+   16 | 	switch node.Kind {
+   17 | 	case ast.KindBinaryExpression:
+   18 | 		return ch.visitBinaryExpression(node.AsBinaryExpression())
+   19 | 	default:
+   20 | 		return ch.Visitor().VisitEachChild(node)
+   21 | 	}
+   22 | }
+   23 | 
+   24 | func (ch *exponentiationTransformer) visitBinaryExpression(node *ast.BinaryExpression) *ast.Node {
+   25 | 	switch node.OperatorToken.Kind {
+   26 | 	case ast.KindAsteriskAsteriskEqualsToken:
+   27 | 		return ch.visitExponentiationAssignmentExpression(node)
+   28 | 	case ast.KindAsteriskAsteriskToken:
+   29 | 		return ch.visitExponentiationExpression(node)
+   30 | 	}
+   31 | 	return ch.Visitor().VisitEachChild(node.AsNode())
+   32 | }
+   33 | 
+   34 | func (ch *exponentiationTransformer) visitExponentiationAssignmentExpression(node *ast.BinaryExpression) *ast.Node {
+   35 | 	var target *ast.Node
+   36 | 	var value *ast.Node
+   37 | 	left := ch.Visitor().VisitNode(node.Left)
+   38 | 	right := ch.Visitor().VisitNode(node.Right)
+   39 | 	if ast.IsElementAccessExpression(left) {
+   40 | 		// Transforms `a[x] **= b` into `(_a = a)[_x = x] = Math.pow(_a[_x], b)`
+   41 | 		expressionTemp := ch.Factory().NewTempVariable()
+   42 | 		ch.EmitContext().AddVariableDeclaration(expressionTemp)
+   43 | 		argumentExpressionTemp := ch.Factory().NewTempVariable()
+   44 | 		ch.EmitContext().AddVariableDeclaration(argumentExpressionTemp)
+   45 | 
+   46 | 		objExpr := ch.Factory().NewAssignmentExpression(expressionTemp, left.Expression())
+   47 | 		objExpr.Loc = left.Expression().Loc
+   48 | 		accessExpr := ch.Factory().NewAssignmentExpression(argumentExpressionTemp, left.AsElementAccessExpression().ArgumentExpression)
+   49 | 		accessExpr.Loc = left.AsElementAccessExpression().ArgumentExpression.Loc
+   50 | 
+   51 | 		target = ch.Factory().NewElementAccessExpression(objExpr, nil, accessExpr, ast.NodeFlagsNone)
+   52 | 
+   53 | 		value = ch.Factory().NewElementAccessExpression(expressionTemp, nil, argumentExpressionTemp, ast.NodeFlagsNone)
+   54 | 		value.Loc = left.Loc
+   55 | 	} else if ast.IsPropertyAccessExpression(left) {
+   56 | 		// Transforms `a.x **= b` into `(_a = a).x = Math.pow(_a.x, b)`
+   57 | 		expressionTemp := ch.Factory().NewTempVariable()
+   58 | 		ch.EmitContext().AddVariableDeclaration(expressionTemp)
+   59 | 		assignment := ch.Factory().NewAssignmentExpression(expressionTemp, left.Expression())
+   60 | 		assignment.Loc = left.Expression().Loc
+   61 | 		target = ch.Factory().NewPropertyAccessExpression(assignment, nil, left.Name(), ast.NodeFlagsNone)
+   62 | 		target.Loc = left.Loc
+   63 | 
+   64 | 		value = ch.Factory().NewPropertyAccessExpression(expressionTemp, nil, left.Name(), ast.NodeFlagsNone)
+   65 | 		value.Loc = left.Loc
+   66 | 	} else {
+   67 | 		// Transforms `a **= b` into `a = Math.pow(a, b)`
+   68 | 		target = left
+   69 | 		value = left
+   70 | 	}
+   71 | 
+   72 | 	rhs := ch.Factory().NewGlobalMethodCall("Math", "pow", []*ast.Node{value, right})
+   73 | 	rhs.Loc = node.Loc
+   74 | 	result := ch.Factory().NewAssignmentExpression(target, rhs)
+   75 | 	result.Loc = node.Loc
+   76 | 	return result
+   77 | }
+   78 | 
+   79 | func (ch *exponentiationTransformer) visitExponentiationExpression(node *ast.BinaryExpression) *ast.Node {
+   80 | 	left := ch.Visitor().VisitNode(node.Left)
+   81 | 	right := ch.Visitor().VisitNode(node.Right)
+   82 | 	result := ch.Factory().NewGlobalMethodCall("Math", "pow", []*ast.Node{left, right})
+   83 | 	result.Loc = node.Loc
+   84 | 	return result
+   85 | }
+   86 | 
+   87 | func newExponentiationTransformer(opts *transformers.TransformOptions) *transformers.Transformer {
+   88 | 	tx := &exponentiationTransformer{}
+   89 | 	return tx.NewTransformer(tx.visit, opts.Context)
+   90 | }
+```
+
+### Related File: `internal/transformers/estransforms/logicalassignment.go` (at 5b653702d0be)
+```
+    1 | package estransforms
+    2 | 
+    3 | import (
+    4 | 	"github.com/microsoft/typescript-go/internal/ast"
+    5 | 	"github.com/microsoft/typescript-go/internal/transformers"
+    6 | )
+    7 | 
+    8 | type logicalAssignmentTransformer struct {
+    9 | 	transformers.Transformer
+   10 | }
+   11 | 
+   12 | func (ch *logicalAssignmentTransformer) visit(node *ast.Node) *ast.Node {
+   13 | 	if node.SubtreeFacts()&ast.SubtreeContainsLogicalAssignments == 0 {
+   14 | 		return node
+   15 | 	}
+   16 | 	switch node.Kind {
+   17 | 	case ast.KindBinaryExpression:
+   18 | 		return ch.visitBinaryExpression(node.AsBinaryExpression())
+   19 | 	default:
+   20 | 		return ch.Visitor().VisitEachChild(node)
+   21 | 	}
+   22 | }
+   23 | 
+   24 | func (ch *logicalAssignmentTransformer) visitBinaryExpression(node *ast.BinaryExpression) *ast.Node {
+   25 | 	var nonAssignmentOperator ast.Kind
+   26 | 	switch node.OperatorToken.Kind {
+   27 | 	case ast.KindBarBarEqualsToken:
+   28 | 		nonAssignmentOperator = ast.KindBarBarToken
+   29 | 	case ast.KindAmpersandAmpersandEqualsToken:
+   30 | 		nonAssignmentOperator = ast.KindAmpersandAmpersandToken
+   31 | 	case ast.KindQuestionQuestionEqualsToken:
+   32 | 		nonAssignmentOperator = ast.KindQuestionQuestionToken
+   33 | 	default:
+   34 | 		return ch.Visitor().VisitEachChild(node.AsNode())
+   35 | 	}
+   36 | 
+   37 | 	left := ast.SkipParentheses(ch.Visitor().VisitNode(node.Left))
+   38 | 	assignmentTarget := left
+   39 | 	right := ast.SkipParentheses(ch.Visitor().VisitNode(node.Right))
+   40 | 
+   41 | 	if ast.IsAccessExpression(left) {
+   42 | 		propertyAccessTargetSimpleCopiable := transformers.IsSimpleCopiableExpression(left.Expression())
+   43 | 		propertyAccessTarget := left.Expression()
+   44 | 		propertyAccessTargetAssignment := left.Expression()
+   45 | 		if !propertyAccessTargetSimpleCopiable {
+   46 | 			propertyAccessTarget = ch.Factory().NewTempVariable()
+   47 | 			ch.EmitContext().AddVariableDeclaration(propertyAccessTarget)
+   48 | 			propertyAccessTargetAssignment = ch.Factory().NewAssignmentExpression(
+   49 | 				propertyAccessTarget,
+   50 | 				left.Expression(),
+   51 | 			)
+   52 | 		}
+   53 | 
+   54 | 		if ast.IsPropertyAccessExpression(left) {
+   55 | 			assignmentTarget = ch.Factory().NewPropertyAccessExpression(
+   56 | 				propertyAccessTarget,
+   57 | 				nil,
+   58 | 				left.Name(),
+   59 | 				ast.NodeFlagsNone,
+   60 | 			)
+   61 | 			left = ch.Factory().NewPropertyAccessExpression(
+   62 | 				propertyAccessTargetAssignment,
+   63 | 				nil,
+   64 | 				left.Name(),
+   65 | 				ast.NodeFlagsNone,
+   66 | 			)
+   67 | 		} else {
+   68 | 			elementAccessArgumentSimpleCopiable := transformers.IsSimpleCopiableExpression(left.AsElementAccessExpression().ArgumentExpression)
+   69 | 			elementAccessArgument := left.AsElementAccessExpression().ArgumentExpression
+   70 | 			argumentExpr := elementAccessArgument
+   71 | 			if !elementAccessArgumentSimpleCopiable {
+   72 | 				elementAccessArgument = ch.Factory().NewTempVariable()
+   73 | 				ch.EmitContext().AddVariableDeclaration(elementAccessArgument)
+   74 | 				argumentExpr = ch.Factory().NewAssignmentExpression(
+   75 | 					elementAccessArgument,
+   76 | 					left.AsElementAccessExpression().ArgumentExpression,
+   77 | 				)
+   78 | 			}
+   79 | 
+   80 | 			assignmentTarget = ch.Factory().NewElementAccessExpression(
+   81 | 				propertyAccessTarget,
+   82 | 				nil,
+   83 | 				elementAccessArgument,
+   84 | 				ast.NodeFlagsNone,
+   85 | 			)
+   86 | 			left = ch.Factory().NewElementAccessExpression(
+   87 | 				propertyAccessTargetAssignment,
+   88 | 				nil,
+   89 | 				argumentExpr,
+   90 | 				ast.NodeFlagsNone,
+   91 | 			)
+   92 | 		}
+   93 | 
+   94 | 	}
+   95 | 
+   96 | 	return ch.Factory().NewBinaryExpression(
+   97 | 		nil,
+   98 | 		left,
+   99 | 		nil,
+  100 | 		ch.Factory().NewToken(nonAssignmentOperator),
+  101 | 		ch.Factory().NewParenthesizedExpression(
+  102 | 			ch.Factory().NewAssignmentExpression(
+  103 | 				assignmentTarget,
+  104 | 				right,
+  105 | 			),
+  106 | 		),
+  107 | 	)
+  108 | }
+  109 | 
+  110 | func newLogicalAssignmentTransformer(opts *transformers.TransformOptions) *transformers.Transformer {
+  111 | 	tx := &logicalAssignmentTransformer{}
+  112 | 	return tx.NewTransformer(tx.visit, opts.Context)
+  113 | }
+```
+
+### Related File: `internal/transformers/estransforms/nullishcoalescing.go` (at 5b653702d0be)
+```
+    1 | package estransforms
+    2 | 
+    3 | import (
+    4 | 	"github.com/microsoft/typescript-go/internal/ast"
+    5 | 	"github.com/microsoft/typescript-go/internal/transformers"
+    6 | )
+    7 | 
+    8 | type nullishCoalescingTransformer struct {
+    9 | 	transformers.Transformer
+   10 | }
+   11 | 
+   12 | func (ch *nullishCoalescingTransformer) visit(node *ast.Node) *ast.Node {
+   13 | 	if node.SubtreeFacts()&ast.SubtreeContainsNullishCoalescing == 0 {
+   14 | 		return node
+   15 | 	}
+   16 | 	switch node.Kind {
+   17 | 	case ast.KindBinaryExpression:
+   18 | 		return ch.visitBinaryExpression(node.AsBinaryExpression())
+   19 | 	default:
+   20 | 		return ch.Visitor().VisitEachChild(node)
+   21 | 	}
+   22 | }
+   23 | 
+   24 | func (ch *nullishCoalescingTransformer) visitBinaryExpression(node *ast.BinaryExpression) *ast.Node {
+   25 | 	switch node.OperatorToken.Kind {
+   26 | 	case ast.KindQuestionQuestionToken:
+   27 | 		left := ch.Visitor().VisitNode(node.Left)
+   28 | 		right := left
+   29 | 		if !transformers.IsSimpleCopiableExpression(left) {
+   30 | 			right = ch.Factory().NewTempVariable()
+   31 | 			ch.EmitContext().AddVariableDeclaration(right)
+   32 | 			left = ch.Factory().NewAssignmentExpression(right, left)
+   33 | 		}
+   34 | 		return ch.Factory().NewConditionalExpression(
+   35 | 			createNotNullCondition(ch.EmitContext(), left, right, false),
+   36 | 			ch.Factory().NewToken(ast.KindQuestionToken),
+   37 | 			right,
+   38 | 			ch.Factory().NewToken(ast.KindColonToken),
+   39 | 			ch.Visitor().VisitNode(node.Right),
+   40 | 		)
+   41 | 	default:
+   42 | 		return ch.Visitor().VisitEachChild(node.AsNode())
+   43 | 	}
+   44 | }
+   45 | 
+   46 | func newNullishCoalescingTransformer(opts *transformers.TransformOptions) *transformers.Transformer {
+   47 | 	tx := &nullishCoalescingTransformer{}
+   48 | 	return tx.NewTransformer(tx.visit, opts.Context)
+   49 | }
+```
+
+### Related File: `internal/transformers/estransforms/optionalcatch.go` (at 5b653702d0be)
+```
+    1 | package estransforms
+    2 | 
+    3 | import (
+    4 | 	"github.com/microsoft/typescript-go/internal/ast"
+    5 | 	"github.com/microsoft/typescript-go/internal/transformers"
+    6 | )
+    7 | 
+    8 | type optionalCatchTransformer struct {
+    9 | 	transformers.Transformer
+   10 | }
+   11 | 
+   12 | func (ch *optionalCatchTransformer) visit(node *ast.Node) *ast.Node {
+   13 | 	if node.SubtreeFacts()&ast.SubtreeContainsMissingCatchClauseVariable == 0 {
+   14 | 		return node
+   15 | 	}
+   16 | 	switch node.Kind {
+   17 | 	case ast.KindCatchClause:
+   18 | 		return ch.visitCatchClause(node.AsCatchClause())
+   19 | 	default:
+   20 | 		return ch.Visitor().VisitEachChild(node)
+   21 | 	}
+   22 | }
+   23 | 
+   24 | func (ch *optionalCatchTransformer) visitCatchClause(node *ast.CatchClause) *ast.Node {
+   25 | 	if node.VariableDeclaration == nil {
+   26 | 		return ch.Factory().NewCatchClause(
+   27 | 			ch.Factory().NewVariableDeclaration(ch.Factory().NewTempVariable(), nil, nil, nil),
+   28 | 			ch.Visitor().Visit(node.Block),
+   29 | 		)
+   30 | 	}
+   31 | 	return ch.Visitor().VisitEachChild(node.AsNode())
+   32 | }
+   33 | 
+   34 | func newOptionalCatchTransformer(opts *transformers.TransformOptions) *transformers.Transformer {
+   35 | 	tx := &optionalCatchTransformer{}
+   36 | 	return tx.NewTransformer(tx.visit, opts.Context)
+   37 | }
+```
+
+### Related File: `internal/transformers/estransforms/optionalchain.go` (at 5b653702d0be)
+```
+    1 | package estransforms
+    2 | 
+    3 | import (
+    4 | 	"github.com/microsoft/typescript-go/internal/ast"
+    5 | 	"github.com/microsoft/typescript-go/internal/debug"
+    6 | 	"github.com/microsoft/typescript-go/internal/printer"
+    7 | 	"github.com/microsoft/typescript-go/internal/transformers"
+    8 | )
+    9 | 
+   10 | type optionalChainTransformer struct {
+   11 | 	transformers.Transformer
+   12 | }
+   13 | 
+   14 | func (ch *optionalChainTransformer) visit(node *ast.Node) *ast.Node {
+   15 | 	if node.SubtreeFacts()&ast.SubtreeContainsOptionalChaining == 0 {
+   16 | 		return node
+   17 | 	}
+   18 | 	switch node.Kind {
+   19 | 	case ast.KindCallExpression:
+   20 | 		return ch.visitCallExpression(node.AsCallExpression(), false)
+   21 | 	case ast.KindPropertyAccessExpression,
+   22 | 		ast.KindElementAccessExpression:
+   23 | 		if node.Flags&ast.NodeFlagsOptionalChain != 0 {
+   24 | 			return ch.visitOptionalExpression(node, false, false)
+   25 | 		}
+   26 | 		return ch.Visitor().VisitEachChild(node)
+   27 | 	case ast.KindDeleteExpression:
+   28 | 		return ch.visitDeleteExpression(node.AsDeleteExpression())
+   29 | 	default:
+   30 | 		return ch.Visitor().VisitEachChild(node)
+   31 | 	}
+   32 | }
+   33 | 
+   34 | func (ch *optionalChainTransformer) visitCallExpression(node *ast.CallExpression, captureThisArg bool) *ast.Node {
+   35 | 	if node.Flags&ast.NodeFlagsOptionalChain != 0 {
+   36 | 		// If `node` is an optional chain, then it is the outermost chain of an optional expression.
+   37 | 		return ch.visitOptionalExpression(node.AsNode(), captureThisArg, false)
+   38 | 	}
+   39 | 	if ast.IsParenthesizedExpression(node.Expression) {
+   40 | 		unwrapped := ast.SkipParentheses(node.Expression)
+   41 | 		if unwrapped.Flags&ast.NodeFlagsOptionalChain != 0 {
+   42 | 			// capture thisArg for calls of parenthesized optional chains like `(foo?.bar)()`
+   43 | 			expression := ch.visitParenthesizedExpression(node.Expression.AsParenthesizedExpression(), true, false)
+   44 | 			args := ch.Visitor().VisitNodes(node.Arguments)
+   45 | 			if ast.IsSyntheticReferenceExpression(expression) {
+   46 | 				res := ch.Factory().NewFunctionCallCall(expression.AsSyntheticReferenceExpression().Expression, expression.AsSyntheticReferenceExpression().ThisArg, args.Nodes)
+   47 | 				res.Loc = node.Loc
+   48 | 				ch.EmitContext().SetOriginal(res, node.AsNode())
+   49 | 				return res
+   50 | 			}
+   51 | 			return ch.Factory().UpdateCallExpression(node, expression, nil /*questionDotToken*/, nil /*typeArguments*/, args, node.Flags)
+   52 | 		}
+   53 | 	}
+   54 | 	return ch.Visitor().VisitEachChild(node.AsNode())
+   55 | }
+   56 | 
+   57 | func (ch *optionalChainTransformer) visitParenthesizedExpression(node *ast.ParenthesizedExpression, captureThisArg bool, isDelete bool) *ast.Node {
+   58 | 	expr := ch.visitNonOptionalExpression(node.Expression, captureThisArg, isDelete)
+   59 | 	if ast.IsSyntheticReferenceExpression(expr) {
+   60 | 		// `(a.b)` -> { expression `((_a = a).b)`, thisArg: `_a` }
+   61 | 		// `(a[b])` -> { expression `((_a = a)[b])`, thisArg: `_a` }
+   62 | 		synth := expr.AsSyntheticReferenceExpression()
+   63 | 		res := ch.Factory().NewSyntheticReferenceExpression(ch.Factory().UpdateParenthesizedExpression(node, synth.Expression), synth.ThisArg)
+   64 | 		ch.EmitContext().SetOriginal(res, node.AsNode())
+   65 | 		return res
+   66 | 	}
+   67 | 	return ch.Factory().UpdateParenthesizedExpression(node, expr)
+   68 | }
+   69 | 
+   70 | func (ch *optionalChainTransformer) visitPropertyOrElementAccessExpression(node *ast.Expression, captureThisArg bool, isDelete bool) *ast.Expression {
+   71 | 	if node.Flags&ast.NodeFlagsOptionalChain != 0 {
+   72 | 		// If `node` is an optional chain, then it is the outermost chain of an optional expression.
+   73 | 		return ch.visitOptionalExpression(node.AsNode(), captureThisArg, isDelete)
+   74 | 	}
+   75 | 	expression := ch.Visitor().VisitNode(node.Expression())
+   76 | 	debug.Assert(expression == nil || !ast.IsSyntheticReferenceExpression(expression))
+   77 | 
+   78 | 	var thisArg *ast.Expression
+   79 | 	if captureThisArg {
+   80 | 		if !transformers.IsSimpleCopiableExpression(expression) {
+   81 | 			thisArg = ch.Factory().NewTempVariable()
+   82 | 			ch.EmitContext().AddVariableDeclaration(thisArg)
+   83 | 			expression = ch.Factory().NewAssignmentExpression(thisArg, expression)
+   84 | 		} else {
+   85 | 			thisArg = expression
+   86 | 		}
+   87 | 	}
+   88 | 
+   89 | 	if node.Kind == ast.KindPropertyAccessExpression {
+   90 | 		p := node.AsPropertyAccessExpression()
+   91 | 		expression = ch.Factory().UpdatePropertyAccessExpression(p, expression, nil /*questionDotToken*/, ch.Visitor().VisitNode(p.Name()), p.Flags)
+   92 | 	} else {
+   93 | 		p := node.AsElementAccessExpression()
+   94 | 		expression = ch.Factory().UpdateElementAccessExpression(p, expression, nil, ch.Visitor().VisitNode(p.AsElementAccessExpression().ArgumentExpression), p.Flags)
+   95 | 	}
+   96 | 
+   97 | 	if thisArg != nil {
+   98 | 		res := ch.Factory().NewSyntheticReferenceExpression(expression, thisArg)
+   99 | 		ch.EmitContext().SetOriginal(res, node.AsNode())
+  100 | 		return res
+  101 | 	}
+  102 | 	return expression
+  103 | }
+  104 | 
+  105 | func (ch *optionalChainTransformer) visitDeleteExpression(node *ast.DeleteExpression) *ast.Node {
+  106 | 	unwrapped := ast.SkipParentheses(node.Expression)
+  107 | 	if unwrapped.Flags&ast.NodeFlagsOptionalChain != 0 {
+  108 | 		return ch.visitNonOptionalExpression(node.Expression, false, true)
+  109 | 	}
+  110 | 	return ch.Visitor().VisitEachChild(node.AsNode())
+  111 | }
+  112 | 
+  113 | func (ch *optionalChainTransformer) visitNonOptionalExpression(node *ast.Expression, captureThisArg bool, isDelete bool) *ast.Expression {
+  114 | 	switch node.Kind {
+  115 | 	case ast.KindParenthesizedExpression:
+  116 | 		return ch.visitParenthesizedExpression(node.AsParenthesizedExpression(), captureThisArg, isDelete)
+  117 | 	case ast.KindElementAccessExpression, ast.KindPropertyAccessExpression:
+  118 | 		return ch.visitPropertyOrElementAccessExpression(node, captureThisArg, isDelete)
+  119 | 	case ast.KindCallExpression:
+  120 | 		return ch.visitCallExpression(node.AsCallExpression(), captureThisArg)
+  121 | 	default:
+  122 | 		return ch.Visitor().VisitNode(node.AsNode())
+  123 | 	}
+  124 | }
+  125 | 
+  126 | type flattenResult struct {
+  127 | 	expression *ast.Expression
+  128 | 	chain      []*ast.Node
+  129 | }
+  130 | 
+  131 | func isNonNullChain(node *ast.Node) bool {
+  132 | 	return ast.IsNonNullExpression(node) && node.Flags&ast.NodeFlagsOptionalChain != 0
+  133 | }
+  134 | 
+  135 | func flattenChain(chain *ast.Node) flattenResult {
+  136 | 	debug.Assert(!isNonNullChain(chain))
+  137 | 	links := []*ast.Node{chain}
+  138 | 	for !ast.IsTaggedTemplateExpression(chain) && chain.QuestionDotToken() == nil {
+  139 | 		chain = ast.SkipPartiallyEmittedExpressions(chain.Expression())
+  140 | 		debug.Assert(!isNonNullChain(chain))
+  141 | 		links = append([]*ast.Node{chain}, links...)
+  142 | 	}
+  143 | 	return flattenResult{chain.Expression(), links}
+  144 | }
+  145 | 
+  146 | func isCallChain(node *ast.Node) bool {
+  147 | 	return ast.IsCallExpression(node) && node.Flags&ast.NodeFlagsOptionalChain != 0
+  148 | }
+  149 | 
+  150 | func (ch *optionalChainTransformer) visitOptionalExpression(node *ast.Node, captureThisArg bool, isDelete bool) *ast.Node {
+  151 | 	r := flattenChain(node)
+  152 | 	expression := r.expression
+  153 | 	chain := r.chain
+  154 | 	left := ch.visitNonOptionalExpression(ast.SkipPartiallyEmittedExpressions(expression), isCallChain(chain[0]), false)
+  155 | 	var leftThisArg *ast.Expression
+  156 | 	capturedLeft := left
+  157 | 	if ast.IsSyntheticReferenceExpression(left) {
+  158 | 		leftThisArg = left.AsSyntheticReferenceExpression().ThisArg
+  159 | 		capturedLeft = left.AsSyntheticReferenceExpression().Expression
+  160 | 	}
+  161 | 	leftExpression := ch.Factory().RestoreOuterExpressions(expression, capturedLeft, ast.OEKPartiallyEmittedExpressions)
+  162 | 	if !transformers.IsSimpleCopiableExpression(capturedLeft) {
+  163 | 		capturedLeft = ch.Factory().NewTempVariable()
+  164 | 		ch.EmitContext().AddVariableDeclaration(capturedLeft)
+  165 | 		leftExpression = ch.Factory().NewAssignmentExpression(capturedLeft, leftExpression)
+  166 | 	}
+  167 | 	rightExpression := capturedLeft
+  168 | 	var thisArg *ast.Expression
+  169 | 
+  170 | 	for i, segment := range chain {
+  171 | 		switch segment.Kind {
+  172 | 		case ast.KindElementAccessExpression, ast.KindPropertyAccessExpression:
+  173 | 			if i == len(chain)-1 && captureThisArg {
+  174 | 				if !transformers.IsSimpleCopiableExpression(rightExpression) {
+  175 | 					thisArg = ch.Factory().NewTempVariable()
+  176 | 					ch.EmitContext().AddVariableDeclaration(thisArg)
+  177 | 					rightExpression = ch.Factory().NewAssignmentExpression(thisArg, rightExpression)
+  178 | 				} else {
+  179 | 					thisArg = rightExpression
+  180 | 				}
+  181 | 			}
+  182 | 			if segment.Kind == ast.KindElementAccessExpression {
+  183 | 				rightExpression = ch.Factory().NewElementAccessExpression(rightExpression, nil, ch.Visitor().VisitNode(segment.AsElementAccessExpression().ArgumentExpression), ast.NodeFlagsNone)
+  184 | 			} else {
+  185 | 				rightExpression = ch.Factory().NewPropertyAccessExpression(rightExpression, nil, ch.Visitor().VisitNode(segment.AsPropertyAccessExpression().Name()), ast.NodeFlagsNone)
+  186 | 			}
+  187 | 		case ast.KindCallExpression:
+  188 | 			if i == 0 && leftThisArg != nil {
+  189 | 				if !ch.EmitContext().HasAutoGenerateInfo(leftThisArg) {
+  190 | 					leftThisArg = leftThisArg.Clone(ch.Factory())
+  191 | 					ch.EmitContext().AddEmitFlags(leftThisArg, printer.EFNoComments)
+  192 | 				}
+  193 | 				callThisArg := leftThisArg
+  194 | 				if leftThisArg.Kind == ast.KindSuperKeyword {
+  195 | 					callThisArg = ch.Factory().NewThisExpression()
+  196 | 				}
+  197 | 				rightExpression = ch.Factory().NewFunctionCallCall(rightExpression, callThisArg, ch.Visitor().VisitNodes(segment.ArgumentList()).Nodes)
+  198 | 			} else {
+  199 | 				rightExpression = ch.Factory().NewCallExpression(
+  200 | 					rightExpression,
+  201 | 					nil,
+  202 | 					nil,
+  203 | 					ch.Visitor().VisitNodes(segment.ArgumentList()),
+  204 | 					ast.NodeFlagsNone,
+  205 | 				)
+  206 | 			}
+  207 | 		}
+  208 | 		ch.EmitContext().SetOriginal(rightExpression, segment)
+  209 | 	}
+  210 | 
+  211 | 	var target *ast.Node
+  212 | 	if isDelete {
+  213 | 		target = ch.Factory().NewConditionalExpression(
+  214 | 			createNotNullCondition(ch.EmitContext(), leftExpression, capturedLeft, true),
+  215 | 			ch.Factory().NewToken(ast.KindQuestionToken),
+  216 | 			ch.Factory().NewTrueExpression(),
+  217 | 			ch.Factory().NewToken(ast.KindColonToken),
+  218 | 			ch.Factory().NewDeleteExpression(rightExpression),
+  219 | 		)
+  220 | 	} else {
+  221 | 		target = ch.Factory().NewConditionalExpression(
+  222 | 			createNotNullCondition(ch.EmitContext(), leftExpression, capturedLeft, true),
+  223 | 			ch.Factory().NewToken(ast.KindQuestionToken),
+  224 | 			ch.Factory().NewVoidZeroExpression(),
+  225 | 			ch.Factory().NewToken(ast.KindColonToken),
+  226 | 			rightExpression,
+  227 | 		)
+  228 | 	}
+  229 | 	target.Loc = node.Loc
+  230 | 	if thisArg != nil {
+  231 | 		target = ch.Factory().NewSyntheticReferenceExpression(target, thisArg)
+  232 | 	}
+  233 | 	ch.EmitContext().SetOriginal(target, node.AsNode())
+  234 | 	return target
+  235 | }
+  236 | 
+  237 | func newOptionalChainTransformer(opts *transformers.TransformOptions) *transformers.Transformer {
+  238 | 	tx := &optionalChainTransformer{}
+  239 | 	return tx.NewTransformer(tx.visit, opts.Context)
+  240 | }
+```
+
+### Related File: `internal/transformers/estransforms/taggedtemplate.go` (at 5b653702d0be)
+```
+    1 | package estransforms
+    2 | 
+    3 | import (
+    4 | 	"strings"
+    5 | 
+    6 | 	"github.com/microsoft/typescript-go/internal/ast"
+    7 | 	"github.com/microsoft/typescript-go/internal/printer"
+    8 | 	"github.com/microsoft/typescript-go/internal/scanner"
+    9 | 	"github.com/microsoft/typescript-go/internal/transformers"
+   10 | )
+   11 | 
+   12 | var newlineNormalizer = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+   13 | 
+   14 | type taggedTemplateTransformer struct {
+   15 | 	transformers.Transformer
+   16 | 	currentSourceFile *ast.SourceFile
+   17 | 
+   18 | 	taggedTemplateStringDeclarations []*ast.Node
+   19 | }
+   20 | 
+   21 | func newTaggedTemplateLiftRestrictionTransformer(opts *transformers.TransformOptions) *transformers.Transformer {
+   22 | 	tx := &taggedTemplateTransformer{}
+   23 | 	return tx.NewTransformer(tx.visit, opts.Context)
+   24 | }
+   25 | 
+   26 | func (tx *taggedTemplateTransformer) visit(node *ast.Node) *ast.Node {
+   27 | 	if node.SubtreeFacts()&ast.SubtreeContainsInvalidTemplateEscape == 0 {
+   28 | 		return node
+   29 | 	}
+   30 | 	switch node.Kind {
+   31 | 	case ast.KindSourceFile:
+   32 | 		return tx.visitSourceFile(node.AsSourceFile())
+   33 | 	case ast.KindTaggedTemplateExpression:
+   34 | 		return tx.visitTaggedTemplateExpression(node.AsTaggedTemplateExpression())
+   35 | 	default:
+   36 | 		return tx.Visitor().VisitEachChild(node)
+   37 | 	}
+   38 | }
+   39 | 
+   40 | func (tx *taggedTemplateTransformer) visitSourceFile(node *ast.SourceFile) *ast.Node {
+   41 | 	tx.currentSourceFile = node
+   42 | 	tx.taggedTemplateStringDeclarations = nil
+   43 | 	visited := tx.Visitor().VisitEachChild(node.AsNode())
+   44 | 
+   45 | 	if len(tx.taggedTemplateStringDeclarations) > 0 {
+   46 | 		visitedSourceFile := visited.AsSourceFile()
+   47 | 		statements := append(visitedSourceFile.Statements.Nodes[:len(visitedSourceFile.Statements.Nodes):len(visitedSourceFile.Statements.Nodes)],
+   48 | 			tx.Factory().NewVariableStatement(
+   49 | 				nil, /*modifiers*/
+   50 | 				tx.Factory().NewVariableDeclarationList(
+   51 | 					tx.Factory().NewNodeList(tx.taggedTemplateStringDeclarations),
+   52 | 					ast.NodeFlagsNone,
+   53 | 				),
+   54 | 			),
+   55 | 		)
+   56 | 		stmtList := tx.Factory().NewNodeList(statements)
+   57 | 		stmtList.Loc = node.Statements.Loc
+   58 | 		visited = tx.Factory().UpdateSourceFile(visitedSourceFile, stmtList, visitedSourceFile.EndOfFileToken)
+   59 | 	}
+   60 | 
+   61 | 	tx.EmitContext().AddEmitHelper(visited, tx.EmitContext().ReadEmitHelpers()...)
+   62 | 	return visited
+   63 | }
+   64 | 
+   65 | func (tx *taggedTemplateTransformer) visitTaggedTemplateExpression(node *ast.TaggedTemplateExpression) *ast.Node {
+   66 | 	return tx.processTaggedTemplateExpression(node)
+   67 | }
+   68 | 
+   69 | func (tx *taggedTemplateTransformer) processTaggedTemplateExpression(node *ast.TaggedTemplateExpression) *ast.Node {
+   70 | 	tag := tx.Visitor().VisitNode(node.Tag)
+   71 | 	template := node.Template
+   72 | 
+   73 | 	if !hasInvalidEscape(template) {
+   74 | 		return tx.Visitor().VisitEachChild(node.AsNode())
+   75 | 	}
+   76 | 
+   77 | 	f := tx.Factory()
+   78 | 
+   79 | 	// Build up the template arguments and the raw and cooked strings for the template.
+   80 | 	templateArguments := []*ast.Node{nil} // placeholder for the template object
+   81 | 	var cookedStrings []*ast.Node
+   82 | 	var rawStrings []*ast.Node
+   83 | 
+   84 | 	if ast.IsNoSubstitutionTemplateLiteral(template) {
+   85 | 		cookedStrings = append(cookedStrings, createTemplateCooked(f, template.TemplateLiteralLikeData()))
+   86 | 		rawStrings = append(rawStrings, getRawLiteral(f, template))
+   87 | 	} else {
+   88 | 		te := template.AsTemplateExpression()
+   89 | 		cookedStrings = append(cookedStrings, createTemplateCooked(f, te.Head.TemplateLiteralLikeData()))
+   90 | 		rawStrings = append(rawStrings, getRawLiteral(f, te.Head))
+   91 | 		for _, span := range te.TemplateSpans.Nodes {
+   92 | 			ts := span.AsTemplateSpan()
+   93 | 			cookedStrings = append(cookedStrings, createTemplateCooked(f, ts.Literal.TemplateLiteralLikeData()))
+   94 | 			rawStrings = append(rawStrings, getRawLiteral(f, ts.Literal))
+   95 | 			templateArguments = append(templateArguments, tx.Visitor().VisitNode(ts.Expression))
+   96 | 		}
+   97 | 	}
+   98 | 
+   99 | 	helperCall := f.NewTemplateObjectHelper(
+  100 | 		f.NewArrayLiteralExpression(f.NewNodeList(cookedStrings), false),
+  101 | 		f.NewArrayLiteralExpression(f.NewNodeList(rawStrings), false),
+  102 | 	)
+  103 | 
+  104 | 	// Create a variable to cache the template object if we're in a module.
+  105 | 	// Do not do this in the global scope, as any variable we currently generate could conflict with
+  106 | 	// variables from outside of the current compilation. In the future, we can revisit this behavior.
+  107 | 	if ast.IsExternalModule(tx.currentSourceFile) {
+  108 | 		tempVar := f.NewUniqueName("templateObject")
+  109 | 		tx.taggedTemplateStringDeclarations = append(tx.taggedTemplateStringDeclarations,
+  110 | 			f.NewVariableDeclaration(tempVar, nil, nil, nil),
+  111 | 		)
+  112 | 		templateArguments[0] = f.NewLogicalORExpression(
+  113 | 			tempVar,
+  114 | 			f.NewAssignmentExpression(tempVar, helperCall),
+  115 | 		)
+  116 | 	} else {
+  117 | 		templateArguments[0] = helperCall
+  118 | 	}
+  119 | 
+  120 | 	call := f.NewCallExpression(tag, nil /*questionDotToken*/, nil /*typeArguments*/, f.NewNodeList(templateArguments), ast.NodeFlagsNone)
+  121 | 	call.Loc = node.Loc
+  122 | 	return call
+  123 | }
+  124 | 
+  125 | func createTemplateCooked(f *printer.NodeFactory, template *ast.TemplateLiteralLikeNodeBase) *ast.Node {
+  126 | 	if template.TemplateFlags&ast.TokenFlagsIsInvalid != 0 {
+  127 | 		return f.NewVoidZeroExpression()
+  128 | 	}
+  129 | 	return f.NewStringLiteral(template.Text, ast.TokenFlagsNone)
+  130 | }
+  131 | 
+  132 | func getRawLiteral(f *printer.NodeFactory, node *ast.Node) *ast.Node {
+  133 | 	text := node.TemplateLiteralLikeData().RawText
+  134 | 	if text == "" {
+  135 | 		text = scanner.GetSourceTextOfNodeFromSourceFile(ast.GetSourceFileOfNode(node), node, false /*includeTrivia*/)
+  136 | 		// text contains the original source, it will also contain quotes ("`"), dollar signs and braces ("${" and "}"),
+  137 | 		// thus we need to remove those characters.
+  138 | 		// First template piece starts with "`", others with "}"
+  139 | 		// Last template piece ends with "`", others with "${"
+  140 | 		isLast := node.Kind == ast.KindNoSubstitutionTemplateLiteral || node.Kind == ast.KindTemplateTail
+  141 | 		endLen := 2
+  142 | 		if isLast {
+  143 | 			endLen = 1
+  144 | 		}
+  145 | 		text = text[1 : len(text)-endLen]
+  146 | 	}
+  147 | 
+  148 | 	// Newline normalization:
+  149 | 	// ES6 Spec 11.8.6.1 - Static Semantics of TV's and TRV's
+  150 | 	// <CR><LF> and <CR> LineTerminatorSequences are normalized to <LF> for both TV and TRV.
+  151 | 	text = newlineNormalizer.Replace(text)
+  152 | 
+  153 | 	result := f.NewStringLiteral(text, ast.TokenFlagsNone)
+  154 | 	result.Loc = node.Loc
+  155 | 	return result
+  156 | }
+  157 | 
+  158 | func hasInvalidEscape(template *ast.Node) bool {
+  159 | 	if ast.IsNoSubstitutionTemplateLiteral(template) {
+  160 | 		return template.TemplateLiteralLikeData().TemplateFlags&ast.TokenFlagsContainsInvalidEscape != 0
+  161 | 	}
+  162 | 	te := template.AsTemplateExpression()
+  163 | 	if te.Head.TemplateLiteralLikeData().TemplateFlags&ast.TokenFlagsContainsInvalidEscape != 0 {
+  164 | 		return true
+  165 | 	}
+  166 | 	for _, span := range te.TemplateSpans.Nodes {
+  167 | 		if span.AsTemplateSpan().Literal.TemplateLiteralLikeData().TemplateFlags&ast.TokenFlagsContainsInvalidEscape != 0 {
+  168 | 			return true
+  169 | 		}
+  170 | 	}
+  171 | 	return false
+  172 | }
+```

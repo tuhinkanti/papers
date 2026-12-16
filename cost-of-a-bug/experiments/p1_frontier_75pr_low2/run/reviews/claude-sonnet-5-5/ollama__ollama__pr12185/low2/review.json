@@ -1,0 +1,34 @@
+{
+ "model": "claude-sonnet-5-5",
+ "instance_id": "ollama__ollama#pr12185",
+ "arm": "low2",
+ "effort": "low",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "ml/backend/ggml/ggml.go",
+   "start_line": 1018,
+   "end_line": 1040,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "Floats() and Ints() read a tensor's data via ggml_get_data when t.sync == nil. Positions are created with ctx.Input().FromIntSlice and are only populated in the backend buffer at compute time, or may live in a backend buffer. Since Causal.StartForward calls batch.Positions.Ints() before compute, this can return nil/empty or stale data. Then curPositions would be empty, curBatchSize would be 0, and the cache would silently mis-index or fail. The unsafe.Slice also aliases the tensor's memory rather than copying it, so later mutations or context frees can corrupt cache metadata that is retained in c.curPositions."
+  },
+  {
+   "path": "runner/ollamarunner/runner.go",
+   "start_line": 1050,
+   "end_line": 1070,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "In reserveWorstCaseGraph, the worst-case batch Outputs is now built with Arange(0, s.parallel, 1, DTypeI32), which is a graph op rather than an input tensor with concrete data. Positions.Ints() in the cache and llama4 (which call Ints() on it) are not guaranteed to return valid data for such tensors. Also, other models previously guarded on len(batch.Outputs) > 0 (gptoss), and that guard was removed, so an empty Outputs tensor with Dim(0) == 0 would now be passed through, and computeBatch divides by Outputs.Dim(0), risking a divide by zero."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 24614,
+ "output_tokens": 576,
+ "reasoning_tokens": 0,
+ "cost_usd_reported": 0.104212,
+ "seconds": 6.8,
+ "missing_usage": false
+}

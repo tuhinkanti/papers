@@ -1,0 +1,45 @@
+{
+ "status": "DELIVERED",
+ "reason": null,
+ "model": "glm-5.3",
+ "reported_model": "glm-5.3",
+ "effort": "low",
+ "transport": "opencode-go-http",
+ "trace_visibility": "exposed",
+ "elapsed_seconds": 17.912,
+ "http_status": 200,
+ "finish_reason": "stop",
+ "input_tokens": 4230,
+ "output_tokens": 1697,
+ "reasoning_tokens": 1201,
+ "cost_usd_reported": 0.0086464,
+ "reasoning_text_chars": 5312,
+ "text": "{\"items\":[{\"id\":\"c2398140bb7dac826\",\"verdict\":\"supported\",\"priority\":\"P3\",\"quote\":\"apiKey: \\\"YOUR_API_KEY\\\",\",\"same\":[\"c2398140bb7dac826\",\"c89dc6ff36fd98926\",\"caa1aae1f3afa3505\"]},{\"id\":\"c4c5e3ca71f2862bd\",\"verdict\":\"supported\",\"priority\":\"P3\",\"quote\":\"| `Using an API key in production is not allowed.`                                         | A web component uses an API key, but the page that embeds it doesn't run on `localhost`.\",\"same\":[\"c4c5e3ca71f2862bd\"]},{\"id\":\"c89dc6ff36fd98926\",\"verdict\":\"supported\",\"priority\":\"P3\",\"quote\":\"apiKey: \\\"YOUR_API_KEY\\\",\",\"same\":[\"c2398140bb7dac826\",\"c89dc6ff36fd98926\",\"caa1aae1f3afa3505\"]},{\"id\":\"c8cab18c7663baeed\",\"verdict\":\"supported\",\"priority\":\"P3\",\"quote\":\"+// [<snippet example>]\\n+import { useState } from \\\"react\\\";\",\"same\":[\"c8cab18c7663baeed\",\"ccb8cad53f9738926\"]},{\"id\":\"c8f78d9e3e112d451\",\"verdict\":\"supported\",\"priority\":\"P3\",\"quote\":\"const [path, setPath] = useState(\\\"store-explorer/orders\\\");\",\"same\":[\"c8f78d9e3e112d451\"]},{\"id\":\"caa1aae1f3afa3505\",\"verdict\":\"supported\",\"priority\":\"P3\",\"quote\":\"apiKey: \\\"YOUR_API_KEY\\\",\",\"same\":[\"c2398140bb7dac826\",\"c89dc6ff36fd98926\",\"caa1aae1f3afa3505\"]},{\"id\":\"ccb8cad53f9738926\",\"verdict\":\"supported\",\"priority\":\"P3\",\"quote\":\"+// [<snippet example>]\\n+import { useState } from \\\"react\\\";\",\"same\":[\"c8cab18c7663baeed\",\"ccb8cad53f9738926\"]}]}",
+ "reasoning_text": "Assess each comment.\n\nc2398140, c89dc6ff, caa1aae1: API key in client-side docs snippet. This is a docs example with placeholder \"YOUR_API_KEY\"; docs say localhost-only, replace with SSO before shipping. Is it a defect? The diff puts apiKey in snippet \u2014 but docs explicitly say try on your computer only. The key is a placeholder; the concern about exposure in bundle is speculative; not a concrete introduced defect with matching quote? The pattern does tell readers to put apiKey in client code, which is inherently exposed \u2014 but the restriction (server-side localhost check on origin) means it only works on localhost. Defenders can argue it's a genuine security-anti-pattern documented without warning. Audit standards: \"supported requires concrete introduced defect.\" Docs guidance telling users to embed an API key client-side even locally is a real security weakness? It's localhost-only, key works only when page on localhost, so even if leaked, a stolen key used elsewhere... but the key works at API level regardless of page origin? The origin check is on the embed; a stolen API key could be used directly against the Metabase API. So exposure risk is real. But is this a \"defect\" in the diff? It's documentation of a new product feature. These three comments describe the same underlying concern. I'd rate them as suggestion at best: the docs do warn to replace before ship, and restrict to localhost. There's no concrete defect introduced; snippet is placeholder. I'll say \"suggestion\" \u2014 but verdicts allowed: supported, insufficient, suggestion, contradicted. These are suggestions (improvement advice), not proven defects. P3? Grade only supported defects. I'll mark them suggestion with no priority, same list across the three.\n\nc4c5e3ca: troubleshooting says \"doesn't run on `localhost`\" while setup says localhost/127.0.0.1/[::1]. Quote from diff: \"| `Using an API key in production is not allowed.` | A web component uses an API key, but the page that embeds it doesn't run on `localhost`.\" Indeed inconsistent with earlier line \"An API key works only when the page that embeds the data app runs on `localhost`, `127.0.0.1`, or `[::1]`.\" Doc inaccuracy \u2014 supported (P3, docs defect).\n\nc8cab18c and ccb8cad53: marker moved below SDK imports so example snippet no longer includes SDK imports. Quote: `+// [<snippet example>]` placed after import block. Indeed the snippet region now starts after imports. Is this a defect? The example snippet excludes the imports \u2014 that could be intentional? Previously marker was above imports, so example included imports. Now example includes useState import only. The doc usage? The md doesn't include \"example\" snippet in this diff shown... The example snippet include isn't shown in the md diff (web component example maybe elsewhere). Still, moving the marker means the rendered example loses SDK imports \u2014 concrete defect for docs copying. Supported, P3. c8cab18c also claims useState import missing... wait c8cab18c says example starts at useState import and omits SDK imports \u2014 correct. ccb8cad53 says the same: useState inside example, SDK imports outside. Same underlying defect \u2192 same group.\n\nc8f78d9e: path-sync snippet uses useState but its marker block doesn't include the import. The path-sync snippet lines 30-40 don't include import. So copied snippet missing import. Supported, P3? It's a docs example. Yes supported (incomplete snippet). But note comment claims import is \"at line 8\" \u2014 line 7 in diff. Fine. Verdict supported, P3. Does c8f78d9e share underlying defect with c8cab18c group? Different: that's about example snippet; this is path-sync snippet missing useState. Distinct. Though c8cab18c mentions \"useState import should be placed inside or next to that snippet\" \u2014 overlapping suggestion, but the reported defects differ. Keep separate.\n\nSame lists: security trio [c2398140, c89dc6ff, caa1aae1]; import marker duo [c8cab18c, ccb8cad53]; c4c5e3ca alone; c8f78d9e alone.\n\nFor security trio: should I support? The diff introduces docs encouraging client-side API key with only placeholder and localhost constraint. The key can be exfiltrated and used directly against API regardless of origin check? Actually the localhost check happens in SDK client-side? \"The embed doesn't load the data app\" \u2014 client-side check. If client-side, trivially bypassed; the key then works anywhere \u2192 real exposure. But we can't verify enforcement from diff. The comments themselves note enforcement unshown. That's speculative about code not in the diff; documentation pattern is at minimum a security concern. I'll grade \"suggestion\" P\u2014no, only supported get priorities. Hmm but if enforcement is server-side, still key leaked grants API access. Docs don't warn key is visible in bundle \u2014 a genuine omission. I'll call it supported? Standards for docs security review: exposing credential pattern without warning. The doc says \"Before you ship, replace the key with SSO\" \u2014 implies key shouldn't ship but doesn't warn it's visible even in dev to anyone visiting localhost (trivial). I'll mark supported P3 (docs-level security guidance weakness). Actually P2? It could lead developers to leak credentials. Severity high claimed. It's documentation; defect is real if copied. I'll go P3, docs improvement.\n\nQuote for trio: `apiKey: \"YOUR_API_KEY\",`.",
+ "usage_raw": {
+  "prompt_tokens": 4230,
+  "completion_tokens": 1697,
+  "total_tokens": 5927,
+  "prompt_tokens_details": {
+   "cached_tokens": 4160
+  },
+  "completion_tokens_details": {
+   "reasoning_tokens": 1201
+  },
+  "cost": 0,
+  "opencode": {
+   "billing_source": "go",
+   "list_cost": 0.0086464,
+   "allowance": 0.00259392,
+   "tokens": {
+    "input": 70,
+    "output": 1697,
+    "reasoning": 1201,
+    "cache_read": 4160,
+    "cache_write_5m": 0,
+    "cache_write_1h": 0
+   }
+  }
+ },
+ "recorded_at": "2026-12-15T17:50:00.439666Z"
+}

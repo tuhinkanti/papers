@@ -1,0 +1,53 @@
+{
+  "cost_usd_reported": 0.05637319999999999,
+  "effort": "high",
+  "elapsed_seconds": 24.97,
+  "input_tokens": 114404,
+  "model": "claude-sonnet-5-5",
+  "num_turns": 1,
+  "output_tokens": 3475,
+  "reason": null,
+  "reasoning_text": "",
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 1599,
+  "recorded_at": "2026-12-01T07:03:30.328428Z",
+  "reported_model": "claude-sonnet-5-5",
+  "status": "DELIVERED",
+  "text": "```json\n{\"findings\": [{\"path\": \"vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py\", \"start_line\": 89, \"end_line\": 96, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"The supported-scheme list only has bf16-scale group keys with GroupShape(1,128), (1,64), (1,32) and (1,-1). For channel-wise checkpoints (group_size=-1), the method builds `QuantKey(int8, ScaleDesc(float32, static, GroupShape(-1,1)))`, which matches none of these entries. Group sizes such as 256 build GroupShape(1,256), which does not equal the generic (1,-1) key either. In both cases `select_w4a8_int8_moe_backend` raises in `__init__`. Before this PR, channel-wise and other group-size models loaded and ran, so this is a regression.\"}, {\"path\": \"vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py\", \"start_line\": 210, \"end_line\": 214, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"`group_size` is inferred from `quant_config.is_per_act_token` and `block_shape`. For channel-wise quantization, `make_w4a8_int8_moe_quant_config` sets the a1 shape to GroupShape(-1,1), not the per-token shape (1,-1). So `is_per_act_token` is False and `group_size` becomes `block_shape[1] == 1` (or the assert fails if `block_shape` is None). The kernel needs -1 for channel-wise weights. The old code passed `layer.group_size` directly, so this inference is fragile and wrong for the channel-wise case.\"}, {\"path\": \"vllm/model_executor/layers/fused_moe/oracle/w4a8_int8.py\", \"start_line\": 180, \"end_line\": 188, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"This assigns the weight quantization group shape to the activation descriptors `_a1`/`_a2`, even though activations are unquantized and per-token-quantized inside the kernel. Helpers such as `is_per_act_token`/`block_shape`, and the prepare/finalize logic, then read meaningless activation metadata. That is why the expert's `group_size` derivation goes wrong for channel-wise weights.\"}, {\"path\": \"vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py\", \"start_line\": 180, \"end_line\": 201, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"`renormalize` now comes only from `moe_config.routing_method`, not from the layer's `renormalize` flag used before. Grouped top-k is also enabled whenever `num_expert_group` is set, but `_supports_routing_method` only accepts Default/Renormalize/RenormalizeNaive. Models that used `use_grouped_topk` or other routing methods worked before and are now rejected at backend selection. Routing semantics can also change if Default does not line up with the layer's old renormalize setting.\"}, {\"path\": \"tests/kernels/moe/test_cpu_int4_moe.py\", \"start_line\": 268, \"end_line\": 285, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"The test calls the kernel with `activation_kind=1` (SwiGLU_Ug, i.e. SiLU(u)*g on swapped halves). The reference `_silu_and_mul` computes SiLU(first half) * second half, which corresponds to kind 0 or 2 (SiLU). The reference and the kernel compute different activations, so the comparison either fails or does not test the production SILU path (kind 2).\"}, {\"path\": \"tests/kernels/moe/test_cpu_int4_moe.py\", \"start_line\": 160, \"end_line\": 179, \"side\": \"right\", \"category\": \"Performance\", \"severity\": \"medium\", \"comment\": \"The reference weights are dequantized element by element in triple-nested Python loops. For configurations like (N=768, K=2048, E=16), that is about 75M Python-level tensor index operations per parametrized case, repeated across 4 token counts and 2 seeds. The suite would take hours. A vectorized dequantization (e.g. `repeat_interleave` of scales times weights) is needed.\"}, {\"path\": \"tests/kernels/moe/test_cpu_int4_moe.py\", \"start_line\": 168, \"end_line\": 179, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"low\", \"comment\": \"When `has_bias` is set, the reference dequantization adds the bias to every weight element instead of to the matmul output. That is mathematically wrong; it only goes unnoticed because every test passes `has_bias=False`.\"}, {\"path\": \"vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a8_int8.py\", \"start_line\": 310, \"end_line\": 332, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"low\", \"comment\": \"This adds a modular `apply` path that calls `self.moe_kernel.apply` with precomputed `topk_weights`/`topk_ids`. However, the only expert class, `CPUExpertsInt4`, is a `FusedMoEExpertsMonolithic` that takes `router_logits`, so this path cannot work. It also removes the explicit `is_monolithic` override, while `apply_monolithic` now asserts `self.is_monolithic`.\"}]}\n```",
+  "trace_visibility": "hidden_provider_reported",
+  "transport": "claude-isolated-cli-v1",
+  "usage_raw": {
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 2610,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "cache_creation_input_tokens": 2610,
+    "cache_read_input_tokens": 111792,
+    "fallback_credit": null,
+    "inference_geo": "global",
+    "input_tokens": 2,
+    "iterations": [
+      {
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 2610,
+          "ephemeral_5m_input_tokens": 0
+        },
+        "cache_creation_input_tokens": 2610,
+        "cache_read_input_tokens": 111792,
+        "input_tokens": 2,
+        "output_tokens": 3475,
+        "type": "message"
+      }
+    ],
+    "output_tokens": 3475,
+    "output_tokens_details": {
+      "thinking_tokens": 1599
+    },
+    "server_tool_use": {
+      "web_fetch_requests": 0,
+      "web_search_requests": 0
+    },
+    "service_tier": "standard",
+    "speed": "standard"
+  }
+}

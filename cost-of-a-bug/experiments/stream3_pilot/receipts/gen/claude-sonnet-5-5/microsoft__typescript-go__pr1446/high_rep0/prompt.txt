@@ -1,0 +1,1240 @@
+Review the following Pull Request packet and return ONLY the JSON findings object.
+
+# Pull Request Under Review
+- Repository: microsoft/typescript-go
+- Language: Go
+- PR Number: #1446
+- Title: Adding manual tests list
+- Base Commit: a9efe52c52001ea5b49d2ae8d7b0fa32ec8339f3
+- Review Commit: 892b4a3f6b701352047ceb019fc0683ab1146bb3
+
+## Unified Diff
+```diff
+diff --git a/internal/fourslash/_scripts/convertFourslash.mts b/internal/fourslash/_scripts/convertFourslash.mts
+index 1a77d94d9..495f9b0f7 100644
+--- a/internal/fourslash/_scripts/convertFourslash.mts
++++ b/internal/fourslash/_scripts/convertFourslash.mts
+@@ -10,9 +10,11 @@ const stradaFourslashPath = path.resolve(import.meta.dirname, "../", "../", "../
+ let inputFileSet: Set<string> | undefined;
+ 
+ const failingTestsPath = path.join(import.meta.dirname, "failingTests.txt");
++const manualTestsPath = path.join(import.meta.dirname, "manualTests.txt");
+ const helperFilePath = path.join(import.meta.dirname, "../", "tests", "util_test.go");
+ 
+ const outputDir = path.join(import.meta.dirname, "../", "tests", "gen");
++const manualOutputDir = path.join(import.meta.dirname, "../", "tests", "manual");
+ 
+ const unparsedFiles: string[] = [];
+ 
+@@ -21,6 +23,11 @@ function getFailingTests(): Set<string> {
+     return new Set(failingTestsList);
+ }
+ 
++function getManualTests(): Set<string> {
++    const manualTestsList = fs.readFileSync(manualTestsPath, "utf-8").split("\n").map(line => line.trim()).filter(line => line.length > 0);
++    return new Set(manualTestsList);
++}
++
+ export function main() {
+     const args = process.argv.slice(2);
+     const inputFilesPath = args[0];
+@@ -34,15 +41,16 @@ export function main() {
+ 
+     fs.rmSync(outputDir, { recursive: true, force: true });
+     fs.mkdirSync(outputDir, { recursive: true });
++    fs.mkdirSync(manualOutputDir, { recursive: true });
+ 
+     generateHelperFile();
+-    parseTypeScriptFiles(getFailingTests(), stradaFourslashPath);
++    parseTypeScriptFiles(getFailingTests(), getManualTests(), stradaFourslashPath);
+     console.log(unparsedFiles.join("\n"));
+     const gofmt = which.sync("go");
+     cp.execFileSync(gofmt, ["tool", "mvdan.cc/gofumpt", "-lang=go1.24", "-w", outputDir]);
+ }
+ 
+-function parseTypeScriptFiles(failingTests: Set<string>, folder: string): void {
++function parseTypeScriptFiles(failingTests: Set<string>, manualTests: Set<string>, folder: string): void {
+     const files = fs.readdirSync(folder);
+ 
+     files.forEach(file => {
+@@ -53,15 +61,22 @@ function parseTypeScriptFiles(failingTests: Set<string>, folder: string): void {
+         }
+ 
+         if (stat.isDirectory()) {
+-            parseTypeScriptFiles(failingTests, filePath);
++            parseTypeScriptFiles(failingTests, manualTests, filePath);
+         }
+         else if (file.endsWith(".ts")) {
+             const content = fs.readFileSync(filePath, "utf-8");
+             const test = parseFileContent(file, content);
+             if (test) {
++                const testName = test.name[0].toUpperCase() + test.name.substring(1);
++                // Skip generation if test is in manual tests list
++                if (manualTests.has(testName)) {
++                    return;
++                }
+                 const testContent = generateGoTest(failingTests, test);
+-                const testPath = path.join(outputDir, `${test.name}_test.go`);
+-                fs.writeFileSync(testPath, testContent, "utf-8");
++                if (testContent) {
++                    const testPath = path.join(outputDir, `${test.name}_test.go`);
++                    fs.writeFileSync(testPath, testContent, "utf-8");
++                }
+             }
+         }
+     });
+diff --git a/internal/fourslash/_scripts/makeManual.mts b/internal/fourslash/_scripts/makeManual.mts
+new file mode 100644
+index 000000000..25da34eca
+--- /dev/null
++++ b/internal/fourslash/_scripts/makeManual.mts
+@@ -0,0 +1,45 @@
++import * as fs from "fs";
++import * as path from "path";
++
++const scriptsDir = import.meta.dirname;
++const manualTestsPath = path.join(scriptsDir, "manualTests.txt");
++const genDir = path.join(scriptsDir, "../", "tests", "gen");
++const manualDir = path.join(scriptsDir, "../", "tests", "manual");
++
++function main() {
++    const args = process.argv.slice(2);
++
++    if (args.length === 0) {
++        process.exit(1);
++    }
++
++    const testName = args[0];
++    const testFileName = testName;
++    const genTestFile = path.join(genDir, `${testFileName}`);
++    if (!fs.existsSync(genTestFile)) {
++        console.error(`Test file not found: ${genTestFile}`);
++        console.error("Make sure the test exists in the gen directory first.");
++        process.exit(1);
++    }
++
++    if (!fs.existsSync(manualDir)) {
++        fs.mkdirSync(manualDir, { recursive: true });
++    }
++
++    const manualTestFile = path.join(manualDir, path.basename(genTestFile));
++    fs.renameSync(genTestFile, manualTestFile);
++
++    let manualTests: string[] = [];
++    if (fs.existsSync(manualTestsPath)) {
++        const content = fs.readFileSync(manualTestsPath, "utf-8");
++        manualTests = content.split("\n").map(line => line.trim()).filter(line => line.length > 0);
++    }
++
++    if (!manualTests.includes(testName)) {
++        manualTests.push(testName);
++        manualTests.sort();
++        fs.writeFileSync(manualTestsPath, [...manualTests, ""].join("\n"), "utf-8");
++    }
++}
++
++main();
+diff --git a/package.json b/package.json
+index 7fdd9fcac..53589fd5e 100644
+--- a/package.json
++++ b/package.json
+@@ -29,7 +29,8 @@
+         "extension:watch": "npm run -w _extension watch",
+         "node": "node --no-warnings --conditions @typescript/source",
+         "convertfourslash": "node --experimental-strip-types --no-warnings internal/fourslash/_scripts/convertFourslash.mts",
+-        "updatefailing": "node --experimental-strip-types --no-warnings internal/fourslash/_scripts/updateFailing.mts"
++        "updatefailing": "node --experimental-strip-types --no-warnings internal/fourslash/_scripts/updateFailing.mts",
++        "makemanual": "node --experimental-strip-types --no-warnings internal/fourslash/_scripts/makeManual.mts"
+     },
+     "workspaces": [
+         "./_extension",
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `internal/fourslash/_scripts/convertFourslash.mts` (at 892b4a3f6b70)
+```
+    1 | import * as cp from "child_process";
+    2 | import * as fs from "fs";
+    3 | import * as path from "path";
+    4 | import * as ts from "typescript";
+    5 | import * as url from "url";
+    6 | import which from "which";
+    7 | 
+    8 | const stradaFourslashPath = path.resolve(import.meta.dirname, "../", "../", "../", "_submodules", "TypeScript", "tests", "cases", "fourslash");
+    9 | 
+   10 | let inputFileSet: Set<string> | undefined;
+   11 | 
+   12 | const failingTestsPath = path.join(import.meta.dirname, "failingTests.txt");
+   13 | const manualTestsPath = path.join(import.meta.dirname, "manualTests.txt");
+   14 | const helperFilePath = path.join(import.meta.dirname, "../", "tests", "util_test.go");
+   15 | 
+   16 | const outputDir = path.join(import.meta.dirname, "../", "tests", "gen");
+   17 | const manualOutputDir = path.join(import.meta.dirname, "../", "tests", "manual");
+   18 | 
+   19 | const unparsedFiles: string[] = [];
+   20 | 
+   21 | function getFailingTests(): Set<string> {
+   22 |     const failingTestsList = fs.readFileSync(failingTestsPath, "utf-8").split("\n").map(line => line.trim().substring(4)).filter(line => line.length > 0);
+   23 |     return new Set(failingTestsList);
+   24 | }
+   25 | 
+   26 | function getManualTests(): Set<string> {
+   27 |     const manualTestsList = fs.readFileSync(manualTestsPath, "utf-8").split("\n").map(line => line.trim()).filter(line => line.length > 0);
+   28 |     return new Set(manualTestsList);
+   29 | }
+   30 | 
+   31 | export function main() {
+   32 |     const args = process.argv.slice(2);
+   33 |     const inputFilesPath = args[0];
+   34 |     if (inputFilesPath) {
+   35 |         const inputFiles = fs.readFileSync(inputFilesPath, "utf-8")
+   36 |             .split("\n").map(line => line.trim())
+   37 |             .filter(line => line.length > 0)
+   38 |             .map(line => path.basename(line));
+   39 |         inputFileSet = new Set(inputFiles);
+   40 |     }
+   41 | 
+   42 |     fs.rmSync(outputDir, { recursive: true, force: true });
+   43 |     fs.mkdirSync(outputDir, { recursive: true });
+   44 |     fs.mkdirSync(manualOutputDir, { recursive: true });
+   45 | 
+   46 |     generateHelperFile();
+   47 |     parseTypeScriptFiles(getFailingTests(), getManualTests(), stradaFourslashPath);
+   48 |     console.log(unparsedFiles.join("\n"));
+   49 |     const gofmt = which.sync("go");
+   50 |     cp.execFileSync(gofmt, ["tool", "mvdan.cc/gofumpt", "-lang=go1.24", "-w", outputDir]);
+   51 | }
+   52 | 
+   53 | function parseTypeScriptFiles(failingTests: Set<string>, manualTests: Set<string>, folder: string): void {
+   54 |     const files = fs.readdirSync(folder);
+   55 | 
+   56 |     files.forEach(file => {
+   57 |         const filePath = path.join(folder, file);
+   58 |         const stat = fs.statSync(filePath);
+   59 |         if (inputFileSet && !inputFileSet.has(file)) {
+   60 |             return;
+   61 |         }
+   62 | 
+   63 |         if (stat.isDirectory()) {
+   64 |             parseTypeScriptFiles(failingTests, manualTests, filePath);
+   65 |         }
+   66 |         else if (file.endsWith(".ts")) {
+   67 |             const content = fs.readFileSync(filePath, "utf-8");
+   68 |             const test = parseFileContent(file, content);
+   69 |             if (test) {
+   70 |                 const testName = test.name[0].toUpperCase() + test.name.substring(1);
+   71 |                 // Skip generation if test is in manual tests list
+   72 |                 if (manualTests.has(testName)) {
+   73 |                     return;
+   74 |                 }
+   75 |                 const testContent = generateGoTest(failingTests, test);
+   76 |                 if (testContent) {
+   77 |                     const testPath = path.join(outputDir, `${test.name}_test.go`);
+   78 |                     fs.writeFileSync(testPath, testContent, "utf-8");
+   79 |                 }
+   80 |             }
+   81 |         }
+   82 |     });
+   83 | }
+   84 | 
+   85 | function parseFileContent(filename: string, content: string): GoTest | undefined {
+   86 |     console.error(`Parsing file: ${filename}`);
+   87 |     const sourceFile = ts.createSourceFile("temp.ts", content, ts.ScriptTarget.Latest, true /*setParentNodes*/);
+   88 |     const statements = sourceFile.statements;
+   89 |     const goTest: GoTest = {
+   90 |         name: filename.replace(".ts", "").replace(".", ""),
+   91 |         content: getTestInput(content),
+   92 |         commands: [],
+   93 |     };
+   94 |     for (const statement of statements) {
+   95 |         const result = parseFourslashStatement(statement);
+   96 |         if (!result) {
+   97 |             unparsedFiles.push(filename);
+   98 |             return undefined;
+   99 |         }
+  100 |         else {
+  101 |             goTest.commands.push(...result);
+  102 |         }
+  103 |     }
+  104 |     return goTest;
+  105 | }
+  106 | 
+  107 | function getTestInput(content: string): string {
+  108 |     const lines = content.split("\n");
+  109 |     let testInput: string[] = [];
+  110 |     for (const line of lines) {
+  111 |         let newLine = "";
+  112 |         if (line.startsWith("////")) {
+  113 |             const parts = line.substring(4).split("`");
+  114 |             for (let i = 0; i < parts.length; i++) {
+  115 |                 if (i > 0) {
+  116 |                     newLine += `\` + "\`" + \``;
+  117 |                 }
+  118 |                 newLine += parts[i];
+  119 |             }
+  120 |             testInput.push(newLine);
+  121 |         }
+  122 |         else if (line.startsWith("// @") || line.startsWith("//@")) {
+  123 |             testInput.push(line);
+  124 |         }
+  125 |         // !!! preserve non-input comments?
+  126 |     }
+  127 | 
+  128 |     // chomp leading spaces
+  129 |     if (!testInput.some(line => line.length != 0 && !line.startsWith(" ") && !line.startsWith("// "))) {
+  130 |         testInput = testInput.map(line => {
+  131 |             if (line.startsWith(" ")) return line.substring(1);
+  132 |             return line;
+  133 |         });
+  134 |     }
+  135 |     return `\`${testInput.join("\n")}\``;
+  136 | }
+  137 | 
+  138 | /**
+  139 |  * Parses a Strada fourslash statement and returns the corresponding Corsa commands.
+  140 |  * @returns an array of commands if the statement is a valid fourslash command, or `false` if the statement could not be parsed.
+  141 |  */
+  142 | function parseFourslashStatement(statement: ts.Statement): Cmd[] | undefined {
+  143 |     if (ts.isVariableStatement(statement)) {
+  144 |         // variable declarations (for ranges and markers), e.g. `const range = test.ranges()[0];`
+  145 |         return [];
+  146 |     }
+  147 |     else if (ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)) {
+  148 |         const callExpression = statement.expression;
+  149 |         if (!ts.isPropertyAccessExpression(callExpression.expression)) {
+  150 |             console.error(`Expected property access expression, got ${callExpression.expression.getText()}`);
+  151 |             return undefined;
+  152 |         }
+  153 |         const namespace = callExpression.expression.expression;
+  154 |         const func = callExpression.expression.name;
+  155 |         if (!ts.isIdentifier(namespace) || !ts.isIdentifier(func)) {
+  156 |             console.error(`Expected identifiers for namespace and function, got ${namespace.getText()} and ${func.getText()}`);
+  157 |             return undefined;
+  158 |         }
+  159 |         // `verify.(...)`
+  160 |         if (namespace.text === "verify") {
+  161 |             switch (func.text) {
+  162 |                 case "completions":
+  163 |                     // `verify.completions(...)`
+  164 |                     return parseVerifyCompletionsArgs(callExpression.arguments);
+  165 |                 case "baselineFindAllReferences":
+  166 |                     // `verify.baselineFindAllReferences(...)`
+  167 |                     return [parseBaselineFindAllReferencesArgs(callExpression.arguments)];
+  168 |                 case "baselineGoToDefinition":
+  169 |                 case "baselineGetDefinitionAtPosition":
+  170 |                     // Both of these take the same arguments, but differ in that...
+  171 |                     //  - `verify.baselineGoToDefinition(...)` called getDefinitionAndBoundSpan
+  172 |                     //  - `verify.baselineGetDefinitionAtPosition(...)` called getDefinitionAtPosition
+  173 |                     // LSP doesn't have two separate commands though. It's unclear how we would model bound spans though.
+  174 |                     return [parseBaselineGoToDefinitionArgs(callExpression.arguments)];
+  175 |             }
+  176 |         }
+  177 |         // `goTo....`
+  178 |         if (namespace.text === "goTo") {
+  179 |             return parseGoToArgs(callExpression.arguments, func.text);
+  180 |         }
+  181 |         // `edit....`
+  182 |         if (namespace.text === "edit") {
+  183 |             const result = parseEditStatement(func.text, callExpression.arguments);
+  184 |             if (!result) {
+  185 |                 return undefined;
+  186 |             }
+  187 |             return [result];
+  188 |         }
+  189 |         // !!! other fourslash commands
+  190 |     }
+  191 |     console.error(`Unrecognized fourslash statement: ${statement.getText()}`);
+  192 |     return undefined;
+  193 | }
+  194 | 
+  195 | function parseEditStatement(funcName: string, args: readonly ts.Expression[]): EditCmd | undefined {
+  196 |     switch (funcName) {
+  197 |         case "insert":
+  198 |         case "paste":
+  199 |         case "insertLine":
+  200 |             if (args.length !== 1 || !ts.isStringLiteralLike(args[0])) {
+  201 |                 console.error(`Expected a single string literal argument in edit.${funcName}, got ${args.map(arg => arg.getText()).join(", ")}`);
+  202 |                 return undefined;
+  203 |             }
+  204 |             return {
+  205 |                 kind: "edit",
+  206 |                 goStatement: `f.${funcName.charAt(0).toUpperCase() + funcName.slice(1)}(t, ${getGoStringLiteral(args[0].text)})`,
+  207 |             };
+  208 |         case "replaceLine":
+  209 |             if (args.length !== 2 || !ts.isNumericLiteral(args[0]) || !ts.isStringLiteral(args[1])) {
+  210 |                 console.error(`Expected a single string literal argument in edit.insert, got ${args.map(arg => arg.getText()).join(", ")}`);
+  211 |                 return undefined;
+  212 |             }
+  213 |             return {
+  214 |                 kind: "edit",
+  215 |                 goStatement: `f.ReplaceLine(t, ${args[0].text}, ${getGoStringLiteral(args[1].text)})`,
+  216 |             };
+  217 |         case "backspace":
+  218 |             const arg = args[0];
+  219 |             if (arg) {
+  220 |                 if (!ts.isNumericLiteral(arg)) {
+  221 |                     console.error(`Expected numeric literal argument in edit.backspace, got ${arg.getText()}`);
+  222 |                     return undefined;
+  223 |                 }
+  224 |                 return {
+  225 |                     kind: "edit",
+  226 |                     goStatement: `f.Backspace(t, ${arg.text})`,
+  227 |                 };
+  228 |             }
+  229 |             return {
+  230 |                 kind: "edit",
+  231 |                 goStatement: `f.Backspace(t, 1)`,
+  232 |             };
+  233 |         default:
+  234 |             console.error(`Unrecognized edit function: ${funcName}`);
+  235 |             return undefined;
+  236 |     }
+  237 | }
+  238 | 
+  239 | function getGoStringLiteral(text: string): string {
+  240 |     return `${JSON.stringify(text)}`;
+  241 | }
+  242 | 
+  243 | function parseGoToArgs(args: readonly ts.Expression[], funcName: string): GoToCmd[] | undefined {
+  244 |     switch (funcName) {
+  245 |         case "marker":
+  246 |             const arg = args[0];
+  247 |             if (arg === undefined) {
+  248 |                 return [{
+  249 |                     kind: "goTo",
+  250 |                     funcName: "marker",
+  251 |                     args: [`""`],
+  252 |                 }];
+  253 |             }
+  254 |             if (!ts.isStringLiteral(arg)) {
+  255 |                 console.error(`Unrecognized argument in goTo.marker: ${arg.getText()}`);
+  256 |                 return undefined;
+  257 |             }
+  258 |             return [{
+  259 |                 kind: "goTo",
+  260 |                 funcName: "marker",
+  261 |                 args: [getGoStringLiteral(arg.text)],
+  262 |             }];
+  263 |         case "file":
+  264 |             if (args.length !== 1) {
+  265 |                 console.error(`Expected a single argument in goTo.file, got ${args.map(arg => arg.getText()).join(", ")}`);
+  266 |                 return undefined;
+  267 |             }
+  268 |             if (ts.isStringLiteral(args[0])) {
+  269 |                 return [{
+  270 |                     kind: "goTo",
+  271 |                     funcName: "file",
+  272 |                     args: [getGoStringLiteral(args[0].text)],
+  273 |                 }];
+  274 |             }
+  275 |             else if (ts.isNumericLiteral(args[0])) {
+  276 |                 return [{
+  277 |                     kind: "goTo",
+  278 |                     funcName: "fileNumber",
+  279 |                     args: [args[0].text],
+  280 |                 }];
+  281 |             }
+  282 |             console.error(`Expected string or number literal argument in goTo.file, got ${args[0].getText()}`);
+  283 |             return undefined;
+  284 |         case "position":
+  285 |             if (args.length !== 1 || !ts.isNumericLiteral(args[0])) {
+  286 |                 console.error(`Expected a single numeric literal argument in goTo.position, got ${args.map(arg => arg.getText()).join(", ")}`);
+  287 |                 return undefined;
+  288 |             }
+  289 |             return [{
+  290 |                 kind: "goTo",
+  291 |                 funcName: "position",
+  292 |                 args: [`${args[0].text}`],
+  293 |             }];
+  294 |         case "eof":
+  295 |             return [{
+  296 |                 kind: "goTo",
+  297 |                 funcName: "EOF",
+  298 |                 args: [],
+  299 |             }];
+  300 |         case "bof":
+  301 |             return [{
+  302 |                 kind: "goTo",
+  303 |                 funcName: "BOF",
+  304 |                 args: [],
+  305 |             }];
+  306 |         case "select":
+  307 |             if (args.length !== 2 || !ts.isStringLiteral(args[0]) || !ts.isStringLiteral(args[1])) {
+  308 |                 console.error(`Expected two string literal arguments in goTo.select, got ${args.map(arg => arg.getText()).join(", ")}`);
+  309 |                 return undefined;
+  310 |             }
+  311 |             return [{
+  312 |                 kind: "goTo",
+  313 |                 funcName: "select",
+  314 |                 args: [getGoStringLiteral(args[0].text), getGoStringLiteral(args[1].text)],
+  315 |             }];
+  316 |         default:
+  317 |             console.error(`Unrecognized goTo function: ${funcName}`);
+  318 |             return undefined;
+  319 |     }
+  320 | }
+  321 | 
+  322 | function parseVerifyCompletionsArgs(args: readonly ts.Expression[]): VerifyCompletionsCmd[] | undefined {
+  323 |     const cmds = [];
+  324 |     for (const arg of args) {
+  325 |         const result = parseVerifyCompletionArg(arg);
+  326 |         if (!result) {
+  327 |             return undefined;
+  328 |         }
+  329 |         cmds.push(result);
+  330 |     }
+  331 |     return cmds;
+  332 | }
+  333 | 
+  334 | const completionConstants = new Map([
+  335 |     ["completion.globals", "completionGlobals"],
+  336 |     ["completion.globalTypes", "completionGlobalTypes"],
+  337 |     ["completion.classElementKeywords", "completionClassElementKeywords"],
+  338 |     ["completion.classElementInJsKeywords", "completionClassElementInJSKeywords"],
+  339 |     ["completion.constructorParameterKeywords", "completionConstructorParameterKeywords"],
+  340 |     ["completion.functionMembersWithPrototype", "completionFunctionMembersWithPrototype"],
+  341 |     ["completion.functionMembers", "completionFunctionMembers"],
+  342 |     ["completion.typeKeywords", "completionTypeKeywords"],
+  343 |     ["completion.undefinedVarEntry", "completionUndefinedVarItem"],
+  344 |     ["completion.typeAssertionKeywords", "completionTypeAssertionKeywords"],
+  345 | ]);
+  346 | 
+  347 | const completionPlus = new Map([
+  348 |     ["completion.globalsPlus", "completionGlobalsPlus"],
+  349 |     ["completion.globalTypesPlus", "completionGlobalTypesPlus"],
+  350 |     ["completion.functionMembersPlus", "completionFunctionMembersPlus"],
+  351 |     ["completion.functionMembersWithPrototypePlus", "completionFunctionMembersWithPrototypePlus"],
+  352 |     ["completion.globalsInJsPlus", "completionGlobalsInJSPlus"],
+  353 |     ["completion.typeKeywordsPlus", "completionTypeKeywordsPlus"],
+  354 | ]);
+  355 | 
+  356 | function parseVerifyCompletionArg(arg: ts.Expression): VerifyCompletionsCmd | undefined {
+  357 |     let marker: string | undefined;
+  358 |     let goArgs: VerifyCompletionsArgs | undefined;
+  359 |     if (!ts.isObjectLiteralExpression(arg)) {
+  360 |         console.error(`Expected object literal expression in verify.completions, got ${arg.getText()}`);
+  361 |         return undefined;
+  362 |     }
+  363 |     let isNewIdentifierLocation: true | undefined;
+  364 |     for (const prop of arg.properties) {
+  365 |         if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name)) {
+  366 |             console.error(`Expected property assignment with identifier name, got ${prop.getText()}`);
+  367 |             return undefined;
+  368 |         }
+  369 |         const propName = prop.name.text;
+  370 |         const init = prop.initializer;
+  371 |         switch (propName) {
+  372 |             case "marker":
+  373 |                 if (ts.isStringLiteral(init)) {
+  374 |                     marker = getGoStringLiteral(init.text);
+  375 |                 }
+  376 |                 else if (ts.isArrayLiteralExpression(init)) {
+  377 |                     marker = "[]string{";
+  378 |                     for (const elem of init.elements) {
+  379 |                         if (!ts.isStringLiteral(elem)) {
+  380 |                             console.error(`Expected string literal in marker array, got ${elem.getText()}`);
+  381 |                             return undefined; // !!! parse marker arrays?
+  382 |                         }
+  383 |                         marker += `${getGoStringLiteral(elem.text)}, `;
+  384 |                     }
+  385 |                     marker += "}";
+  386 |                 }
+  387 |                 else if (ts.isObjectLiteralExpression(init)) {
+  388 |                     // !!! parse marker objects?
+  389 |                     console.error(`Unrecognized marker initializer: ${init.getText()}`);
+  390 |                     return undefined;
+  391 |                 }
+  392 |                 else if (init.getText() === "test.markers()") {
+  393 |                     marker = "f.Markers()";
+  394 |                 }
+  395 |                 else if (
+  396 |                     ts.isCallExpression(init)
+  397 |                     && init.expression.getText() === "test.marker"
+  398 |                     && ts.isStringLiteralLike(init.arguments[0])
+  399 |                 ) {
+  400 |                     marker = getGoStringLiteral(init.arguments[0].text);
+  401 |                 }
+  402 |                 else {
+  403 |                     console.error(`Unrecognized marker initializer: ${init.getText()}`);
+  404 |                     return undefined;
+  405 |                 }
+  406 |                 break;
+  407 |             case "exact":
+  408 |             case "includes":
+  409 |             case "unsorted":
+  410 |                 if (init.getText() === "undefined") {
+  411 |                     return {
+  412 |                         kind: "verifyCompletions",
+  413 |                         marker: marker ? marker : "nil",
+  414 |                         args: "nil",
+  415 |                     };
+  416 |                 }
+  417 |                 let expected: string;
+  418 |                 const initText = init.getText();
+  419 |                 if (completionConstants.has(initText)) {
+  420 |                     expected = completionConstants.get(initText)!;
+  421 |                 }
+  422 |                 else if (completionPlus.keys().some(funcName => initText.startsWith(funcName))) {
+  423 |                     const tsFunc = completionPlus.keys().find(funcName => initText.startsWith(funcName));
+  424 |                     const funcName = completionPlus.get(tsFunc!)!;
+  425 |                     const items = (init as ts.CallExpression).arguments[0];
+  426 |                     const opts = (init as ts.CallExpression).arguments[1];
+  427 |                     if (!ts.isArrayLiteralExpression(items)) {
+  428 |                         console.error(`Expected array literal expression for completion.globalsPlus items, got ${items.getText()}`);
+  429 |                         return undefined;
+  430 |                     }
+  431 |                     expected = `${funcName}(\n[]fourslash.CompletionsExpectedItem{`;
+  432 |                     for (const elem of items.elements) {
+  433 |                         const result = parseExpectedCompletionItem(elem);
+  434 |                         if (!result) {
+  435 |                             return undefined;
+  436 |                         }
+  437 |                         expected += "\n" + result + ",";
+  438 |                     }
+  439 |                     expected += "\n}";
+  440 |                     if (opts) {
+  441 |                         if (!ts.isObjectLiteralExpression(opts)) {
+  442 |                             console.error(`Expected object literal expression for completion.globalsPlus options, got ${opts.getText()}`);
+  443 |                             return undefined;
+  444 |                         }
+  445 |                         const noLib = opts.properties[0];
+  446 |                         if (noLib && ts.isPropertyAssignment(noLib) && noLib.name.getText() === "noLib") {
+  447 |                             if (noLib.initializer.kind === ts.SyntaxKind.TrueKeyword) {
+  448 |                                 expected += ", true";
+  449 |                             }
+  450 |                             else if (noLib.initializer.kind === ts.SyntaxKind.FalseKeyword) {
+  451 |                                 expected += ", false";
+  452 |                             }
+  453 |                             else {
+  454 |                                 console.error(`Expected boolean literal for noLib, got ${noLib.initializer.getText()}`);
+  455 |                                 return undefined;
+  456 |                             }
+  457 |                         }
+  458 |                         else {
+  459 |                             console.error(`Expected noLib property in completion.globalsPlus options, got ${opts.getText()}`);
+  460 |                             return undefined;
+  461 |                         }
+  462 |                     }
+  463 |                     else if (tsFunc === "completion.globalsPlus" || tsFunc === "completion.globalsInJsPlus") {
+  464 |                         expected += ", false"; // Default for noLib
+  465 |                     }
+  466 |                     expected += ")";
+  467 |                 }
+  468 |                 else {
+  469 |                     expected = "[]fourslash.CompletionsExpectedItem{";
+  470 |                     if (ts.isArrayLiteralExpression(init)) {
+  471 |                         for (const elem of init.elements) {
+  472 |                             const result = parseExpectedCompletionItem(elem);
+  473 |                             if (!result) {
+  474 |                                 return undefined;
+  475 |                             }
+  476 |                             expected += "\n" + result + ",";
+  477 |                         }
+  478 |                     }
+  479 |                     else {
+  480 |                         const result = parseExpectedCompletionItem(init);
+  481 |                         if (!result) {
+  482 |                             return undefined;
+  483 |                         }
+  484 |                         expected += "\n" + result + ",";
+  485 |                     }
+  486 |                     expected += "\n}";
+  487 |                 }
+  488 |                 if (propName === "includes") {
+  489 |                     (goArgs ??= {}).includes = expected;
+  490 |                 }
+  491 |                 else if (propName === "exact") {
+  492 |                     (goArgs ??= {}).exact = expected;
+  493 |                 }
+  494 |                 else {
+  495 |                     (goArgs ??= {}).unsorted = expected;
+  496 |                 }
+  497 |                 break;
+  498 |             case "excludes":
+  499 |                 let excludes = "[]string{";
+  500 |                 if (ts.isStringLiteral(init)) {
+  501 |                     excludes += `\n${getGoStringLiteral(init.text)},`;
+  502 |                 }
+  503 |                 else if (ts.isArrayLiteralExpression(init)) {
+  504 |                     for (const elem of init.elements) {
+  505 |                         if (!ts.isStringLiteral(elem)) {
+  506 |                             return undefined; // Shouldn't happen
+  507 |                         }
+  508 |                         excludes += `\n${getGoStringLiteral(elem.text)},`;
+  509 |                     }
+  510 |                 }
+  511 |                 excludes += "\n}";
+  512 |                 (goArgs ??= {}).excludes = excludes;
+  513 |                 break;
+  514 |             case "isNewIdentifierLocation":
+  515 |                 if (init.kind === ts.SyntaxKind.TrueKeyword) {
+  516 |                     isNewIdentifierLocation = true;
+  517 |                 }
+  518 |                 break;
+  519 |             case "preferences":
+  520 |             case "triggerCharacter":
+  521 |             case "defaultCommitCharacters":
+  522 |                 break; // !!! parse once they're supported in fourslash
+  523 |             case "optionalReplacementSpan": // the only two tests that use this will require manual conversion
+  524 |             case "isGlobalCompletion":
+  525 |                 break; // Ignored, unused
+  526 |             default:
+  527 |                 console.error(`Unrecognized expected completion item: ${init.parent.getText()}`);
+  528 |                 return undefined;
+  529 |         }
+  530 |     }
+  531 |     return {
+  532 |         kind: "verifyCompletions",
+  533 |         marker: marker ? marker : "nil",
+  534 |         args: goArgs,
+  535 |         isNewIdentifierLocation: isNewIdentifierLocation,
+  536 |     };
+  537 | }
+  538 | 
+  539 | function parseExpectedCompletionItem(expr: ts.Expression): string | undefined {
+  540 |     if (completionConstants.has(expr.getText())) {
+  541 |         return completionConstants.get(expr.getText())!;
+  542 |     }
+  543 |     if (ts.isStringLiteralLike(expr)) {
+  544 |         return getGoStringLiteral(expr.text);
+  545 |     }
+  546 |     if (ts.isObjectLiteralExpression(expr)) {
+  547 |         let isDeprecated = false; // !!!
+  548 |         let isOptional = false;
+  549 |         let extensions: string[] = []; // !!!
+  550 |         let itemProps: string[] = [];
+  551 |         let name: string | undefined;
+  552 |         let insertText: string | undefined;
+  553 |         let filterText: string | undefined;
+  554 |         for (const prop of expr.properties) {
+  555 |             if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name)) {
+  556 |                 console.error(`Expected property assignment with identifier name for completion item, got ${prop.getText()}`);
+  557 |                 return undefined;
+  558 |             }
+  559 |             const propName = prop.name.text;
+  560 |             const init = prop.initializer;
+  561 |             switch (propName) {
+  562 |                 case "name":
+  563 |                     if (ts.isStringLiteralLike(init)) {
+  564 |                         name = init.text;
+  565 |                     }
+  566 |                     else {
+  567 |                         console.error(`Expected string literal for completion item name, got ${init.getText()}`);
+  568 |                         return undefined;
+  569 |                     }
+  570 |                     break;
+  571 |                 case "sortText":
+  572 |                     const result = parseSortText(init);
+  573 |                     if (!result) {
+  574 |                         return undefined;
+  575 |                     }
+  576 |                     itemProps.push(`SortText: ptrTo(string(${result})),`);
+  577 |                     if (result === "ls.SortTextOptionalMember") {
+  578 |                         isOptional = true;
+  579 |                     }
+  580 |                     break;
+  581 |                 case "insertText":
+  582 |                     if (ts.isStringLiteralLike(init)) {
+  583 |                         insertText = init.text;
+  584 |                     }
+  585 |                     else if (init.getText() === "undefined") {
+  586 |                         // Ignore
+  587 |                     }
+  588 |                     else {
+  589 |                         console.error(`Expected string literal for insertText, got ${init.getText()}`);
+  590 |                         return undefined;
+  591 |                     }
+  592 |                     break;
+  593 |                 case "filterText":
+  594 |                     if (ts.isStringLiteralLike(init)) {
+  595 |                         filterText = init.text;
+  596 |                     }
+  597 |                     else {
+  598 |                         console.error(`Expected string literal for filterText, got ${init.getText()}`);
+  599 |                         return undefined;
+  600 |                     }
+  601 |                     break;
+  602 |                 case "isRecommended":
+  603 |                     if (init.kind === ts.SyntaxKind.TrueKeyword) {
+  604 |                         itemProps.push(`Preselect: ptrTo(true),`);
+  605 |                     }
+  606 |                     break;
+  607 |                 case "kind":
+  608 |                     const kind = parseKind(init);
+  609 |                     if (!kind) {
+  610 |                         return undefined;
+  611 |                     }
+  612 |                     itemProps.push(`Kind: ptrTo(${kind}),`);
+  613 |                     break;
+  614 |                 case "kindModifiers":
+  615 |                     const modifiers = parseKindModifiers(init);
+  616 |                     if (!modifiers) {
+  617 |                         return undefined;
+  618 |                     }
+  619 |                     ({ isDeprecated, isOptional, extensions } = modifiers);
+  620 |                     break;
+  621 |                 case "text":
+  622 |                     if (ts.isStringLiteralLike(init)) {
+  623 |                         itemProps.push(`Detail: ptrTo(${getGoStringLiteral(init.text)}),`);
+  624 |                     }
+  625 |                     else {
+  626 |                         console.error(`Expected string literal for text, got ${init.getText()}`);
+  627 |                         return undefined;
+  628 |                     }
+  629 |                     break;
+  630 |                 case "documentation":
+  631 |                     if (ts.isStringLiteral(init)) {
+  632 |                         itemProps.push(`Documentation: &lsproto.StringOrMarkupContent{
+  633 | 						MarkupContent: &lsproto.MarkupContent{
+  634 | 							Kind:  lsproto.MarkupKindMarkdown,
+  635 | 							Value: ${getGoStringLiteral(init.text)},
+  636 | 						},
+  637 | 					},`);
+  638 |                     }
+  639 |                     else {
+  640 |                         console.error(`Expected string literal for documentation, got ${init.getText()}`);
+  641 |                         return undefined;
+  642 |                     }
+  643 |                     break;
+  644 |                 case "isFromUncheckedFile":
+  645 |                     break; // Ignored
+  646 |                 case "commitCharacters":
+  647 |                 case "replacementSpan":
+  648 |                     // !!! support these later
+  649 |                     break;
+  650 |                 default:
+  651 |                     console.error(`Unrecognized property in expected completion item: ${propName}`);
+  652 |                     return undefined; // Unsupported property
+  653 |             }
+  654 |         }
+  655 |         if (!name) {
+  656 |             return undefined; // Shouldn't happen
+  657 |         }
+  658 |         if (isOptional) {
+  659 |             insertText ??= name;
+  660 |             filterText ??= name;
+  661 |             name += "?";
+  662 |         }
+  663 |         if (filterText) itemProps.unshift(`FilterText: ptrTo(${getGoStringLiteral(filterText)}),`);
+  664 |         if (insertText) itemProps.unshift(`InsertText: ptrTo(${getGoStringLiteral(insertText)}),`);
+  665 |         itemProps.unshift(`Label: ${getGoStringLiteral(name!)},`);
+  666 |         return `&lsproto.CompletionItem{\n${itemProps.join("\n")}}`;
+  667 |     }
+  668 |     console.error(`Expected string literal or object literal for expected completion item, got ${expr.getText()}`);
+  669 |     return undefined; // Unsupported expression type
+  670 | }
+  671 | 
+  672 | function parseBaselineFindAllReferencesArgs(args: readonly ts.Expression[]): VerifyBaselineFindAllReferencesCmd {
+  673 |     const newArgs = [];
+  674 |     for (const arg of args) {
+  675 |         if (ts.isStringLiteral(arg)) {
+  676 |             newArgs.push(getGoStringLiteral(arg.text));
+  677 |         }
+  678 |         else if (arg.getText() === "...test.ranges()") {
+  679 |             return {
+  680 |                 kind: "verifyBaselineFindAllReferences",
+  681 |                 markers: [],
+  682 |                 ranges: true,
+  683 |             };
+  684 |         }
+  685 |     }
+  686 | 
+  687 |     return {
+  688 |         kind: "verifyBaselineFindAllReferences",
+  689 |         markers: newArgs,
+  690 |     };
+  691 | }
+  692 | 
+  693 | function parseBaselineGoToDefinitionArgs(args: readonly ts.Expression[]): VerifyBaselineGoToDefinitionCmd {
+  694 |     const newArgs = [];
+  695 |     for (const arg of args) {
+  696 |         if (ts.isStringLiteral(arg)) {
+  697 |             newArgs.push(getGoStringLiteral(arg.text));
+  698 |         }
+  699 |         else if (arg.getText() === "...test.ranges()") {
+  700 |             return {
+  701 |                 kind: "verifyBaselineGoToDefinition",
+  702 |                 markers: [],
+  703 |                 ranges: true,
+  704 |             };
+  705 |         }
+  706 |     }
+  707 | 
+  708 |     return {
+  709 |         kind: "verifyBaselineGoToDefinition",
+  710 |         markers: newArgs,
+  711 |     };
+  712 | }
+  713 | 
+  714 | function parseKind(expr: ts.Expression): string | undefined {
+  715 |     if (!ts.isStringLiteral(expr)) {
+  716 |         console.error(`Expected string literal for kind, got ${expr.getText()}`);
+  717 |         return undefined;
+  718 |     }
+  719 |     switch (expr.text) {
+  720 |         case "primitive type":
+  721 |         case "keyword":
+  722 |             return "lsproto.CompletionItemKindKeyword";
+  723 |         case "const":
+  724 |         case "let":
+  725 |         case "var":
+  726 |         case "local var":
+  727 |         case "alias":
+  728 |         case "parameter":
+  729 |             return "lsproto.CompletionItemKindVariable";
+  730 |         case "property":
+  731 |         case "getter":
+  732 |         case "setter":
+  733 |             return "lsproto.CompletionItemKindField";
+  734 |         case "function":
+  735 |         case "local function":
+  736 |             return "lsproto.CompletionItemKindFunction";
+  737 |         case "method":
+  738 |         case "construct":
+  739 |         case "call":
+  740 |         case "index":
+  741 |             return "lsproto.CompletionItemKindMethod";
+  742 |         case "enum":
+  743 |             return "lsproto.CompletionItemKindEnum";
+  744 |         case "enum member":
+  745 |             return "lsproto.CompletionItemKindEnumMember";
+  746 |         case "module":
+  747 |         case "external module name":
+  748 |             return "lsproto.CompletionItemKindModule";
+  749 |         case "class":
+  750 |         case "type":
+  751 |             return "lsproto.CompletionItemKindClass";
+  752 |         case "interface":
+  753 |             return "lsproto.CompletionItemKindInterface";
+  754 |         case "warning":
+  755 |             return "lsproto.CompletionItemKindText";
+  756 |         case "script":
+  757 |             return "lsproto.CompletionItemKindFile";
+  758 |         case "directory":
+  759 |             return "lsproto.CompletionItemKindFolder";
+  760 |         case "string":
+  761 |             return "lsproto.CompletionItemKindConstant";
+  762 |         default:
+  763 |             return "lsproto.CompletionItemKindProperty";
+  764 |     }
+  765 | }
+  766 | 
+  767 | const fileKindModifiers = new Set([".d.ts", ".ts", ".tsx", ".js", ".jsx", ".json"]);
+  768 | 
+  769 | function parseKindModifiers(expr: ts.Expression): { isOptional: boolean; isDeprecated: boolean; extensions: string[]; } | undefined {
+  770 |     if (!ts.isStringLiteral(expr)) {
+  771 |         console.error(`Expected string literal for kind modifiers, got ${expr.getText()}`);
+  772 |         return undefined;
+  773 |     }
+  774 |     let isOptional = false;
+  775 |     let isDeprecated = false;
+  776 |     const extensions: string[] = [];
+  777 |     const modifiers = expr.text.split(",");
+  778 |     for (const modifier of modifiers) {
+  779 |         switch (modifier) {
+  780 |             case "optional":
+  781 |                 isOptional = true;
+  782 |                 break;
+  783 |             case "deprecated":
+  784 |                 isDeprecated = true;
+  785 |                 break;
+  786 |             default:
+  787 |                 if (fileKindModifiers.has(modifier)) {
+  788 |                     extensions.push(modifier);
+  789 |                 }
+  790 |         }
+  791 |     }
+  792 |     return {
+  793 |         isOptional,
+  794 |         isDeprecated,
+  795 |         extensions,
+  796 |     };
+  797 | }
+  798 | 
+  799 | function parseSortText(expr: ts.Expression): string | undefined {
+  800 |     if (ts.isCallExpression(expr) && expr.expression.getText() === "completion.SortText.Deprecated") {
+  801 |         return `ls.DeprecateSortText(${parseSortText(expr.arguments[0])})`;
+  802 |     }
+  803 |     const text = expr.getText();
+  804 |     switch (text) {
+  805 |         case "completion.SortText.LocalDeclarationPriority":
+  806 |             return "ls.SortTextLocalDeclarationPriority";
+  807 |         case "completion.SortText.LocationPriority":
+  808 |             return "ls.SortTextLocationPriority";
+  809 |         case "completion.SortText.OptionalMember":
+  810 |             return "ls.SortTextOptionalMember";
+  811 |         case "completion.SortText.MemberDeclaredBySpreadAssignment":
+  812 |             return "ls.SortTextMemberDeclaredBySpreadAssignment";
+  813 |         case "completion.SortText.SuggestedClassMembers":
+  814 |             return "ls.SortTextSuggestedClassMembers";
+  815 |         case "completion.SortText.GlobalsOrKeywords":
+  816 |             return "ls.SortTextGlobalsOrKeywords";
+  817 |         case "completion.SortText.AutoImportSuggestions":
+  818 |             return "ls.SortTextAutoImportSuggestions";
+  819 |         case "completion.SortText.ClassMemberSnippets":
+  820 |             return "ls.SortTextClassMemberSnippets";
+  821 |         case "completion.SortText.JavascriptIdentifiers":
+  822 |             return "ls.SortTextJavascriptIdentifiers";
+  823 |         default:
+  824 |             console.error(`Unrecognized sort text: ${text}`);
+  825 |             return undefined; // !!! support deprecated/obj literal prop/etc
+  826 |     }
+  827 | }
+  828 | 
+  829 | interface VerifyCompletionsCmd {
+  830 |     kind: "verifyCompletions";
+  831 |     marker: string;
+  832 |     isNewIdentifierLocation?: true;
+  833 |     args?: VerifyCompletionsArgs | "nil";
+  834 | }
+  835 | 
+  836 | interface VerifyCompletionsArgs {
+  837 |     includes?: string;
+  838 |     excludes?: string;
+  839 |     exact?: string;
+  840 |     unsorted?: string;
+  841 | }
+  842 | 
+  843 | interface VerifyBaselineFindAllReferencesCmd {
+  844 |     kind: "verifyBaselineFindAllReferences";
+  845 |     markers: string[];
+  846 |     ranges?: boolean;
+  847 | }
+  848 | 
+  849 | interface VerifyBaselineFindAllReferencesCmd {
+  850 |     kind: "verifyBaselineFindAllReferences";
+  851 |     markers: string[];
+  852 |     ranges?: boolean;
+  853 | }
+  854 | 
+  855 | interface VerifyBaselineGoToDefinitionCmd {
+  856 |     kind: "verifyBaselineGoToDefinition";
+  857 |     markers: string[];
+  858 |     ranges?: boolean;
+  859 | }
+  860 | 
+  861 | interface GoToCmd {
+  862 |     kind: "goTo";
+  863 |     // !!! `selectRange` and `rangeStart` require parsing variables and `test.ranges()[n]`
+  864 |     funcName: "marker" | "file" | "fileNumber" | "EOF" | "BOF" | "position" | "select";
+  865 |     args: string[];
+  866 | }
+  867 | 
+  868 | interface EditCmd {
+  869 |     kind: "edit";
+  870 |     goStatement: string;
+  871 | }
+  872 | 
+  873 | type Cmd = VerifyCompletionsCmd | VerifyBaselineFindAllReferencesCmd | VerifyBaselineGoToDefinitionCmd | GoToCmd | EditCmd;
+  874 | 
+  875 | function generateVerifyCompletions({ marker, args, isNewIdentifierLocation }: VerifyCompletionsCmd): string {
+  876 |     let expectedList: string;
+  877 |     if (args === "nil") {
+  878 |         expectedList = "nil";
+  879 |     }
+  880 |     else {
+  881 |         const expected = [];
+  882 |         if (args?.includes) expected.push(`Includes: ${args.includes},`);
+  883 |         if (args?.excludes) expected.push(`Excludes: ${args.excludes},`);
+  884 |         if (args?.exact) expected.push(`Exact: ${args.exact},`);
+  885 |         if (args?.unsorted) expected.push(`Unsorted: ${args.unsorted},`);
+  886 |         // !!! isIncomplete
+  887 |         const commitCharacters = isNewIdentifierLocation ? "[]string{}" : "defaultCommitCharacters";
+  888 |         expectedList = `&fourslash.CompletionsExpectedList{
+  889 |     IsIncomplete: false,
+  890 |     ItemDefaults: &fourslash.CompletionsExpectedItemDefaults{
+  891 |         CommitCharacters: &${commitCharacters},
+  892 |         EditRange: ignored,
+  893 |     },
+  894 |     Items: &fourslash.CompletionsExpectedItems{
+  895 |         ${expected.join("\n")}
+  896 |     },
+  897 | }`;
+  898 |     }
+  899 |     return `f.VerifyCompletions(t, ${marker}, ${expectedList})`;
+  900 | }
+  901 | 
+  902 | function generateBaselineFindAllReferences({ markers, ranges }: VerifyBaselineFindAllReferencesCmd): string {
+  903 |     if (ranges || markers.length === 0) {
+  904 |         return `f.VerifyBaselineFindAllReferences(t)`;
+  905 |     }
+  906 |     return `f.VerifyBaselineFindAllReferences(t, ${markers.join(", ")})`;
+  907 | }
+  908 | 
+  909 | function generateBaselineGoToDefinition({ markers, ranges }: VerifyBaselineGoToDefinitionCmd): string {
+  910 |     if (ranges || markers.length === 0) {
+  911 |         return `f.VerifyBaselineGoToDefinition(t)`;
+  912 |     }
+  913 |     return `f.VerifyBaselineGoToDefinition(t, ${markers.join(", ")})`;
+  914 | }
+  915 | 
+  916 | function generateGoToCommand({ funcName, args }: GoToCmd): string {
+  917 |     const funcNameCapitalized = funcName.charAt(0).toUpperCase() + funcName.slice(1);
+  918 |     return `f.GoTo${funcNameCapitalized}(t, ${args.join(", ")})`;
+  919 | }
+  920 | 
+  921 | function generateCmd(cmd: Cmd): string {
+  922 |     switch (cmd.kind) {
+  923 |         case "verifyCompletions":
+  924 |             return generateVerifyCompletions(cmd as VerifyCompletionsCmd);
+  925 |         case "verifyBaselineFindAllReferences":
+  926 |             return generateBaselineFindAllReferences(cmd as VerifyBaselineFindAllReferencesCmd);
+  927 |         case "verifyBaselineGoToDefinition":
+  928 |             return generateBaselineGoToDefinition(cmd as VerifyBaselineGoToDefinitionCmd);
+  929 |         case "goTo":
+  930 |             return generateGoToCommand(cmd as GoToCmd);
+  931 |         case "edit":
+  932 |             return cmd.goStatement;
+  933 |         default:
+  934 |             let neverCommand: never = cmd;
+  935 |             throw new Error(`Unknown command kind: ${neverCommand as Cmd["kind"]}`);
+  936 |     }
+  937 | }
+  938 | 
+  939 | interface GoTest {
+  940 |     name: string;
+  941 |     content: string;
+  942 |     commands: Cmd[];
+  943 | }
+  944 | 
+  945 | function generateGoTest(failingTests: Set<string>, test: GoTest): string {
+  946 |     const testName = test.name[0].toUpperCase() + test.name.substring(1);
+  947 |     const content = test.content;
+  948 |     const commands = test.commands.map(cmd => generateCmd(cmd)).join("\n");
+  949 |     const imports = [`"github.com/microsoft/typescript-go/internal/fourslash"`];
+  950 |     // Only include these imports if the commands use them to avoid unused import errors.
+  951 |     if (commands.includes("ls.")) {
+  952 |         imports.push(`"github.com/microsoft/typescript-go/internal/ls"`);
+  953 |     }
+  954 |     if (commands.includes("lsproto.")) {
+  955 |         imports.push(`"github.com/microsoft/typescript-go/internal/lsp/lsproto"`);
+  956 |     }
+  957 |     imports.push(`"github.com/microsoft/typescript-go/internal/testutil"`);
+  958 |     const template = `package fourslash_test
+  959 | 
+  960 | import (
+  961 | 	"testing"
+  962 | 
+  963 |     ${imports.join("\n\t")}
+  964 | )
+  965 | 
+  966 | func Test${testName}(t *testing.T) {
+  967 |     t.Parallel()
+  968 |     ${failingTests.has(testName) ? "t.Skip()" : ""}
+  969 |     defer testutil.RecoverAndFail(t, "Panic on fourslash test")
+  970 | 	const content = ${content}
+  971 |     f := fourslash.NewFourslash(t, nil /*capabilities*/, content)
+  972 |     ${commands}
+  973 | }`;
+  974 |     return template;
+  975 | }
+  976 | 
+  977 | function generateHelperFile() {
+  978 |     fs.copyFileSync(helperFilePath, path.join(outputDir, "util_test.go"));
+  979 | }
+  980 | 
+  981 | if (url.fileURLToPath(import.meta.url) == process.argv[1]) {
+  982 |     main();
+  983 | }
+```
+
+### File: `internal/fourslash/_scripts/makeManual.mts` (at 892b4a3f6b70)
+```
+    1 | import * as fs from "fs";
+    2 | import * as path from "path";
+    3 | 
+    4 | const scriptsDir = import.meta.dirname;
+    5 | const manualTestsPath = path.join(scriptsDir, "manualTests.txt");
+    6 | const genDir = path.join(scriptsDir, "../", "tests", "gen");
+    7 | const manualDir = path.join(scriptsDir, "../", "tests", "manual");
+    8 | 
+    9 | function main() {
+   10 |     const args = process.argv.slice(2);
+   11 | 
+   12 |     if (args.length === 0) {
+   13 |         process.exit(1);
+   14 |     }
+   15 | 
+   16 |     const testName = args[0];
+   17 |     const testFileName = testName;
+   18 |     const genTestFile = path.join(genDir, `${testFileName}`);
+   19 |     if (!fs.existsSync(genTestFile)) {
+   20 |         console.error(`Test file not found: ${genTestFile}`);
+   21 |         console.error("Make sure the test exists in the gen directory first.");
+   22 |         process.exit(1);
+   23 |     }
+   24 | 
+   25 |     if (!fs.existsSync(manualDir)) {
+   26 |         fs.mkdirSync(manualDir, { recursive: true });
+   27 |     }
+   28 | 
+   29 |     const manualTestFile = path.join(manualDir, path.basename(genTestFile));
+   30 |     fs.renameSync(genTestFile, manualTestFile);
+   31 | 
+   32 |     let manualTests: string[] = [];
+   33 |     if (fs.existsSync(manualTestsPath)) {
+   34 |         const content = fs.readFileSync(manualTestsPath, "utf-8");
+   35 |         manualTests = content.split("\n").map(line => line.trim()).filter(line => line.length > 0);
+   36 |     }
+   37 | 
+   38 |     if (!manualTests.includes(testName)) {
+   39 |         manualTests.push(testName);
+   40 |         manualTests.sort();
+   41 |         fs.writeFileSync(manualTestsPath, [...manualTests, ""].join("\n"), "utf-8");
+   42 |     }
+   43 | }
+   44 | 
+   45 | main();
+```
+
+### File: `package.json` (at 892b4a3f6b70)
+```
+    1 | {
+    2 |     "private": true,
+    3 |     "name": "typescript-go",
+    4 |     "version": "0.0.0",
+    5 |     "license": "Apache-2.0",
+    6 |     "devDependencies": {
+    7 |         "@types/adm-zip": "^0.5.7",
+    8 |         "@types/node": "latest",
+    9 |         "@types/which": "^3.0.4",
+   10 |         "adm-zip": "^0.5.16",
+   11 |         "chokidar": "^4.0.3",
+   12 |         "dprint": "^0.50.0",
+   13 |         "execa": "^9.6.0",
+   14 |         "glob": "^10.4.5",
+   15 |         "hereby": "^1.11.0",
+   16 |         "p-limit": "^6.2.0",
+   17 |         "picocolors": "^1.1.1",
+   18 |         "typescript": "^5.8.3",
+   19 |         "which": "^5.0.0"
+   20 |     },
+   21 |     "scripts": {
+   22 |         "postinstall": "hereby postinstall",
+   23 |         "build": "hereby build",
+   24 |         "build:watch": "hereby build:watch",
+   25 |         "build:watch:debug": "hereby build:watch --debug",
+   26 |         "test": "hereby test",
+   27 |         "api:build": "npm run -w @typescript/api build",
+   28 |         "extension:build": "npm run -w _extension build",
+   29 |         "extension:watch": "npm run -w _extension watch",
+   30 |         "node": "node --no-warnings --conditions @typescript/source",
+   31 |         "convertfourslash": "node --experimental-strip-types --no-warnings internal/fourslash/_scripts/convertFourslash.mts",
+   32 |         "updatefailing": "node --experimental-strip-types --no-warnings internal/fourslash/_scripts/updateFailing.mts",
+   33 |         "makemanual": "node --experimental-strip-types --no-warnings internal/fourslash/_scripts/makeManual.mts"
+   34 |     },
+   35 |     "workspaces": [
+   36 |         "./_extension",
+   37 |         "./_packages/*"
+   38 |     ],
+   39 |     "packageManager": "npm@8.19.4",
+   40 |     "volta": {
+   41 |         "node": "22.16.0",
+   42 |         "npm": "8.19.4"
+   43 |     }
+   44 | }
+```
+
+## 1-Hop Related Repository Files (at Review Commit)
+(No 1-hop local imports/siblings resolved.)

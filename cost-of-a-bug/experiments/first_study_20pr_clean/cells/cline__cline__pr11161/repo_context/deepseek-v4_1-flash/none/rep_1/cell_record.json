@@ -1,0 +1,86 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.01010921,
+  "effort": "none",
+  "elapsed_seconds": 11.869,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "resolveSkillDirectories reads options.pluginSkillDirectories unguarded (only checks it is defined). runtime-builder always passes pluginSkillDirectories: input.pluginSkillDirectories when pluginsEnabled, which is `undefined` when the caller did not supply explicit directories, so includePluginSkills' discovery via resolveAgentPluginSkillDirectories never runs from this path. The feature only works because other call sites (settings-service, CLI) hardcode includePluginSkills. When a caller passes both includePluginSkills and an undefined/empty pluginSkillDirectories, discovery is silently skipped.",
+      "end_line": 144,
+      "path": "sdk/packages/core/src/extensions/config/user-instruction-config-loader.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 135
+    },
+    {
+      "category": "Code Defect",
+      "comment": "pluginSkillDirectories is set to `input.pluginSkillDirectories` whenever plugins are enabled, but local-runtime-bootstrap may pass undefined (when plugins are not enabled or when plugin skill dirs are empty). In resolveSkillDirectories, the presence of the pluginSkillDirectories key (even with an empty array) takes precedence over includePluginSkills, so bundled plugin skills may not be discovered in runtime-builder when the bootstrap hasn't populated the field. The precedence should treat an empty array as absent and fall back to includePluginSkills discovery.",
+      "end_line": 344,
+      "path": "sdk/packages/core/src/runtime/orchestration/runtime-builder.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 333
+    },
+    {
+      "category": "Code Defect",
+      "comment": "collectPluginSkillRootCandidates only continues walking ancestors until the first package.json is found. For monorepo plugins whose package.json sits at the workspace root but whose cline.plugins entry is declared in a root package.json referencing ./packages/foo/src/index.ts, the first-package-boundary logic is needed. However the isInstalledPackageDirectory branch never pushes skills if the entry package has multiple nested wrappers; and more importantly, a plugin whose package.json declares `cline.plugins.paths` using a different but equivalent spelling (e.g., leading `./` or a glob) will be rejected by packageDeclaresPluginEntry's strict resolve() equality \u2014 this silently drops bundled skills even though the plugin is loaded successfully by resolveConfiguredPluginModulePaths. The matching should mirror the loader's own path-resolution logic.",
+      "end_line": 165,
+      "path": "sdk/packages/core/src/extensions/plugin/plugin-config-loader.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 125
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The `pluginPaths` returned by resolveAndLoadAgentPlugins now only include loaded (target-compatible) plugin paths, but the zero-paths early return uses `{ extensions: [], failures: [], warnings: [], pluginPaths: [] }` \u2014 fine \u2014 while the sandbox branch returns `sandboxed.pluginPaths`, which is populated from descriptors (all plugins passed to the sandbox, including ones that fail setup or are incompatible targeting). The in_process path returns only successfully loaded and targeting-matched entries via plugin-loader. The two branches therefore produce inconsistent plugin skill directory candidates; a plugin that only fails setup in in_process mode (report.plugins excludes it) will not contribute skills, but the same failure in sandbox mode will contribute skills because descriptors include it. This inconsistency is a behavior bug.",
+      "end_line": 264,
+      "path": "sdk/packages/core/src/extensions/plugin/plugin-config-loader.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 256
+    },
+    {
+      "category": "Code Defect",
+      "comment": "pluginSkillDirectories is computed using `hasConfigExtension(configExtensions, \"plugins\")` but only `loadedPlugins?.pluginPaths` from `resolveAndLoadAgentPlugins`. When `loadedPlugins` is undefined (e.g., because plugins were skipped or the load call short-circuited), this passes an empty array as pluginSkillDirectories, which then takes precedence over includePluginSkills discovery in resolveSkillDirectories. Runtime-builder then can't discover bundled skills from configured pluginPaths \u2014 the intended discovery fallback is blocked.",
+      "end_line": 392,
+      "path": "sdk/packages/core/src/services/local-runtime-bootstrap.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 389
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "resolveConfiguredPluginModulePathsBestEffort silently swallows all errors with an empty catch block. Combined with resolveAgentPluginSkillDirectories falling back from the strict resolveAgentPluginPaths, this means invalid configured plugin paths that would throw in the normal path are silently dropped when only resolving skill directories. This is intentional for resilience, but a comment explaining that this path is best-effort and why strict resolution would fail on uninstalled/unresolved paths would help future maintenance.",
+      "end_line": 100,
+      "path": "sdk/packages/core/src/extensions/plugin/plugin-config-loader.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 96
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "resolveSkillDirectories assigns discovery responsibility to either pluginSkillDirectories OR includePluginSkills via an else-if; a caller supplying both an explicit list and includePluginSkills will have the latter silently ignored. That is likely intended but the API shape does not document it: options include includePluginSkills, pluginSkillDirectories, pluginPaths, cwd \u2014 the intended precedence is unclear and easy to misuse. Consider documenting precedence or making them mutually exclusive in the type.",
+      "end_line": 141,
+      "path": "sdk/packages/core/src/extensions/config/user-instruction-config-loader.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 127
+    }
+  ],
+  "input_tokens": 74265,
+  "instance_id": "cline__cline#pr11161",
+  "language": "TypeScript",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 7,
+  "output_tokens": 1293,
+  "pack_sha256": "e54b219eb20bc938ed051a6bb9c9b8bf44f38a7dc60bfa055594fc6d9ff249a2",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-12-01T10:47:10.130404Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

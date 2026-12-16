@@ -1,0 +1,33 @@
+{
+ "model": "claude-sonnet-5-5",
+ "instance_id": "gofr-dev__gofr#pr1617",
+ "arm": "high",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "pkg/gofr/datasource/pubsub/nats/client.go",
+   "start_line": 71,
+   "end_line": 99,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The new `retryConnect` goroutine writes `c.connManager`, `c.streamManager` and `c.subManager` with no synchronization, while `Publish`, `Subscribe`, `CreateTopic`, `DeleteStream` and other methods read them concurrently. That is a data race. The writes are also not atomic as a group. `c.connManager` is assigned at line 83, but `c.streamManager` and `c.subManager` are only assigned at lines 93-94. `checkClient` only inspects `connManager`, so a caller in that window passes the check and then dereferences a nil `c.streamManager` in `CreateTopic`, `DeleteTopic`, `CreateStream` and similar methods, or a nil `c.subManager` in `Subscribe`. That is a nil-pointer panic. Build all three managers locally and publish them together under a mutex or an atomic swap, and have the readers take the same lock."
+  },
+  {
+   "path": "pkg/gofr/datasource/pubsub/nats/client.go",
+   "start_line": 285,
+   "end_line": 293,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`Connect()` now starts a background retry loop when the first attempt fails, but `Close` neither stops it nor guards against the state that case leaves behind. While the client is not yet connected, `c.subManager` is nil, so `c.subManager.Close()` panics with a nil dereference. `retryConnect` has no cancellation or context, so after `Close` it keeps retrying forever, or finally connects and leaves a live NATS connection that nobody will close. Add a stop signal, such as a context or done channel, that `retryConnect` honors, and nil-check `subManager` in `Close`."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 22932,
+ "output_tokens": 1754,
+ "reasoning_tokens": 0,
+ "cost_usd_reported": 0.109264,
+ "seconds": 14.4,
+ "missing_usage": false
+}

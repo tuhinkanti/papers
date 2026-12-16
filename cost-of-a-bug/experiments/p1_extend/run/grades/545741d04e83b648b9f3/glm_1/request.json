@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: cline__cline#pr5177\n\n=== REFERENCE COMMENTS (2) ===\n[REF 0] path=src/core/task/index.ts lines=1320-1320 cat=Maintainability and Readability note=The checkpoint process comment is overly verbose and difficult to parse; restructure it using bullet points or shorter comments for clarity.\n[REF 1] path=src/core/task/index.ts lines=1322-1322 cat=Code Defect note=Missing error handling for the asynchronous checkpoint commit operation may cause unhandled promise rejections and leave checkpoint messages without commit hashes on failure.\n\n=== CANDIDATE FINDINGS (2) ===\n[FINDING 0] path=src/core/task/index.ts lines=1321-1334 cat=Code Defect comment=Making `this.checkpointTracker.commit()` non-blocking introduces a race condition and a behavioral regression around `checkpoint_created` messages. First, if a second checkpoint is initiated while an earlier multi-second `commit()` is still running, the earlier `.then()` callback calls `findLastIndex(this.messageStateHandler.getClineMessages(), (m) => m.say === \"checkpoint_created\")`, which resolves to the newer `checkpoint_created` message rather than the one created at line 1321. This leaves the earlier message without a `lastCheckpointHash` and can overwrite the newer message's hash with an older commit hash if commits resolve out of order; the target message index should be captured right after `await this.say(\"checkpoint_created\")`. Second, moving `await this.say(\"checkpoint_created\")` outside `if (commitHash)` emits a `checkpoint_created` message even when `commit()` returns a falsy hash, leaving an orphan message with no `lastCheckpointHash`.\n[FINDING 1] path=src/core/task/index.ts lines=1322-1334 cat=Code Defect comment=Detached promise chain lacks error handling: `this.checkpointTracker.commit().then(async (commitHash) => { ... })` is not awaited and has no `.catch()` handler (nor `try`/`catch` inside the async callback). Whereas awaiting `commit()` and `updateClineMessage()` previously kept failures within the surrounding function's error handling (as indicated by `// silently fails for now` on line 1335), any rejection from `commit()` or `updateClineMessage()` will now result in an unhandled promise rejection.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "0b31a578178ecb6fdfd9910fb0dbcd69b6d1961ecf9dd00e76037d5d71cea353",
+  "transport": "opencode-go-http"
+}

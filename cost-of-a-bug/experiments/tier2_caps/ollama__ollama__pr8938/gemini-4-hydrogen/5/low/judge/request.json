@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: ollama__ollama#pr8938\n\n=== REFERENCE COMMENTS (4) ===\n[REF 0] path=api/types.go lines=614-614 cat=Code Defect note=Potential integer overflow: ContextLength() returns uint, but converting to int without bounds checking could result in negative values on 32-bit systems if context length exceeds 2,147,483,647. Consider adding bounds checking or using a different approach to ensure the value fits within int range.\n\n[REF 1] path=envconfig/config.go lines=171-171 cat=Maintainability and Readability note=The context length validation (`CheckContextLength`) should be moved from the configuration package to the consumer layer (scheduler/llm) to enforce business logic where context length is used, avoiding premature validation and inconsistent bounds enforcement.\n[REF 2] path=envconfig/config.go lines=190-190 cat=Maintainability and Readability note=The newly added `CheckContextLength` function is redundant as context length validation is already implemented in `llm/server.go` (referenced in `server/sched.go` line 83).\n[REF 3] path=envconfig/config.go lines=265-265 cat=Maintainability and Readability note=The description for \"OLLAMA_CONTEXT_LENGTH\" inaccurately states \"Maximum context length\" when it should specify the default context length value (2048) unless overridden.  \nReplace the current description with \"Context length to use unless otherwise specified (default: 2048)\" for accuracy.\n\n=== CANDIDATE FINDINGS (2) ===\n[FINDING 0] path=api/types.go lines=614-614 cat=Code Defect comment=Converting `envconfig.ContextLength()` from `uint` to `int` can overflow if `OLLAMA_CONTEXT_LENGTH` exceeds `math.MaxInt`, resulting in a negative `NumCtx`.\n[FINDING 1] path=envconfig/config.go lines=190-196 cat=Maintainability and Readability comment=`CheckContextLength` takes a `uint` parameter, so `ctxLength <= 0` only matches `0`, and the warning message `\"context length is less than 0, using default\"` is inaccurate for `0`.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "e0408bd3cbf266dd21b5a5b332f329af3f8988d634343c1e20fbefb270017cb7",
+  "transport": "opencode-go-http"
+}

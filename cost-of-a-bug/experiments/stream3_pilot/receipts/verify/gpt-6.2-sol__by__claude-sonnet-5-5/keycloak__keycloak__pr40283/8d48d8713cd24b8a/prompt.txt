@@ -1,0 +1,99 @@
+=== CANDIDATE FINDING ===
+path: test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancer.java
+lines: 16-20
+category: Code Defect
+severity: low
+comment: Negative node indices bypass the bounds check and fail later with an ArrayIndexOutOfBoundsException. For indices above the upper bound, the exception message swaps the requested index and cluster size. Check both bounds and pass the formatting arguments in the stated order.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: keycloak/keycloak
+- Language: Java
+- PR Number: #40283
+- Title: Add clustering tests to new test framework
+- Base Commit: ad511cbc538f1d9727d17cc423420abc50367af4
+- Review Commit: 04ad5d530007517b60e2bf8706542556078d17f7
+
+
+=== TARGET FILE DIFF (test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancer.java) ===
+diff --git a/test-framework/clustering/src/main/java/org/keycloak/testframework/annotations/InjectLoadBalancer.java b/test-framework/clustering/src/main/java/org/keycloak/testframework/annotations/InjectLoadBalancer.java
+new file mode 100644
+index 00000000..cdcce930
+--- /dev/null
++++ b/test-framework/clustering/src/main/java/org/keycloak/testframework/annotations/InjectLoadBalancer.java
+@@ -0,0 +1,11 @@
++package org.keycloak.testframework.annotations;
++
++import java.lang.annotation.ElementType;
++import java.lang.annotation.Retention;
++import java.lang.annotation.RetentionPolicy;
++import java.lang.annotation.Target;
++
++@Retention(RetentionPolicy.RUNTIME)
++@Target(ElementType.FIELD)
++public @interface InjectLoadBalancer {
++}
+diff --git a/test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancer.java b/test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancer.java
+new file mode 100644
+index 00000000..1b56bcde
+--- /dev/null
++++ b/test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancer.java
+@@ -0,0 +1,26 @@
++package org.keycloak.testframework.clustering;
++
++import org.keycloak.testframework.server.ClusteredKeycloakServer;
++import org.keycloak.testframework.server.KeycloakUrls;
++
++import java.util.HashMap;
++
++public class LoadBalancer {
++    private final ClusteredKeycloakServer server;
++    private final HashMap<Integer, KeycloakUrls> urls = new HashMap<>();
++
++    public LoadBalancer(ClusteredKeycloakServer server) {
++        this.server = server;
++    }
++
++    public KeycloakUrls node(int nodeIndex) {
++        if (nodeIndex >= server.clusterSize()) {
++            throw new IllegalArgumentException("Node index out of bounds. Requested nodeIndex: %d, cluster size: %d".formatted(server.clusterSize(), nodeIndex));
++        }
++        return urls.computeIfAbsent(nodeIndex, i -> new KeycloakUrls(server.getBaseUrl(i), server.getManagementBaseUrl(i)));
++    }
++
++    public int clusterSize() {
++        return server.clusterSize();
++    }
++}
+
+=== SURROUNDING CODE WINDOW (test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancer.java, lines 1-80) ===
+    1 |     1 | package org.keycloak.testframework.clustering;
+    2 |     2 | 
+    3 |     3 | import org.keycloak.testframework.server.ClusteredKeycloakServer;
+    4 |     4 | import org.keycloak.testframework.server.KeycloakUrls;
+    5 |     5 | 
+    6 |     6 | import java.util.HashMap;
+    7 |     7 | 
+    8 |     8 | public class LoadBalancer {
+    9 |     9 |     private final ClusteredKeycloakServer server;
+   10 |    10 |     private final HashMap<Integer, KeycloakUrls> urls = new HashMap<>();
+   11 |    11 | 
+   12 |    12 |     public LoadBalancer(ClusteredKeycloakServer server) {
+   13 |    13 |         this.server = server;
+   14 |    14 |     }
+   15 |    15 | 
+   16 |    16 |     public KeycloakUrls node(int nodeIndex) {
+   17 |    17 |         if (nodeIndex >= server.clusterSize()) {
+   18 |    18 |             throw new IllegalArgumentException("Node index out of bounds. Requested nodeIndex: %d, cluster size: %d".formatted(server.clusterSize(), nodeIndex));
+   19 |    19 |         }
+   20 |    20 |         return urls.computeIfAbsent(nodeIndex, i -> new KeycloakUrls(server.getBaseUrl(i), server.getManagementBaseUrl(i)));
+   21 |    21 |     }
+   22 |    22 | 
+   23 |    23 |     public int clusterSize() {
+   24 |    24 |         return server.clusterSize();
+   25 |    25 |     }
+   26 |    26 | }
+   27 | ```
+   28 | 
+
+Return ONLY the JSON verdict object (KEEP or DROP).

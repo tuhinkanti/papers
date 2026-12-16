@@ -1,0 +1,617 @@
+# Pull Request Under Review
+- Repository: linera-io/linera-protocol
+- Language: Rust
+- PR Number: #3075
+- Title: (unavailable)
+- Base Commit: c4a8ac301274ccdfc8d0fc87871d557534a8405f
+- Review Commit: 024925dfbeff5daaecdd2cd733cda2825eff1bb7
+
+## Unified Diff
+```diff
+diff --git a/linera-core/src/client/mod.rs b/linera-core/src/client/mod.rs
+index c43bad7..5e763a0 100644
+--- a/linera-core/src/client/mod.rs
++++ b/linera-core/src/client/mod.rs
+@@ -1111,6 +1111,7 @@ where
+                         .await
+                 })
+             },
++            None,
+         )
+         .await?;
+         Ok(())
+@@ -1146,6 +1147,7 @@ where
+                 let action = action.clone();
+                 Box::pin(async move { updater.send_chain_update(action).await })
+             },
++            None,
+         )
+         .await?;
+         ensure!(
+@@ -1516,6 +1518,7 @@ where
+                         .await
+                 })
+             },
++            None,
+         )
+         .await;
+         let received_certificate_batches = match result {
+@@ -1673,6 +1676,7 @@ where
+                         .await
+                 }
+             },
++            None,
+         )
+         .await?;
+ 
+@@ -3145,7 +3149,7 @@ where
+         // deadlock, because of the issue described in
+         // https://github.com/linera-io/linera-protocol/pull/1173.
+ 
+-        // TODO(#2013): replace this lock with an asychronous communication channel
++        // TODO(#2013): replace this lock with an asynchronous communication channel
+ 
+         let mut process_notifications = FuturesUnordered::new();
+ 
+@@ -3170,7 +3174,7 @@ where
+                     .await
+                     {
+                         Ok(handler) => process_notifications.push(handler),
+-                        Err(error) => error!("Failed to update comittee: {error}"),
++                        Err(error) => error!("Failed to update committee: {error}"),
+                     }
+                 }
+             }
+diff --git a/linera-core/src/node.rs b/linera-core/src/node.rs
+index 1bf8c82..63cb279 100644
+--- a/linera-core/src/node.rs
++++ b/linera-core/src/node.rs
+@@ -202,7 +202,7 @@ pub enum NodeError {
+     #[error("We don't have the value for the certificate.")]
+     MissingCertificateValue,
+ 
+-    #[error("Reponse doesn't contain requested ceritifcates: {0:?}")]
++    #[error("Response doesn't contain requested ceritifcates: {0:?}")]
+     MissingCertificates(Vec<CryptoHash>),
+ 
+     #[error("Validator's response to block proposal failed to include a vote")]
+diff --git a/linera-core/src/updater.rs b/linera-core/src/updater.rs
+index e3a9a4f..33046d6 100644
+--- a/linera-core/src/updater.rs
++++ b/linera-core/src/updater.rs
+@@ -31,9 +31,9 @@ use crate::{
+     remote_node::RemoteNode,
+ };
+ 
+-/// The amount of time we wait for additional validators to contribute to the result, as a fraction
+-/// of how long it took to reach a quorum.
+-const GRACE_PERIOD: f64 = 0.2;
++/// The default amount of time we wait for additional validators to contribute 
++/// to the result, as a fraction of how long it took to reach a quorum.
++const DEFAULT_GRACE_PERIOD: f64 = 0.1;
+ /// The maximum timeout for `communicate_with_quorum` if no quorum is reached.
+ const MAX_TIMEOUT: Duration = Duration::from_secs(60 * 60 * 24); // 1 day.
+ 
+@@ -97,14 +97,16 @@ pub enum CommunicationError<E: fmt::Debug> {
+ 
+ /// Executes a sequence of actions in parallel for all validators.
+ ///
+-/// Tries to stop early when a quorum is reached. If `grace_period` is not zero, other validators
+-/// are given this much additional time to contribute to the result, as a fraction of how long it
+-/// took to reach the quorum.
++/// Tries to stop early when a quorum is reached. If `grace_period` is specified, other validators
++/// are given additional time to contribute to the result. The grace period is calculated as a fraction
++/// (defaulting to `DEFAULT_GRACE_PERIOD`) of the time taken to reach quorum.
+ pub async fn communicate_with_quorum<'a, A, V, K, F, R, G>(
+     validator_clients: &'a [RemoteNode<A>],
+     committee: &Committee,
+     group_by: G,
+     execute: F,
++    // Grace period as a fraction of time taken to reach quorum
++    grace_period: impl Into<Option<f64>>,
+ ) -> Result<(K, Vec<V>), CommunicationError<NodeError>>
+ where
+     A: ValidatorNode + Clone + 'static,
+@@ -134,8 +136,9 @@ where
+     let mut highest_key_score = 0;
+     let mut value_scores = HashMap::new();
+     let mut error_scores = HashMap::new();
++    let grace_period = grace_period.into().unwrap_or(DEFAULT_GRACE_PERIOD);
+ 
+-    while let Ok(Some((name, result))) = timeout(
++    'vote_wait: while let Ok(Some((name, result))) = timeout(
+         end_time.map_or(MAX_TIMEOUT, |t| t.saturating_duration_since(Instant::now())),
+         responses.next(),
+     )
+@@ -167,13 +170,15 @@ where
+                 }
+             }
+         }
+-        // If a key reaches a quorum or it becomes clear that no key can, wait for the grace
+-        // period to collect more values or error information and then stop.
+-        if end_time.is_none()
+-            && (highest_key_score >= committee.quorum_threshold()
+-                || highest_key_score + remaining_votes < committee.quorum_threshold())
+-        {
+-            end_time = Some(Instant::now() + start_time.elapsed().mul_f64(GRACE_PERIOD));
++        // If it becomes clear that no key can reach a quorum, break early.
++        if highest_key_score + remaining_votes < committee.quorum_threshold() {
++            break 'vote_wait;
++        }
++
++        // If a key reaches a quorum, wait for the grace period to collect more values 
++        // or error information and then stop.
++        if end_time.is_none() && highest_key_score >= committee.quorum_threshold() {
++            end_time = Some(Instant::now() + start_time.elapsed().mul_f64(grace_period));
+         }
+     }
+ 
+diff --git a/linera-core/src/worker.rs b/linera-core/src/worker.rs
+index d1133ca..9e1adfd 100644
+--- a/linera-core/src/worker.rs
++++ b/linera-core/src/worker.rs
+@@ -271,6 +271,7 @@ where
+     storage: StorageClient,
+     /// Configuration options for the [`ChainWorker`]s.
+     chain_worker_config: ChainWorkerConfig,
++    /// The cache of executed blocks.
+     executed_block_cache: Arc<ValueCache<CryptoHash, Hashed<ExecutedBlock>>>,
+     /// Chain IDs that should be tracked by a worker.
+     tracked_chains: Option<Arc<RwLock<HashSet<ChainId>>>>,
+@@ -350,8 +351,8 @@ where
+         self
+     }
+ 
+-    #[instrument(level = "trace", skip(self, tracked_chains))]
+     /// Configures the subset of chains that this worker is tracking.
++    #[instrument(level = "trace", skip(self, tracked_chains))]
+     pub fn with_tracked_chains(
+         mut self,
+         tracked_chains: impl IntoIterator<Item = ChainId>,
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `linera-core/src/node.rs` (at 024925dfbeff)
+```
+    1 | // Copyright (c) Facebook, Inc. and its affiliates.
+    2 | // Copyright (c) Zefchain Labs, Inc.
+    3 | // SPDX-License-Identifier: Apache-2.0
+    4 | 
+    5 | #[cfg(not(web))]
+    6 | use futures::stream::BoxStream;
+    7 | #[cfg(web)]
+    8 | use futures::stream::LocalBoxStream as BoxStream;
+    9 | use futures::stream::Stream;
+   10 | use linera_base::{
+   11 |     crypto::{CryptoError, CryptoHash},
+   12 |     data_types::{ArithmeticError, Blob, BlobContent, BlockHeight},
+   13 |     identifiers::{BlobId, ChainId},
+   14 | };
+   15 | use linera_chain::{
+   16 |     data_types::{BlockProposal, Origin},
+   17 |     types::{
+   18 |         ConfirmedBlock, ConfirmedBlockCertificate, GenericCertificate, LiteCertificate, Timeout,
+   19 |         ValidatedBlock,
+   20 |     },
+   21 |     ChainError,
+   22 | };
+   23 | use linera_execution::{
+   24 |     committee::{Committee, ValidatorName},
+   25 |     ExecutionError,
+   26 | };
+   27 | use linera_version::VersionInfo;
+   28 | use linera_views::views::ViewError;
+   29 | use serde::{Deserialize, Serialize};
+   30 | use thiserror::Error;
+   31 | 
+   32 | use crate::{
+   33 |     data_types::{ChainInfoQuery, ChainInfoResponse},
+   34 |     worker::{Notification, WorkerError},
+   35 | };
+   36 | 
+   37 | /// A pinned [`Stream`] of Notifications.
+   38 | pub type NotificationStream = BoxStream<'static, Notification>;
+   39 | 
+   40 | /// Whether to wait for the delivery of outgoing cross-chain messages.
+   41 | #[derive(Debug, Default, Clone, Copy)]
+   42 | pub enum CrossChainMessageDelivery {
+   43 |     #[default]
+   44 |     NonBlocking,
+   45 |     Blocking,
+   46 | }
+   47 | 
+   48 | /// How to communicate with a validator node.
+   49 | #[allow(async_fn_in_trait)]
+   50 | #[cfg_attr(not(web), trait_variant::make(Send))]
+   51 | pub trait ValidatorNode {
+   52 |     #[cfg(not(web))]
+   53 |     type NotificationStream: Stream<Item = Notification> + Unpin + Send;
+   54 |     #[cfg(web)]
+   55 |     type NotificationStream: Stream<Item = Notification> + Unpin;
+   56 | 
+   57 |     /// Proposes a new block.
+   58 |     async fn handle_block_proposal(
+   59 |         &self,
+   60 |         proposal: BlockProposal,
+   61 |     ) -> Result<ChainInfoResponse, NodeError>;
+   62 | 
+   63 |     /// Processes a certificate without a value.
+   64 |     async fn handle_lite_certificate(
+   65 |         &self,
+   66 |         certificate: LiteCertificate<'_>,
+   67 |         delivery: CrossChainMessageDelivery,
+   68 |     ) -> Result<ChainInfoResponse, NodeError>;
+   69 | 
+   70 |     /// Processes a confirmed certificate.
+   71 |     async fn handle_confirmed_certificate(
+   72 |         &self,
+   73 |         certificate: GenericCertificate<ConfirmedBlock>,
+   74 |         blobs: Vec<Blob>,
+   75 |         delivery: CrossChainMessageDelivery,
+   76 |     ) -> Result<ChainInfoResponse, NodeError>;
+   77 | 
+   78 |     /// Processes a validated certificate.
+   79 |     async fn handle_validated_certificate(
+   80 |         &self,
+   81 |         certificate: GenericCertificate<ValidatedBlock>,
+   82 |         blobs: Vec<Blob>,
+   83 |     ) -> Result<ChainInfoResponse, NodeError>;
+   84 | 
+   85 |     /// Processes a timeout certificate.
+   86 |     async fn handle_timeout_certificate(
+   87 |         &self,
+   88 |         certificate: GenericCertificate<Timeout>,
+   89 |     ) -> Result<ChainInfoResponse, NodeError>;
+   90 | 
+   91 |     /// Handles information queries for this chain.
+   92 |     async fn handle_chain_info_query(
+   93 |         &self,
+   94 |         query: ChainInfoQuery,
+   95 |     ) -> Result<ChainInfoResponse, NodeError>;
+   96 | 
+   97 |     /// Gets the version info for this validator node.
+   98 |     async fn get_version_info(&self) -> Result<VersionInfo, NodeError>;
+   99 | 
+  100 |     /// Gets the network's genesis config hash.
+  101 |     async fn get_genesis_config_hash(&self) -> Result<CryptoHash, NodeError>;
+  102 | 
+  103 |     /// Subscribes to receiving notifications for a collection of chains.
+  104 |     async fn subscribe(&self, chains: Vec<ChainId>) -> Result<Self::NotificationStream, NodeError>;
+  105 | 
+  106 |     async fn download_blob_content(&self, blob_id: BlobId) -> Result<BlobContent, NodeError>;
+  107 | 
+  108 |     async fn download_certificate(
+  109 |         &self,
+  110 |         hash: CryptoHash,
+  111 |     ) -> Result<ConfirmedBlockCertificate, NodeError>;
+  112 | 
+  113 |     /// Requests a batch of certificates from the validator.
+  114 |     async fn download_certificates(
+  115 |         &self,
+  116 |         hashes: Vec<CryptoHash>,
+  117 |     ) -> Result<Vec<ConfirmedBlockCertificate>, NodeError>;
+  118 | 
+  119 |     /// Returns the hash of the `Certificate` that last used a blob.
+  120 |     async fn blob_last_used_by(&self, blob_id: BlobId) -> Result<CryptoHash, NodeError>;
+  121 | 
+  122 |     /// Returns the missing `Blob`s. by their ids.
+  123 |     async fn missing_blob_ids(&self, blob_ids: Vec<BlobId>) -> Result<Vec<BlobId>, NodeError>;
+  124 | }
+  125 | 
+  126 | /// Turn an address into a validator node.
+  127 | #[cfg_attr(not(web), trait_variant::make(Send + Sync))]
+  128 | pub trait ValidatorNodeProvider: 'static {
+  129 |     #[cfg(not(web))]
+  130 |     type Node: ValidatorNode + Send + Sync + Clone + 'static;
+  131 |     #[cfg(web)]
+  132 |     type Node: ValidatorNode + Clone + 'static;
+  133 | 
+  134 |     fn make_node(&self, address: &str) -> Result<Self::Node, NodeError>;
+  135 | 
+  136 |     fn make_nodes(
+  137 |         &self,
+  138 |         committee: &Committee,
+  139 |     ) -> Result<impl Iterator<Item = (ValidatorName, Self::Node)> + '_, NodeError> {
+  140 |         let validator_addresses: Vec<_> = committee
+  141 |             .validator_addresses()
+  142 |             .map(|(node, name)| (node, name.to_owned()))
+  143 |             .collect();
+  144 |         self.make_nodes_from_list(validator_addresses)
+  145 |     }
+  146 | 
+  147 |     fn make_nodes_from_list<A>(
+  148 |         &self,
+  149 |         validators: impl IntoIterator<Item = (ValidatorName, A)>,
+  150 |     ) -> Result<impl Iterator<Item = (ValidatorName, Self::Node)>, NodeError>
+  151 |     where
+  152 |         A: AsRef<str>,
+  153 |     {
+  154 |         Ok(validators
+  155 |             .into_iter()
+  156 |             .map(|(name, address)| Ok((name, self.make_node(address.as_ref())?)))
+  157 |             .collect::<Result<Vec<_>, NodeError>>()?
+  158 |             .into_iter())
+  159 |     }
+  160 | }
+  161 | 
+  162 | /// Error type for node queries.
+  163 | ///
+  164 | /// This error is meant to be serialized over the network and aggregated by clients (i.e.
+  165 | /// clients will track validator votes on each error value).
+  166 | #[derive(Eq, PartialEq, Clone, Debug, Serialize, Deserialize, Error, Hash)]
+  167 | pub enum NodeError {
+  168 |     #[error("Cryptographic error: {error}")]
+  169 |     CryptoError { error: String },
+  170 | 
+  171 |     #[error("Arithmetic error: {error}")]
+  172 |     ArithmeticError { error: String },
+  173 | 
+  174 |     #[error("Error while accessing storage: {error}")]
+  175 |     ViewError { error: String },
+  176 | 
+  177 |     #[error("Chain error: {error}")]
+  178 |     ChainError { error: String },
+  179 | 
+  180 |     #[error("Worker error: {error}")]
+  181 |     WorkerError { error: String },
+  182 | 
+  183 |     // This error must be normalized during conversions.
+  184 |     #[error("The chain {0:?} is not active in validator")]
+  185 |     InactiveChain(ChainId),
+  186 | 
+  187 |     // This error must be normalized during conversions.
+  188 |     #[error(
+  189 |         "Cannot vote for block proposal of chain {chain_id:?} because a message \
+  190 |          from chain {origin:?} at height {height:?} has not been received yet"
+  191 |     )]
+  192 |     MissingCrossChainUpdate {
+  193 |         chain_id: ChainId,
+  194 |         origin: Box<Origin>,
+  195 |         height: BlockHeight,
+  196 |     },
+  197 | 
+  198 |     #[error("Blobs not found: {0:?}")]
+  199 |     BlobsNotFound(Vec<BlobId>),
+  200 | 
+  201 |     // This error must be normalized during conversions.
+  202 |     #[error("We don't have the value for the certificate.")]
+  203 |     MissingCertificateValue,
+  204 | 
+  205 |     #[error("Response doesn't contain requested ceritifcates: {0:?}")]
+  206 |     MissingCertificates(Vec<CryptoHash>),
+  207 | 
+  208 |     #[error("Validator's response to block proposal failed to include a vote")]
+  209 |     MissingVoteInValidatorResponse,
+  210 | 
+  211 |     #[error(
+  212 |         "Failed to update validator because our local node doesn't have an active chain {0:?}"
+  213 |     )]
+  214 |     InactiveLocalChain(ChainId),
+  215 | 
+  216 |     #[error("The received chain info response is invalid")]
+  217 |     InvalidChainInfoResponse,
+  218 |     #[error("Unexpected certificate value")]
+  219 |     UnexpectedCertificateValue,
+  220 | 
+  221 |     // Networking errors.
+  222 |     // TODO(#258): These errors should be defined in linera-rpc.
+  223 |     #[error("Cannot deserialize")]
+  224 |     InvalidDecoding,
+  225 |     #[error("Unexpected message")]
+  226 |     UnexpectedMessage,
+  227 |     #[error("Grpc error: {error}")]
+  228 |     GrpcError { error: String },
+  229 |     #[error("Network error while querying service: {error}")]
+  230 |     ClientIoError { error: String },
+  231 |     #[error("Failed to resolve validator address: {address}")]
+  232 |     CannotResolveValidatorAddress { address: String },
+  233 |     #[error("Subscription error due to incorrect transport. Was expecting gRPC, instead found: {transport}")]
+  234 |     SubscriptionError { transport: String },
+  235 |     #[error("Failed to subscribe; tonic status: {status}")]
+  236 |     SubscriptionFailed { status: String },
+  237 | 
+  238 |     #[error("Node failed to provide a 'last used by' certificate for the blob")]
+  239 |     InvalidCertificateForBlob(BlobId),
+  240 |     #[error("Node returned a BlobsNotFound error with duplicates")]
+  241 |     DuplicatesInBlobsNotFound,
+  242 |     #[error("Node returned a BlobsNotFound error with unexpected blob IDs")]
+  243 |     UnexpectedEntriesInBlobsNotFound,
+  244 |     #[error("Node returned a BlobsNotFound error with an empty list of missing blob IDs")]
+  245 |     EmptyBlobsNotFound,
+  246 |     #[error("Local error handling validator response")]
+  247 |     ResponseHandlingError { error: String },
+  248 | }
+  249 | 
+  250 | impl From<tonic::Status> for NodeError {
+  251 |     fn from(status: tonic::Status) -> Self {
+  252 |         Self::GrpcError {
+  253 |             error: status.to_string(),
+  254 |         }
+  255 |     }
+  256 | }
+  257 | 
+  258 | impl CrossChainMessageDelivery {
+  259 |     pub fn new(wait_for_outgoing_messages: bool) -> Self {
+  260 |         if wait_for_outgoing_messages {
+  261 |             CrossChainMessageDelivery::Blocking
+  262 |         } else {
+  263 |             CrossChainMessageDelivery::NonBlocking
+  264 |         }
+  265 |     }
+  266 | 
+  267 |     pub fn wait_for_outgoing_messages(self) -> bool {
+  268 |         match self {
+  269 |             CrossChainMessageDelivery::NonBlocking => false,
+  270 |             CrossChainMessageDelivery::Blocking => true,
+  271 |         }
+  272 |     }
+  273 | }
+  274 | 
+  275 | impl From<ViewError> for NodeError {
+  276 |     fn from(error: ViewError) -> Self {
+  277 |         match error {
+  278 |             ViewError::BlobsNotFound(blob_ids) => Self::BlobsNotFound(blob_ids),
+  279 |             error => Self::ViewError {
+  280 |                 error: error.to_string(),
+  281 |             },
+  282 |         }
+  283 |     }
+  284 | }
+  285 | 
+  286 | impl From<ArithmeticError> for NodeError {
+  287 |     fn from(error: ArithmeticError) -> Self {
+  288 |         Self::ArithmeticError {
+  289 |             error: error.to_string(),
+  290 |         }
+  291 |     }
+  292 | }
+  293 | 
+  294 | impl From<CryptoError> for NodeError {
+  295 |     fn from(error: CryptoError) -> Self {
+  296 |         Self::CryptoError {
+  297 |             error: error.to_string(),
+  298 |         }
+  299 |     }
+  300 | }
+  301 | 
+  302 | impl From<ChainError> for NodeError {
+  303 |     fn from(error: ChainError) -> Self {
+  304 |         match error {
+  305 |             ChainError::MissingCrossChainUpdate {
+  306 |                 chain_id,
+  307 |                 origin,
+  308 |                 height,
+  309 |             } => Self::MissingCrossChainUpdate {
+  310 |                 chain_id,
+  311 |                 origin,
+  312 |                 height,
+  313 |             },
+  314 |             ChainError::InactiveChain(chain_id) => Self::InactiveChain(chain_id),
+  315 |             ChainError::BlobsNotFound(blob_ids) => Self::BlobsNotFound(blob_ids),
+  316 |             ChainError::ExecutionError(execution_error, context) => {
+  317 |                 if let ExecutionError::BlobsNotFound(blob_ids) = *execution_error {
+  318 |                     Self::BlobsNotFound(blob_ids)
+  319 |                 } else {
+  320 |                     Self::ChainError {
+  321 |                         error: ChainError::ExecutionError(execution_error, context).to_string(),
+  322 |                     }
+  323 |                 }
+  324 |             }
+  325 |             error => Self::ChainError {
+  326 |                 error: error.to_string(),
+  327 |             },
+  328 |         }
+  329 |     }
+  330 | }
+  331 | 
+  332 | impl From<WorkerError> for NodeError {
+  333 |     fn from(error: WorkerError) -> Self {
+  334 |         match error {
+  335 |             WorkerError::ChainError(error) => (*error).into(),
+  336 |             WorkerError::MissingCertificateValue => Self::MissingCertificateValue,
+  337 |             WorkerError::BlobsNotFound(blob_ids) => Self::BlobsNotFound(blob_ids),
+  338 |             error => Self::WorkerError {
+  339 |                 error: error.to_string(),
+  340 |             },
+  341 |         }
+  342 |     }
+  343 | }
+```
+
+### File: `linera-core/src/updater.rs` (at 024925dfbeff)
+```
+    1 | // Copyright (c) Facebook, Inc. and its affiliates.
+    2 | // Copyright (c) Zefchain Labs, Inc.
+    3 | // SPDX-License-Identifier: Apache-2.0
+    4 | 
+    5 | use std::{
+    6 |     collections::{BTreeMap, HashMap, HashSet},
+    7 |     fmt,
+    8 |     hash::Hash,
+    9 |     ops::Range,
+   10 | };
+   11 | 
+   12 | use futures::{stream, stream::TryStreamExt, Future, StreamExt};
+   13 | use linera_base::{
+   14 |     data_types::{BlockHeight, Round},
+   15 |     identifiers::{BlobId, ChainId},
+   16 |     time::{timer::timeout, Duration, Instant},
+   17 | };
+   18 | use linera_chain::{
+   19 |     data_types::{BlockProposal, LiteVote},
+   20 |     types::{ConfirmedBlock, GenericCertificate, ValidatedBlock, ValidatedBlockCertificate},
+   21 | };
+   22 | use linera_execution::committee::Committee;
+   23 | use linera_storage::Storage;
+   24 | use thiserror::Error;
+   25 | 
+   26 | use crate::{
+   27 |     client::ChainClientError,
+   28 |     data_types::{ChainInfo, ChainInfoQuery},
+   29 |     local_node::LocalNodeClient,
+   30 |     node::{CrossChainMessageDelivery, NodeError, ValidatorNode},
+   31 |     remote_node::RemoteNode,
+   32 | };
+   33 | 
+   34 | /// The default amount of time we wait for additional validators to contribute 
+   35 | /// to the result, as a fraction of how long it took to reach a quorum.
+   36 | const DEFAULT_GRACE_PERIOD: f64 = 0.1;
+   37 | /// The maximum timeout for `communicate_with_quorum` if no quorum is reached.
+   38 | const MAX_TIMEOUT: Duration = Duration::from_secs(60 * 60 * 24); // 1 day.
+   39 | 
+   40 | /// Used for `communicate_chain_action`
+   41 | #[derive(Clone)]
+   42 | pub enum CommunicateAction {
+   43 |     SubmitBlock {
+   44 |         proposal: Box<BlockProposal>,
+   45 |         blob_ids: HashSet<BlobId>,
+   46 |     },
+   47 |     FinalizeBlock {
+   48 |         certificate: ValidatedBlockCertificate,
+   49 |         delivery: CrossChainMessageDelivery,
+   50 |     },
+   51 |     RequestTimeout {
+   52 |         chain_id: ChainId,
+   53 |         height: BlockHeight,
+   54 |         round: Round,
+   55 |     },
+   56 | }
+   57 | 
+   58 | impl CommunicateAction {
+   59 |     /// The round to which this action pertains.
+   60 |     pub fn round(&self) -> Round {
+   61 |         match self {
+   62 |             CommunicateAction::SubmitBlock { proposal, .. } => proposal.content.round,
+   63 |             CommunicateAction::FinalizeBlock { certificate, .. } => certificate.round,
+   64 |             CommunicateAction::RequestTimeout { round, .. } => *round,
+   65 |         }
+   66 |     }
+   67 | }
+   68 | 
+   69 | #[derive(Clone)]
+   70 | pub struct ValidatorUpdater<A, S>
+   71 | where
+   72 |     S: Storage,
+   73 | {
+   74 |     pub chain_worker_count: usize,
+   75 |     pub remote_node: RemoteNode<A>,
+   76 |     pub local_node: LocalNodeClient<S>,
+   77 | }
+   78 | 
+   79 | /// An error result for [`communicate_with_quorum`].
+   80 | #[derive(Error, Debug)]
+   81 | pub enum CommunicationError<E: fmt::Debug> {
+   82 |     /// No consensus is possible since validators returned different possibilities
+   83 |     /// for the next block
+   84 |     #[error(
+   85 |         "No error but failed to find a consensus block. Consensus threshold: {0}, Proposals: {1:?}"
+   86 |     )]
+   87 |     NoConsensus(u64, Vec<(u64, usize)>),
+   88 |     /// A single error that was returned by a sufficient number of nodes to be trusted as
+   89 |     /// valid.
+   90 |     #[error("Failed to communicate with a quorum of validators: {0}")]
+   91 |     Trusted(E),
+   92 |     /// No single error reached the validity threshold so we're returning a sample of
+   93 |     /// errors for debugging purposes, together with their weight.
+   94 |     #[error("Failed to comm

@@ -1,0 +1,928 @@
+# Pull Request Under Review
+- Repository: kestra-io/kestra
+- Language: Java
+- PR Number: #7191
+- Title: (unavailable)
+- Base Commit: bfcfb2ac16dd8f198a99fef43072cb178f9a1d8e
+- Review Commit: 0ec45f028467c99d8d1efeee6c201210d9433e6d
+
+## Unified Diff
+```diff
+diff --git a/core/src/main/java/io/kestra/core/runners/pebble/Extension.java b/core/src/main/java/io/kestra/core/runners/pebble/Extension.java
+index 890aaf6..2d75c51 100644
+--- a/core/src/main/java/io/kestra/core/runners/pebble/Extension.java
++++ b/core/src/main/java/io/kestra/core/runners/pebble/Extension.java
+@@ -47,6 +47,12 @@ public class Extension extends AbstractExtension {
+     @Inject
+     private FileSizeFunction fileSizeFunction;
+ 
++    @Inject
++    private FileEmptyFunction fileEmptyFunction;
++
++    @Inject
++    private FileExistsFunction fileExistsFunction;
++
+     @Inject
+     @Nullable
+     private ErrorLogsFunction errorLogsFunction;
+@@ -152,6 +158,8 @@ public class Extension extends AbstractExtension {
+         }
+         functions.put("randomInt", new RandomIntFunction());
+         functions.put("randomPort", new RandomPortFunction());
++        functions.put("fileExists", fileExistsFunction);
++        functions.put("fileEmpty", fileEmptyFunction);
+         return functions;
+     }
+ 
+diff --git a/core/src/main/java/io/kestra/core/runners/pebble/functions/FileEmptyFunction.java b/core/src/main/java/io/kestra/core/runners/pebble/functions/FileEmptyFunction.java
+new file mode 100644
+index 0000000..6f93f4c
+--- /dev/null
++++ b/core/src/main/java/io/kestra/core/runners/pebble/functions/FileEmptyFunction.java
+@@ -0,0 +1,103 @@
++package io.kestra.core.runners.pebble.functions;
++
++import io.kestra.core.storages.StorageInterface;
++import io.kestra.core.utils.Slugify;
++import io.micronaut.context.annotation.Value;
++import io.pebbletemplates.pebble.error.PebbleException;
++import io.pebbletemplates.pebble.extension.Function;
++import io.pebbletemplates.pebble.template.EvaluationContext;
++import io.pebbletemplates.pebble.template.PebbleTemplate;
++import jakarta.inject.Inject;
++import jakarta.inject.Singleton;
++
++import java.io.IOException;
++import java.io.InputStream;
++import java.net.URI;
++import java.nio.charset.StandardCharsets;
++import java.util.List;
++import java.util.Map;
++
++@Singleton
++public class FileEmptyFunction implements Function {
++    private static final String ERROR_MESSAGE = "The 'read' function expects an argument 'path' that is a path to a namespace file or an internal storage URI.";
++    private static final String KESTRA_SCHEME = "kestra:///";
++    private static final String TRIGGER = "trigger";
++    private static final String NAMESPACE = "namespace";
++    private static final String ID  = "id";
++
++    @Inject
++    private StorageInterface storageInterface;
++
++    @Override
++    public List<String> getArgumentNames() {
++        return List.of("path");
++    }
++
++    @Override
++    public Object execute(Map<String, Object> args, PebbleTemplate self, EvaluationContext context, int lineNumber) {
++
++        if (!args.containsKey("path")) {
++            throw new PebbleException(null, ERROR_MESSAGE, lineNumber, self.getName());
++        }
++
++        Object path = args.get("path");
++        URI uri = getUriFromThePath(path, lineNumber, self);
++
++        try {
++            return readAndCheckEmptyFileFromInternalStorage(context, uri);
++        } catch (IOException e) {
++            throw new PebbleException(e, e.getMessage(), lineNumber, self.getName());
++        }
++
++    }
++
++    private URI getUriFromThePath(Object path, int lineNumber, PebbleTemplate self) {
++        if (path instanceof URI u) {
++            return u;
++        } else if (path instanceof String str && str.startsWith(KESTRA_SCHEME)) {
++            return URI.create(str);
++        } else {
++            throw new PebbleException(null, "Unable to create the URI from the path " + path, lineNumber, self.getName());
++        }
++    }
++
++    @SuppressWarnings("unchecked")
++    private boolean readAndCheckEmptyFileFromInternalStorage(EvaluationContext context, URI path) throws IOException {
++        Map<String, String> flow = (Map<String, String>) context.getVariable("flow");
++        Map<String, String> execution = (Map<String, String>) context.getVariable("execution");
++
++        boolean isFileFromCurrentExecution = isFileUriValid(flow.get(NAMESPACE), flow.get(ID), execution.get(ID), path);
++
++        if (!isFileFromCurrentExecution) {
++            checkIfFileFromParentExecution(context, path);
++        }
++        try (InputStream inputStream = storageInterface.get(flow.get("tenantId"), flow.get("namespace"), path)) {
++            return new String(inputStream.readAllBytes(), StandardCharsets.UTF_8).isBlank();
++        }
++    }
++
++    private void checkIfFileFromParentExecution(EvaluationContext context, URI path) {
++        if (context.getVariable(TRIGGER) != null) {
++            // if there is a trigger of type execution, we also allow accessing a file from the parent execution
++            Map<String, String> trigger = (Map<String, String>) context.getVariable(TRIGGER);
++
++            if (!isFileUriValid(trigger.get(NAMESPACE), trigger.get("flowId"), trigger.get("executionId"), path)) {
++                throw new IllegalArgumentException("Unable to read the file '" + path + "' as it didn't belong to the current execution");
++            }
++        }
++        else {
++            throw new IllegalArgumentException("Unable to read the file '" + path + "' as it didn't belong to the current execution");
++        }
++    }
++
++    private boolean isFileUriValid(String namespace, String flowId, String executionId, URI path) {
++        // Internal storage URI should be: kestra:///$namespace/$flowId/executions/$executionId/tasks/$taskName/$taskRunId/$random.ion or kestra:///$namespace/$flowId/executions/$executionId/trigger/$triggerName/$random.ion
++        // We check that the file is for the given flow execution
++        if (namespace == null || flowId == null || executionId == null) {
++            return false;
++        }
++
++        String authorizedBasePath = KESTRA_SCHEME + namespace.replace(".", "/") + "/" + Slugify.of(flowId) + "/executions/" + executionId + "/";
++        return path.toString().startsWith(authorizedBasePath);
++    }
++}
+\ No newline at end of file
+diff --git a/core/src/main/java/io/kestra/core/runners/pebble/functions/FileExistsFunction.java b/core/src/main/java/io/kestra/core/runners/pebble/functions/FileExistsFunction.java
+new file mode 100644
+index 0000000..17b4ca5
+--- /dev/null
++++ b/core/src/main/java/io/kestra/core/runners/pebble/functions/FileExistsFunction.java
+@@ -0,0 +1,99 @@
++package io.kestra.core.runners.pebble.functions;
++
++import io.kestra.core.storages.StorageInterface;
++import io.kestra.core.utils.Slugify;
++import io.pebbletemplates.pebble.error.PebbleException;
++import io.pebbletemplates.pebble.extension.Function;
++import io.pebbletemplates.pebble.template.EvaluationContext;
++import io.pebbletemplates.pebble.template.PebbleTemplate;
++import jakarta.inject.Inject;
++import jakarta.inject.Singleton;
++
++import java.io.IOException;
++import java.net.URI;
++import java.util.List;
++import java.util.Map;
++
++@Singleton
++public class FileExistsFunction implements Function {
++    private static final String ERROR_MESSAGE = "The 'fileSize' function expects an argument 'path' that is a path to the internal storage URI.";
++    private static final String KESTRA_SCHEME = "kestra:///";
++    private static final String TRIGGER = "trigger";
++    private static final String NAMESPACE = "namespace";
++    private static final String ID  = "id";
++
++    @Inject
++    private StorageInterface storageInterface;
++
++    @Override
++    public List<String> getArgumentNames() {
++        return List.of("path");
++    }
++
++    @Override
++    public Object execute(Map<String, Object> args, PebbleTemplate self, EvaluationContext context, int lineNumber) {
++
++        if (!args.containsKey("path")) {
++            throw new PebbleException(null, ERROR_MESSAGE, lineNumber, self.getName());
++        }
++
++        Object path = args.get("path");
++        URI uri = getUriFromThePath(path, lineNumber, self);
++
++        try {
++            return checkFileExistsFromInternalStorage(context, uri);
++        } catch (IOException e) {
++            throw new PebbleException(e, e.getMessage(), lineNumber, self.getName());
++        }
++
++    }
++
++    private URI getUriFromThePath(Object path, int lineNumber, PebbleTemplate self) {
++        if (path instanceof URI u) {
++            return u;
++        } else if (path instanceof String str && str.startsWith(KESTRA_SCHEME)) {
++            return URI.create(str);
++        } else {
++            throw new PebbleException(null, "Unable to create the URI from the path " + path, lineNumber, self.getName());
++        }
++    }
++
++    @SuppressWarnings("unchecked")
++    private boolean checkFileExistsFromInternalStorage(EvaluationContext context, URI path) throws IOException {
++        Map<String, String> flow = (Map<String, String>) context.getVariable("flow");
++        Map<String, String> execution = (Map<String, String>) context.getVariable("execution");
++
++        boolean isFileFromCurrentExecution = isFileUriValid(flow.get(NAMESPACE), flow.get(ID), execution.get(ID), path);
++
++        if (!isFileFromCurrentExecution) {
++            checkIfFileFromParentExecution(context, path);
++        }
++
++        return storageInterface.exists(flow.get("tenantId"), flow.get("namespace"), path);
++    }
++
++    private void checkIfFileFromParentExecution(EvaluationContext context, URI path) {
++        if (context.getVariable(TRIGGER) != null) {
++            // if there is a trigger of type execution, we also allow accessing a file from the parent execution
++            Map<String, String> trigger = (Map<String, String>) context.getVariable(TRIGGER);
++
++            if (!isFileUriValid(trigger.get(NAMESPACE), trigger.get("flowId"), trigger.get("executionId"), path)) {
++                throw new IllegalArgumentException("Unable to read the file '" + path + "' as it didn't belong to the current execution");
++            }
++        }
++        else {
++            throw new IllegalArgumentException("Unable to read the file '" + path + "' as it didn't belong to the current execution");
++        }
++    }
++
++    private boolean isFileUriValid(String namespace, String flowId, String executionId, URI path) {
++        // Internal storage URI should be: kestra:///$namespace/$flowId/executions/$executionId/tasks/$taskName/$taskRunId/$random.ion or kestra:///$namespace/$flowId/executions/$executionId/trigger/$triggerName/$random.ion
++        // We check that the file is for the given flow execution
++        if (namespace == null || flowId == null || executionId == null) {
++            return false;
++        }
++
++        String authorizedBasePath = KESTRA_SCHEME + namespace.replace(".", "/") + "/" + Slugify.of(flowId) + "/executions/" + executionId + "/";
++        return path.toString().startsWith(authorizedBasePath);
++    }
++}
+diff --git a/core/src/test/java/io/kestra/core/runners/pebble/functions/FileEmptyFunctionTest.java b/core/src/test/java/io/kestra/core/runners/pebble/functions/FileEmptyFunctionTest.java
+new file mode 100644
+index 0000000..d5049af
+--- /dev/null
++++ b/core/src/test/java/io/kestra/core/runners/pebble/functions/FileEmptyFunctionTest.java
+@@ -0,0 +1,90 @@
++package io.kestra.core.runners.pebble.functions;
++
++import io.kestra.core.exceptions.IllegalVariableEvaluationException;
++import io.kestra.core.junit.annotations.KestraTest;
++import io.kestra.core.runners.VariableRenderer;
++import io.kestra.core.storages.StorageInterface;
++import io.kestra.core.utils.IdUtils;
++import jakarta.inject.Inject;
++import org.junit.jupiter.api.Test;
++
++import java.io.ByteArrayInputStream;
++import java.io.IOException;
++import java.net.URI;
++import java.util.Map;
++
++import static org.junit.jupiter.api.Assertions.*;
++
++@KestraTest
++class FileEmptyFunctionTest {
++
++    private static final String NAMESPACE = "my.namespace";
++    private static final String FLOW = "flow";
++
++    @Inject
++    VariableRenderer variableRenderer;
++
++    @Inject
++    StorageInterface storageInterface;
++
++    private URI getInternalStorageURI(String executionId) {
++        return URI.create("/" + NAMESPACE.replace(".", "/") + "/" + FLOW + "/executions/" + executionId + "/tasks/task/" + IdUtils.create() + "/123456.ion");
++    }
++
++    private URI getInternalStorageFile(URI internalStorageURI, String text) throws IOException {
++        return storageInterface.put(null, NAMESPACE, internalStorageURI, new ByteArrayInputStream(text.getBytes()));
++    }
++
++    @Test
++    void shouldReturnFalseForFileWithText() throws IOException, IllegalVariableEvaluationException {
++        String executionId = IdUtils.create();
++        URI internalStorageURI = getInternalStorageURI(executionId);
++        URI internalStorageFile = getInternalStorageFile(internalStorageURI, "NOT AN EMPTY FILE");
++
++        // test for an authorized execution
++        Map<String, Object> variables = Map.of(
++            "flow", Map.of(
++                "id", FLOW,
++                "namespace", NAMESPACE),
++            "execution", Map.of("id", executionId)
++        );
++        boolean render = Boolean.parseBoolean(variableRenderer.render("{{ fileEmpty('" + internalStorageFile + "') }}", variables));
++        assertFalse(render);
++    }
++
++    @Test
++    void shouldReturnTrueForEmpty() throws IOException, IllegalVariableEvaluationException {
++        String executionId = IdUtils.create();
++        URI internalStorageURI = getInternalStorageURI(executionId);
++        URI internalStorageFile = getInternalStorageFile(internalStorageURI, "");
++
++        // test for an authorized execution
++        Map<String, Object> variables = Map.of(
++            "flow", Map.of(
++                "id", FLOW,
++                "namespace", NAMESPACE),
++            "execution", Map.of("id", executionId)
++        );
++        boolean render = Boolean.parseBoolean(variableRenderer.render("{{ fileEmpty('" + internalStorageFile + "') }}", variables));
++        assertTrue(render);
++    }
++
++    @Test
++    void shouldReturnTrueForFileWithOnlyWhiteSpace() throws IOException, IllegalVariableEvaluationException {
++        String executionId = IdUtils.create();
++        URI internalStorageURI = getInternalStorageURI(executionId);
++        URI internalStorageFile = getInternalStorageFile(internalStorageURI, "   ");
++
++        // test for an authorized execution
++        Map<String, Object> variables = Map.of(
++            "flow", Map.of(
++                "id", FLOW,
++                "namespace", NAMESPACE),
++            "execution", Map.of("id", executionId)
++        );
++
++        boolean render = Boolean.parseBoolean(variableRenderer.render("{{ fileEmpty('" + internalStorageFile + "') }}", variables));
++        assertTrue(render);
++    }
++
++}
+\ No newline at end of file
+diff --git a/core/src/test/java/io/kestra/core/runners/pebble/functions/FileExistsFunctionTest.java b/core/src/test/java/io/kestra/core/runners/pebble/functions/FileExistsFunctionTest.java
+new file mode 100644
+index 0000000..aed6069
+--- /dev/null
++++ b/core/src/test/java/io/kestra/core/runners/pebble/functions/FileExistsFunctionTest.java
+@@ -0,0 +1,71 @@
++package io.kestra.core.runners.pebble.functions;
++
++import io.kestra.core.exceptions.IllegalVariableEvaluationException;
++import io.kestra.core.junit.annotations.KestraTest;
++import io.kestra.core.runners.VariableRenderer;
++import io.kestra.core.storages.StorageInterface;
++import io.kestra.core.utils.IdUtils;
++import jakarta.inject.Inject;
++import org.junit.jupiter.api.Test;
++
++import java.io.ByteArrayInputStream;
++import java.io.IOException;
++import java.net.URI;
++import java.util.Map;
++
++import static org.junit.jupiter.api.Assertions.*;
++
++@KestraTest
++class FileExistsFunctionTest {
++
++    private static final String NAMESPACE = "my.namespace";
++    private static final String FLOW = "flow";
++
++    @Inject
++    VariableRenderer variableRenderer;
++
++    @Inject
++    StorageInterface storageInterface;
++
++    private URI getInternalStorageURI(String executionId) {
++        return URI.create("/" + NAMESPACE.replace(".", "/") + "/" + FLOW + "/executions/" + executionId + "/tasks/task/" + IdUtils.create() + "/123456.ion");
++    }
++
++    private URI getInternalStorageFile(URI internalStorageURI, String text) throws IOException {
++        return storageInterface.put(null, NAMESPACE, internalStorageURI, new ByteArrayInputStream(text.getBytes()));
++    }
++
++    @Test
++    void shouldReturnTrueForExistingFile() throws IOException, IllegalVariableEvaluationException {
++        String executionId = IdUtils.create();
++        URI internalStorageURI = getInternalStorageURI(executionId);
++        URI internalStorageFile = getInternalStorageFile(internalStorageURI, "EXISTING FILE");
++
++        // test for an authorized execution
++        Map<String, Object> variables = Map.of(
++            "flow", Map.of(
++                "id", FLOW,
++                "namespace", NAMESPACE),
++            "execution", Map.of("id", executionId)
++        );
++        boolean render = Boolean.parseBoolean(variableRenderer.render("{{ fileExists('" + internalStorageFile + "') }}", variables));
++        assertTrue(render);
++    }
++
++    @Test
++    void shouldReturnFalseForNonExistentFile() throws IOException, IllegalVariableEvaluationException {
++        String executionId = IdUtils.create();
++        URI internalStorageURI = getInternalStorageURI(executionId);
++        URI internalStorageFile = URI.create("kestra://" + internalStorageURI.getRawPath()); // Don't create file just pass the URI.
++
++        // test for an authorized execution
++        Map<String, Object> variables = Map.of(
++            "flow", Map.of(
++                "id", FLOW,
++                "namespace", NAMESPACE),
++            "execution", Map.of("id", executionId)
++        );
++        boolean render = Boolean.parseBoolean(variableRenderer.render("{{ fileExists('" + internalStorageFile + "') }}", variables));
++        assertFalse(render);
++    }
++}
+\ No newline at end of file
+diff --git a/ui/src/assets/docs/basic.md b/ui/src/assets/docs/basic.md
+index 8d9f3a2..e1c3b6a 100644
+--- a/ui/src/assets/docs/basic.md
++++ b/ui/src/assets/docs/basic.md
+@@ -267,58 +267,61 @@ The table below lists common Pebble expressions and functions.
+ 
+ The table below lists Pebble functions and filter expressions:
+ 
+-| Filter           | Example and Description                                                                                                          |
+-|------------------|----------------------------------------------------------------------------------------------------------------------------------|
+-| `abs`            | `{{ -7 \| abs }}` — Returns the absolute value of -7, resulting in 7.                                                            |
+-| `number`         | `{{ "123" \| number }}` — Parses the string "123" into the number 123.                                                           |
+-| `numberFormat`   | `{{ 12345.6789 \| numberFormat("###,###.##") }}` — Formats the number 12345.6789 as "12,345.68".                                 |
+-| `replace`        | `{{ "Hello, world!" \| replace("world", "Kestra") }}` — Replaces "world" with "Kestra", resulting in "Hello, Kestra!".           |
+-| `yaml`           | `{{ myObject \| yaml }}` — Converts `myObject` into a YAML string.                                                               |
+-| `indent`         | `{{ "Hello\nworld" \| indent(4) }}` — Adds 4 spaces before each line except the first, resulting in "Hello\n    world".          |
+-| `nindent`        | `{{ "Hello\nworld" \| nindent(4) }}` — Adds a newline and then 4 spaces before each line, resulting in "\n    Hello\n    world". |
+-| `toJson`         | `{{ myObject \| toJson }}` — Converts `myObject` into a JSON string.                                                             |
+-| `toIon`          | `{{ myObject \| toIon }}` — Converts `myObject` into a ION string.                                                               |
+-| `jq`             | `{{ myObject \| jq(".foo") }}` — Applies JQ expression to extract the "foo" property from `myObject`.                            |
+-| `length`         | `{{ "Hello" \| length }}` — Returns the length of "Hello", which is 5.                                                           |
+-| `merge`          | `{{ [1, 2] \| merge([3, 4]) }}` — Merges two lists, resulting in [1, 2, 3, 4].                                                   |
+-| `reverse`        | `{{ [1, 2, 3] \| reverse }}` — Reverses the list, resulting in [3, 2, 1].                                                        |
+-| `rsort`          | `{{ [3, 1, 2] \| rsort }}` — Sorts the list in reverse order, resulting in [3, 2, 1].                                            |
+-| `slice`          | `{{ "Hello, world!" \| slice(0, 5) }}` — Extracts a substring, resulting in "Hello".                                             |
+-| `sort`           | `{{ [3, 1, 2] \| sort }}` — Sorts the list in ascending order, resulting in [1, 2, 3].                                           |
+-| `split`          | `{{ "a,b,c" \| split(",") }}` — Splits the string into a list, resulting in ["a", "b", "c"].                                     |
+-| `capitalize`     | `{{ "hello" \| capitalize }}` — Capitalizes the first letter, resulting in "Hello".                                              |
+-| `join`           | `{{ ["a", "b", "c"] \| join(",") }}` — Joins the list into a string, resulting in "a,b,c".                                       |
+-| `keys`           | `{{ {"a": 1, "b": 2} \| keys }}` — Returns the keys of the map, resulting in ["a", "b"].                                         |
+-| `date`           | `{{ execution.startDate \| date("yyyy-MM-dd") }}` — Formats the date as "yyyy-MM-dd".                                            |
+-| `dateAdd`        | `{{ execution.startDate \| dateAdd(1, "DAYS") }}` — Adds 1 day to the date.                                                      |
+-| `timestamp`      | `{{ execution.startDate \| timestamp }}` — Converts the date to a Unix timestamp in seconds.                                     |
+-| `timestampMicro` | `{{ execution.startDate \| timestampMicro }}` — Converts the date to a Unix timestamp in microseconds.                           |
+-| `timestampNano`  | `{{ execution.startDate \| timestampNano }}` — Converts the date to a Unix timestamp in nanoseconds.                             |
+-| `default`        | `{{ myVar \| default("default value") }}` — Returns "default value" if `myVar` is null or empty.                                 |
+-| `trim`           | `{{ " Hello " \| trim }}` — Trims leading and trailing whitespace, resulting in "Hello".                                         |
+-| `truncate`       | `{{ "Hello, world!" \| truncate(5) }}` — Truncates the string to 5 characters, resulting in "Hello".                             |
+-| `lower`          | `{{ "HELLO" \| lower }}` — Converts the string to lowercase, resulting in "hello".                                               |
+-| `upper`          | `{{ "hello" \| upper }}` — Converts the string to uppercase, resulting in "HELLO".                                               |
+-| `first`          | `{{ [1, 2, 3] \| first }}` — Returns the first element of the list, resulting in 1.                                              |
+-| `last`           | `{{ [1, 2, 3] \| last }}` — Returns the last element of the list, resulting in 3.                                                |
+-| `unique`         | `{{ [1, 2, 2, 3] \| unique }}` — Returns a list of unique elements, resulting in [1, 2, 3].                                      |
+-| `urlEncode`      | `{{ "a b" \| urlEncode }}` — URL encodes the string, resulting in "a%20b".                                                       |
+-| `urlDecode`      | `{{ "a%20b" \| urlDecode }}` — URL decodes the string, resulting in "a b".                                                       |
+-| `base64Encode`   | `{{ "hello" \| base64Encode }}` — Encodes the string in base64, resulting in "aGVsbG8=".                                         |
+-| `base64Decode`   | `{{ "aGVsbG8=" \| base64Decode }}` — Decodes the base64 string, resulting in "hello".                                            |
+-| `format`         | `{{ "Hello, %s!" \| format("world") }}` — Formats the string, resulting in "Hello, world!".                                      |
+-| `md5`            | `{{ "hello" \| md5 }}` — Computes the MD5 hash of the string.                                                                    |
+-| `sha1`           | `{{ "hello" \| sha1 }}` — Computes the SHA-1 hash of the string.                                                                 |
+-| `sha256`         | `{{ "hello" \| sha256 }}` — Computes the SHA-256 hash of the string.                                                             |
+-| `sha512`         | `{{ "hello" \| sha512 }}` — Computes the SHA-512 hash of the string.                                                             |
+-| `map`            | `{{ [1, 2, 3] \| map(i => i * 2) }}` — Applies a function to each element, resulting in [2, 4, 6].                               |
+-| `filter`         | `{{ [1, 2, 3] \| filter(i => i > 1) }}` — Filters the list based on a predicate, resulting in [2, 3].                            |
+-| `reduce`         | `{{ [1, 2, 3] \| reduce((a, b) => a + b, 0) }}` — Reduces the list to a single value, resulting in 6.                            |
+-| `zip`            | `{{ zip([1, 2], [3, 4]) }}` — Zips two lists together, resulting in [[1, 3], [2, 4]].                                            |
+-| `unzip`          | `{{ unzip([[1, 3], [2, 4]]) }}` — Unzips a list of lists, resulting in [[1, 2], [3, 4]].                                         |
+-| `flatten`        | `{{ [[1, 2], [3, 4]] \| flatten }}` — Flattens a nested list, resulting in [1, 2, 3, 4].                                         |
+-| `groupBy`        | `{{ [{"name": "Alice"}, {"name": "Bob"}] \| groupBy("name") }}` — Groups elements by the "name" key.                             |
+-| `chunk`          | `{{ [1, 2, 3, 4] \| chunk(2) }}` — Splits the list into chunks of size 2, resulting in [[1, 2], [3, 4]].                         |
++| Filter            | Example and Description                                                                                                         |
++|-------------------|---------------------------------------------------------------------------------------------------------------------------------|
++| `abs`             | `{{ -7 \| abs }}` — Returns the absolute value of -7, resulting in 7.                                                           |
++| `number`          | `{{ "123" \| number }}` — Parses the string "123" into the number 123.                                                          |
++| `numberFormat`    | `{{ 12345.6789 \| numberFormat("###,###.##") }}` — Formats the number 12345.6789 as "12,345.68".                                |
++| `replace`         | `{{ "Hello, world!" \| replace("world", "Kestra") }}` — Replaces "world" with "Kestra", resulting in "Hello, Kestra!".          |
++| `yaml`            | `{{ myObject \| yaml }}` — Converts `myObject` into a YAML string.                                                              |
++| `indent`          | `{{ "Hello\nworld" \| indent(4) }}` — Adds 4 spaces before each line except the first, resulting in "Hello\n    world".         |
++| `nindent`         | `{{ "Hello\nworld" \| nindent(4) }}` — Adds a newline and then 4 spaces before each line, resulting in "\n    Hello\n    world". |
++| `toJson`          | `{{ myObject \| toJson }}` — Converts `myObject` into a JSON string.                                                            |
++| `toIon`           | `{{ myObject \| toIon }}` — Converts `myObject` into a ION string.                                                              |
++| `jq`              | `{{ myObject \| jq(".foo") }}` — Applies JQ expression to extract the "foo" property from `myObject`.                           |
++| `length`          | `{{ "Hello" \| length }}` — Returns the length of "Hello", which is 5.                                                          |
++| `merge`           | `{{ [1, 2] \| merge([3, 4]) }}` — Merges two lists, resulting in [1, 2, 3, 4].                                                  |
++| `reverse`         | `{{ [1, 2, 3] \| reverse }}` — Reverses the list, resulting in [3, 2, 1].                                                       |
++| `rsort`           | `{{ [3, 1, 2] \| rsort }}` — Sorts the list in reverse order, resulting in [3, 2, 1].                                           |
++| `slice`           | `{{ "Hello, world!" \| slice(0, 5) }}` — Extracts a substring, resulting in "Hello".                                            |
++| `sort`            | `{{ [3, 1, 2] \| sort }}` — Sorts the list in ascending order, resulting in [1, 2, 3].                                          |
++| `split`           | `{{ "a,b,c" \| split(",") }}` — Splits the string into a list, resulting in ["a", "b", "c"].                                    |
++| `capitalize`      | `{{ "hello" \| capitalize }}` — Capitalizes the first letter, resulting in "Hello".                                             |
++| `join`            | `{{ ["a", "b", "c"] \| join(",") }}` — Joins the list into a string, resulting in "a,b,c".                                      |
++| `keys`            | `{{ {"a": 1, "b": 2} \| keys }}` — Returns the keys of the map, resulting in ["a", "b"].                                        |
++| `date`            | `{{ execution.startDate \| date("yyyy-MM-dd") }}` — Formats the date as "yyyy-MM-dd".                                           |
++| `dateAdd`         | `{{ execution.startDate \| dateAdd(1, "DAYS") }}` — Adds 1 day to the date.                                                     |
++| `timestamp`       | `{{ execution.startDate \| timestamp }}` — Converts the date to a Unix timestamp in seconds.                                    |
++| `timestampMicro`  | `{{ execution.startDate \| timestampMicro }}` — Converts the date to a Unix timestamp in microseconds.                          |
++| `timestampNano`   | `{{ execution.startDate \| timestampNano }}` — Converts the date to a Unix timestamp in nanoseconds.                            |
++| `default`         | `{{ myVar \| default("default value") }}` — Returns "default value" if `myVar` is null or empty.                                |
++| `trim`            | `{{ " Hello " \| trim }}` — Trims leading and trailing whitespace, resulting in "Hello".                                        |
++| `truncate`        | `{{ "Hello, world!" \| truncate(5) }}` — Truncates the string to 5 characters, resulting in "Hello".                            |
++| `lower`           | `{{ "HELLO" \| lower }}` — Converts the string to lowercase, resulting in "hello".                                              |
++| `upper`           | `{{ "hello" \| upper }}` — Converts the string to uppercase, resulting in "HELLO".                                              |
++| `first`           | `{{ [1, 2, 3] \| first }}` — Returns the first element of the list, resulting in 1.                                             |
++| `last`            | `{{ [1, 2, 3] \| last }}` — Returns the last element of the list, resulting in 3.                                               |
++| `unique`          | `{{ [1, 2, 2, 3] \| unique }}` — Returns a list of unique elements, resulting in [1, 2, 3].                                     |
++| `urlEncode`       | `{{ "a b" \| urlEncode }}` — URL encodes the string, resulting in "a%20b".                                                      |
++| `urlDecode`       | `{{ "a%20b" \| urlDecode }}` — URL decodes the string, resulting in "a b".                                                      |
++| `base64Encode`    | `{{ "hello" \| base64Encode }}` — Encodes the string in base64, resulting in "aGVsbG8=".                                        |
++| `base64Decode`    | `{{ "aGVsbG8=" \| base64Decode }}` — Decodes the base64 string, resulting in "hello".                                           |
++| `format`          | `{{ "Hello, %s!" \| format("world") }}` — Formats the string, resulting in "Hello, world!".                                     |
++| `md5`             | `{{ "hello" \| md5 }}` — Computes the MD5 hash of the string.                                                                   |
++| `sha1`            | `{{ "hello" \| sha1 }}` — Computes the SHA-1 hash of the string.                                                                |
++| `sha256`          | `{{ "hello" \| sha256 }}` — Computes the SHA-256 hash of the string.                                                            |
++| `sha512`          | `{{ "hello" \| sha512 }}` — Computes the SHA-512 hash of the string.                                                            |
++| `map`             | `{{ [1, 2, 3] \| map(i => i * 2) }}` — Applies a function to each element, resulting in [2, 4, 6].                              |
++| `filter`          | `{{ [1, 2, 3] \| filter(i => i > 1) }}` — Filters the list based on a predicate, resulting in [2, 3].                           |
++| `reduce`          | `{{ [1, 2, 3] \| reduce((a, b) => a + b, 0) }}` — Reduces the list to a single value, resulting in 6.                           |
++| `zip`             | `{{ zip([1, 2], [3, 4]) }}` — Zips two lists together, resulting in [[1, 3], [2, 4]].                                           |
++| `unzip`           | `{{ unzip([[1, 3], [2, 4]]) }}` — Unzips a list of lists, resulting in [[1, 2], [3, 4]].                                        |
++| `flatten`         | `{{ [[1, 2], [3, 4]] \| flatten }}` — Flattens a nested list, resulting in [1, 2, 3, 4].                                        |
++| `groupBy`         | `{{ [{"name": "Alice"}, {"name": "Bob"}] \| groupBy("name") }}` — Groups elements by the "name" key.                            |
++| `chunk`           | `{{ [1, 2, 3, 4] \| chunk(2) }}` — Splits the list into chunks of size 2, resulting in [[1, 2], [3, 4]].                        |
++| `fileSize`        | `{{ fileSize(output.download.uri) }}` — Returns the size of the file present at the given uri location.                         |
++| `fileExists`      | `{{ fileExists(output.download.uri) }}` — Returns true if file is present at the given uri location.                            |
++| `fileEmpty`       | `{{ fileEmpty(output.download.uri) }}` — Returns true if file present at the given uri location is empty.                       |
+ 
+ 
+ 
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `core/src/main/java/io/kestra/core/runners/pebble/Extension.java` (at 0ec45f028467)
+```
+    1 | package io.kestra.core.runners.pebble;
+    2 | 
+    3 | import io.kestra.core.runners.pebble.expression.NullCoalescingExpression;
+    4 | import io.kestra.core.runners.pebble.expression.UndefinedCoalescingExpression;
+    5 | import io.kestra.core.runners.pebble.filters.*;
+    6 | import io.kestra.core.runners.pebble.functions.*;
+    7 | import io.kestra.core.runners.pebble.tests.JsonTest;
+    8 | import io.micronaut.core.annotation.Nullable;
+    9 | import io.pebbletemplates.pebble.extension.*;
+   10 | import io.pebbletemplates.pebble.operator.Associativity;
+   11 | import io.pebbletemplates.pebble.operator.BinaryOperator;
+   12 | import io.pebbletemplates.pebble.operator.BinaryOperatorImpl;
+   13 | import io.pebbletemplates.pebble.operator.UnaryOperator;
+   14 | import io.pebbletemplates.pebble.tokenParser.TokenParser;
+   15 | import jakarta.inject.Inject;
+   16 | import jakarta.inject.Singleton;
+   17 | 
+   18 | import java.util.ArrayList;
+   19 | import java.util.HashMap;
+   20 | import java.util.List;
+   21 | import java.util.Map;
+   22 | 
+   23 | import static io.pebbletemplates.pebble.operator.BinaryOperatorType.NORMAL;
+   24 | 
+   25 | @Singleton
+   26 | public class Extension extends AbstractExtension {
+   27 |     @Inject
+   28 |     private SecretFunction secretFunction;
+   29 | 
+   30 |     @Inject
+   31 |     private KvFunction kvFunction;
+   32 | 
+   33 |     @Inject
+   34 |     private ReadFileFunction readFileFunction;
+   35 | 
+   36 |     @Inject
+   37 |     private FileURIFunction fileURIFunction;
+   38 | 
+   39 |     @Inject
+   40 |     @Nullable
+   41 |     private RenderFunction renderFunction;
+   42 | 
+   43 |     @Inject
+   44 |     @Nullable
+   45 |     private RenderOnceFunction renderOnceFunction;
+   46 | 
+   47 |     @Inject
+   48 |     private FileSizeFunction fileSizeFunction;
+   49 | 
+   50 |     @Inject
+   51 |     private FileEmptyFunction fileEmptyFunction;
+   52 | 
+   53 |     @Inject
+   54 |     private FileExistsFunction fileExistsFunction;
+   55 | 
+   56 |     @Inject
+   57 |     @Nullable
+   58 |     private ErrorLogsFunction errorLogsFunction;
+   59 | 
+   60 |     @Override
+   61 |     public List<TokenParser> getTokenParsers() {
+   62 |         return null;
+   63 |     }
+   64 | 
+   65 |     @Override
+   66 |     public List<UnaryOperator> getUnaryOperators() {
+   67 |         return null;
+   68 |     }
+   69 | 
+   70 |     @Override
+   71 |     public List<BinaryOperator> getBinaryOperators() {
+   72 |         List<BinaryOperator> operators = new ArrayList<>();
+   73 | 
+   74 |         operators.add(new BinaryOperatorImpl("??", 120, NullCoalescingExpression::new, NORMAL, Associativity.LEFT));
+   75 |         operators.add(new BinaryOperatorImpl("???", 120, UndefinedCoalescingExpression::new, NORMAL, Associativity.LEFT));
+   76 | 
+   77 |         return operators;
+   78 |     }
+   79 | 
+   80 |     @SuppressWarnings("deprecation")
+   81 |     @Override
+   82 |     public Map<String, Filter> getFilters() {
+   83 |         Map<String, Filter> filters = new HashMap<>();
+   84 | 
+   85 |         filters.put("chunk", new ChunkFilter());
+   86 |         filters.put("className", new ClassNameFilter());
+   87 |         filters.put("date", new DateFilter());
+   88 |         filters.put("dateAdd", new DateAddFilter());
+   89 |         filters.put("timestamp", new TimestampFilter());
+   90 |         filters.put("timestampMicro", new TimestampMicroFilter());
+   91 |         filters.put("timestampNano", new TimestampNanoFilter());
+   92 |         filters.put("jq", new JqFilter());
+   93 |         filters.put("escapeChar", new EscapeCharFilter());
+   94 |         filters.put("json", new JsonFilter());
+   95 |         filters.put("toJson", new ToJsonFilter());
+   96 |         filters.put("distinct", new DistinctFilter());
+   97 |         filters.put("keys", new KeysFilter());
+   98 |         filters.put("number", new NumberFilter());
+   99 |         filters.put("urldecode", new UrlDecoderFilter());
+  100 |         filters.put("slugify", new SlugifyFilter());
+  101 |         filters.put("substringBefore", new SubstringBeforeFilter());
+  102 |         filters.put("substringBeforeLast", new SubstringBeforeLastFilter());
+  103 |         filters.put("substringAfter", new SubstringAfterFilter());
+  104 |         filters.put("substringAfterLast", new SubstringAfterLastFilter());
+  105 |         filters.put("flatten", new FlattenFilter());
+  106 |         filters.put("indent", new IndentFilter());
+  107 |         filters.put("nindent", new NindentFilter());
+  108 |         filters.put("yaml", new YamlFilter());
+  109 |         filters.put("startsWith", new StartsWithFilter());
+  110 |         filters.put("endsWith", new EndsWithFilter());
+  111 |         filters.put("values", new ValuesFilter());
+  112 |         filters.put("toIon", new ToIonFilter());
+  113 |         filters.put("sha1", new Sha1Filter());
+  114 |         filters.put("sha512", new Sha512Filter());
+  115 |         filters.put("md5", new Md5Filter());
+  116 |         return filters;
+  117 |     }
+  118 | 
+  119 |     @Override
+  120 |     public Map<String, Test> getTests() {
+  121 |         Map<String, Test> tests = new HashMap<>();
+  122 | 
+  123 |         tests.put("json", new JsonTest());
+  124 | 
+  125 |         return tests;
+  126 |     }
+  127 | 
+  128 |     @SuppressWarnings("deprecation")
+  129 |     @Override
+  130 |     public Map<String, Function> getFunctions() {
+  131 |         Map<String, Function> functions = new HashMap<>();
+  132 | 
+  133 |         functions.put("now", new NowFunction());
+  134 |         functions.put("json", new JsonFunction());
+  135 |         functions.put("fromJson", new FromJsonFunction());
+  136 |         functions.put("currentEachOutput", new CurrentEachOutputFunction());
+  137 |         functions.put("secret", secretFunction);
+  138 |         functions.put("kv", kvFunction);
+  139 |         functions.put("read", readFileFunction);
+  140 |         functions.put("fileURI", fileURIFunction);
+  141 |         if (this.renderFunction != null) {
+  142 |             functions.put("render", renderFunction);
+  143 |         }
+  144 |         if (this.renderOnceFunction != null) {
+  145 |             functions.put("renderOnce", renderOnceFunction);
+  146 |         }
+  147 |         functions.put("encrypt", new EncryptFunction());
+  148 |         functions.put("decrypt", new DecryptFunction());
+  149 |         functions.put("yaml", new YamlFunction());
+  150 |         functions.put("printContext", new FetchContextFunction());
+  151 |         functions.put("fetchContext", new FetchContextFunction());
+  152 |         functions.put("uuid", new UUIDFunction());
+  153 |         functions.put("id", new IDFunction());
+  154 |         functions.put("fromIon", new FromIonFunction());
+  155 |         functions.put("fileSize", fileSizeFunction);
+  156 |         if (this.errorLogsFunction != null) {
+  157 |             functions.put("errorLogs", errorLogsFunction);
+  158 |         }
+  159 |         functions.put("randomInt", new RandomIntFunction());
+  160 |         functions.put("randomPort", new RandomPortFunction());
+  161 |         functions.put("fileExists", fileExistsFunction);
+  162 |         functions.put("fileEmpty", fileEmptyFunction);
+  163 |         return functions;
+  164 |     }
+  165 | 
+  166 |     @Override
+  167 |     public Map<String, Object> getGlobalVariables() {
+  168 |         return null;
+  169 |     }
+  170 | 
+  171 |     @Override
+  172 |     public List<NodeVisitorFactory> getNodeVisitors() {
+  173 |         return null;
+  174 |     }
+  175 | }
+  176 | 
+  177 | 
+```
+
+### File: `core/src/main/java/io/kestra/core/runners/pebble/functions/FileEmptyFunction.java` (at 0ec45f028467)
+```
+    1 | package io.kestra.core.runners.pebble.functions;
+    2 | 
+    3 | import io.kestra.core.storages.StorageInterface;
+    4 | import io.kestra.core.utils.Slugify;
+    5 | import io.micronaut.context.annotation.Value;
+    6 | import io.pebbletemplates.pebble.error.PebbleException;
+    7 | import io.pebbletemplates.pebble.extension.Function;
+    8 | import io.pebbletemplates.pebble.template.EvaluationContext;
+    9 | import io.pebbletemplates.pebble.template.PebbleTemplate;
+   10 | import jakarta.inject.Inject;
+   11 | import jakarta.inject.Singleton;
+   12 | 
+   13 | import java.io.IOException;
+   14 | import java.io.InputStream;
+   15 | import java.net.URI;
+   16 | import java.nio.charset.StandardCharsets;
+   17 | import java.util.List;
+   18 | import java.util.Map;
+   19 | 
+   20 | @Singleton
+   21 | public class FileEmptyFunction implements Function {
+   22 |     private static final String ERROR_MESSAGE = "The 'read' function expects an argument 'path' that is a path to a namespace file or an internal storage URI.";
+   23 |     private static final String KESTRA_SCHEME = "kestra:///";
+   24 |     private static final String TRIGGER = "trigger";
+   25 |     private static final String NAMESPACE = "namespace";
+   26 |     private static final String ID  = "id";
+   27 | 
+   28 |     @Inject
+   29 |     private StorageInterface storageInterface;
+   30 | 
+   31 |     @Override
+   32 |     public List<String> getArgumentNames() {
+   33 |         return List.of("path");
+   34 |     }
+   35 | 
+   36 |     @Override
+   37 |     public Object execute(Map<String, Object> args, PebbleTemplate self, EvaluationContext context, int lineNumber) {
+   38 | 
+   39 |         if (!args.containsKey("path")) {
+   40 |             throw new PebbleException(null, ERROR_MESSAGE, lineNumber, self.getName());
+   41 |         }
+   42 | 
+   43 |         Object path = args.get("path");
+   44 |         URI uri = getUriFromThePath(path, lineNumber, self);
+   45 | 
+   46 |         try {
+   47 |             return readAndCheckEmptyFileFromInternalStorage(context, uri);
+   48 |         } catch (IOException e) {
+   49 |             throw new PebbleException(e, e.getMessage(), lineNumber, self.getName());
+   50 |         }
+   51 | 
+   52 |     }
+   53 | 
+   54 |     private URI getUriFromThePath(Object path, int lineNumber, PebbleTemplate self) {
+   55 |         if (path instanceof URI u) {
+   56 |             return u;
+   57 |         } else if (path instanceof String str && str.startsWith(KESTRA_SCHEME)) {
+   58 |             return URI.create(str);
+   59 |         } else {
+   60 |             throw new PebbleException(null, "Unable to create the URI from the path " + path, lineNumber, self.getName());
+   61 |         }
+   62 |     }
+   63 | 
+   64 |     @SuppressWarnings("unchecked")
+   65 |     private boolean readAndCheckEmptyFileFromInternalStorage(EvaluationContext context, URI path) throws IOException {
+   66 |         Map<String, String> flow = (Map<String, String>) context.getVariable("flow");
+   67 |         Map<String, String> execution = (Map<String, String>) context.getVariable("execution");
+   68 | 
+   69 |         boolean isFileFromCurrentExecution = isFileUriValid(flow.get(NAMESPACE), flow.get(ID), execution.get(ID), path);
+   70 | 
+   71 |         if (!isFileFromCurrentExecution) {
+   72 |             checkIfFileFromParentExecution(context, path);
+   73 |         }
+   74 |         try (InputStream inputStream = storageInterface.get(flow.get("tenantId"), flow.get("namespace"), path)) {
+   75 |             return new String(inputStream.readAllBytes(), StandardCharsets.UTF_8).isBlank();
+   76 |         }
+   77 |     }
+   78 | 
+   79 |     private void checkIfFileFromParentExecution(EvaluationContext context, URI path) {
+   80 |         if (context.getVariable(TRIGGER) != null) {
+   81 |             // if there is a trigger of type execution, we also allow accessing a file from the parent execution
+   82 |             Map<String, String> trigger = (Map<String, String>) context.getVariable(TRIGGER);
+   83 | 
+   84 |             if (!isFileUriValid(trigger.get(NAMESPACE), trigger.get("flowId"), trigger.get("executionId"), path)) {
+   85 |                 throw new IllegalArgumentException("Unable to read the file '" + path + "' as it didn't belong to the current execution");
+   86 |             }
+   87 |         }
+   88 |         else {
+   89 |             throw new IllegalArgumentException("Unable to read the file '" + path + "' as it didn't belong to the current execution");
+   90 |         }
+   91 |     }
+   92 | 
+   93 |     private boolean isFileUriValid(String namespace, String flowId, String executionId, URI path) {
+   94 |         // Internal storage URI should be: kestra:///$namespace/$flowId/executions/$executionId/tasks/$taskName/$taskRunId/$random.ion or kestra:///$namespace/$flowId/executions/$executionId/trigger/$triggerName/$random.ion
+   95 |         // We check that the file is for the given flow execution
+   96 |         if (namespace == null || flowId == null || executionId == null) {
+   97 |             return false;
+   98 |         }
+   99 | 
+  100 |         String authorizedBasePath = KESTRA_SCHEME + namespace.replace(".", "/") + "/" + Slugify.of(flowId) + "/executions/" + executionId + "/";
+  101 |         return path.toString().startsWith(authorizedBasePath);
+  102 |     }
+  103 | }
+```
+
+### File: `core/src/main/java/io/kestra/core/runners/pebble/functions/FileExistsFunction.java` (at 0ec45f028467)
+```
+    1 | package io.kestra.core.runners.pebble.functions;
+    2 | 
+    3 | import io.kestra.core.storages.StorageInterface;
+    4 | import io.kestra.core.utils.Slugify;
+    5 | import io.pebbletemplates.pebble.error.PebbleException;
+    6 | import io.pebbletemplates.pebble.extension.Function;
+    7 | import io.pebbletemplates.pebble.template.EvaluationContext;
+    8 | import io.pebbletemplates.pebble.template.PebbleTemplate;
+    9 | import jakarta.inject.Inject;
+   10 | import jakarta.inject.Singleton;
+   11 | 
+   12 | import java.io.IOException;
+   13 | import java.net.URI;
+   14 | import java.util.List;
+   15 | import java.util.Map;
+   16 | 
+   17 | @Singleton
+   18 | public class FileExistsFunction implements Function {
+   19 |     private static final String ERROR_MESSAGE = "The 'fileSize' function expects an argument 'path' that is a path to the internal storage URI.";
+   20 |     private static final String KESTRA_SCHEME = "kestra:///";
+   21 |     private static final String TRIGGER = "trigger";
+   22 |     private static final String NAMESPACE = "namespace";
+   23 |     private static final String ID  = "id";
+   24 | 
+   25 |     @Inject
+   26 |     private StorageInterface storageInterface;
+   27 | 
+   28 |     @Override
+   29 |     public List<String> getArgumentNames() {
+   30 |         return List.of("path");
+   31 |     }
+   32 | 
+   33 |     @Override
+   34 |     public Object execute(Map<String, Object> args, PebbleTemplate self, EvaluationContext context, int lineNumber) {
+   35 | 
+   36 |         if (!args.containsKey("path")) {
+   37 |             throw new PebbleException(null, ERROR_MESSAGE, lineNumber, self.getName());
+   38 |         }
+   39 | 
+   40 |         Object path = args.get("path");
+   41 |         URI uri = getUriFromThePath(path, lineNumber, self);
+   42 | 
+   43 |         try {
+   44 |             return checkFileExistsFromInternalStorage(context, uri);
+   45 |         } catch (IOException e) {
+   46 |             throw new PebbleException(e, e.getMessage(), lineNumber, self.getName());
+   47 |         }
+   48 | 
+   49 |     }
+   50 | 
+   51 |     private URI getUriFromThePath(Object path, int lineNumber, PebbleTemplate self) {
+   52 |         if (path instanceof URI u) {
+   53 |             return u;
+   54 |         } else if (path instanceof String str && str.startsWith(KESTRA_SCHEME)) {
+   55 |             return URI.create(str);
+   56 |         } else {
+   57 |             throw new PebbleException(null, "Unable to create the URI from the path " + path, lineNumber, self.getName());
+   58 |         }
+   59 |     }
+   60 | 
+   61 |     @SuppressWarnings("unchecked")
+   62 |     private boolean checkFileExistsFromInternalStorage(EvaluationContext context, URI path) throws IOException {
+   63 |         Map<String, String> flow = (Map<String, String>) context.getVariable("flow");
+   64 |         Map<String, String> execution = (Map<String, String>) context.getVariable("execution");
+   65 | 
+   66 |         boolean isFileFromCurrentExecution = isFileUriValid(flow.get(NAMESPACE), flow.get(ID), execution.get(ID), path);
+   67 | 
+   68 |         if (!isFileFromCurrentExecution) {
+   69 |             checkIfFileFromParentExecution(context, path);
+   70 |         }
+   71 | 
+   72 |         return storageInterface.exists(flow.get("tenantId"), flow.get("namespace"), path);
+   73 |     }
+   74 | 
+   75 |     private void checkIfFileFromParentExecution(EvaluationContext context, URI path) {
+   76 |         if (context.getVariable(TRIGGER) != null) {
+   77 |             // if there is a trigger of type execution, we also allow accessing a file from the parent execution
+   78 |             Map<String, String> trigger = (Map<String, String>) context.getVariable(TRIGGER);
+   79 | 
+   80 |             if (!isFileUriValid(trigger.get(NAMESPACE), trigger.get("flowId"), trigger.get("executionId"), path)) {
+   81 |                 throw new IllegalArgumentException("Unable to read the file '" + path + "' as it didn't belong to the current execution");
+   82 |             }
+   83 |         }
+   84 |         else {
+   85 |             throw new IllegalArgumentException("Unable to read the file '" + path + "' as it didn't belong to the current execution");
+   86 |         }
+   87 |     }
+   88 | 
+   89 |     private boolean isFileUriValid(String namespace, String flowId, String executionId, URI path) {
+   90 |         // Internal storage URI should be: kestra:///$namespace/$flowId/executions/$executionId/tasks/$taskName/$taskRunId/$random.ion or kestra:///$namespace/$flowId/executions/$exec

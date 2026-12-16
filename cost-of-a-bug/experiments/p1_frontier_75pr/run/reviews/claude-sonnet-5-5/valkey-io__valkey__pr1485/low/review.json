@@ -1,0 +1,33 @@
+{
+ "model": "claude-sonnet-5-5",
+ "instance_id": "valkey-io__valkey#pr1485",
+ "arm": "low",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "src/networking.c",
+   "start_line": 2064,
+   "end_line": 2078,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "In writeToReplica's single-block path, the code writes `bufpos - c->ref_block_pos` bytes without checking for zero. If the replica is already caught up (ref_block_pos == bufpos), it calls connWrite with length 0. A zero return is treated as an error (`nwritten <= 0`), so WRITE_FLAGS_WRITE_ERROR is set and the replica is disconnected spuriously. The old loop guarded this with `o->used > c->ref_block_pos`. The same situation arises when the main thread calls this with data already fully sent, or when the IO-thread snapshot (io_last_bufpos) equals the current position."
+  },
+  {
+   "path": "src/networking.c",
+   "start_line": 2010,
+   "end_line": 2040,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "postWriteToReplica runs on the main thread after an IO-thread write. It advances ref_repl_buf_node/refcounts using c->nwritten, but when a write error occurs, c->nwritten may be negative or a partial total. Also the multi-block path only batches up to iovmax blocks, and the loop here moves refcounts per block while the IO thread may be reading blocks concurrently. More importantly, the unit tests call postWriteToReplica and writeToReplica from test_networking.c although both are declared `static` in networking.c, so the unit test target will fail to compile or link unless networking.c is included directly."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 27003,
+ "output_tokens": 541,
+ "reasoning_tokens": 0,
+ "cost_usd_reported": 0.113418,
+ "seconds": 5.6,
+ "missing_usage": false
+}

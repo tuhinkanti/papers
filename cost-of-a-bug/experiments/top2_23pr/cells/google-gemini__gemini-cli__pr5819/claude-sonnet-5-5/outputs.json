@@ -1,0 +1,62 @@
+{
+ "one_low": [
+  {
+   "path": "packages/core/src/core/subagent.ts",
+   "start_line": 300,
+   "end_line": 312,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The subagent's tool registry is now built only from `options.toolConfig`, and string tools are silently dropped if they aren't found. Registry-based string tools still work, but the new `else` branch for FunctionDeclarations does nothing. Before this change, a subagent with no `toolConfig` got an empty tool list, and that is unchanged. The bigger problem is in `runNonInteractive`. It loops over `toolConfig.tools` and pushes every non-string entry into `toolsList` as a FunctionDeclaration. `BaseTool` instances, which the planning tool passes, therefore get pushed raw. They aren't FunctionDeclarations, because their schema sits under `.schema`. The model is then sent malformed tool declarations (`name` and `description` fields on a class instance, with no `parameters`). The Gemini API may reject the request, or it may drop the tools, and the planner can't explore the codebase. The BaseTool instances should be converted with `tool.schema`, or they should be added via `toolRegistry.getFunctionDeclarations()`."
+  },
+  {
+   "path": "packages/core/src/core/subagent.ts",
+   "start_line": 362,
+   "end_line": 397,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The setup code for `runNonInteractive` was moved inside the `try` block, but `createChatObject` and the tool list construction now run before the existing `catch` and `finally` handling. The early `return` when `chat` is null also skips the usual end-of-run handling. In addition, `startTime` and `turnCounter` moved up, so any error thrown during setup is now reported through the generic error path instead of the original failure. Separately, the `onMessage` callback is wired to `updateOutput` in the planning tool. It receives raw 'Executing tool: ... with args ...' strings and model text. `execute` ignores `signal`, so cancelling the planning tool doesn't abort the sub-agent run. The sub-agent keeps running for up to 10 minutes or 100 turns."
+  }
+ ],
+ "one_high": [
+  {
+   "path": "packages/core/src/core/subagent.ts",
+   "start_line": 376,
+   "end_line": 387,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "`ToolConfig.tools` now accepts `BaseTool` instances, and `create()` registers them in the subagent's registry. `runNonInteractive` still splits the list into strings and \"everything else\". It pushes everything else straight into `toolsList`, which is the `FunctionDeclaration[]` sent to the model. A `BaseTool` instance is therefore sent as a function declaration. It has no `parameters` field, because its schema is exposed via `schema` or `parameterSchema`. It also carries extra fields such as `displayName` and `icon`. The model won't see the argument schemas for `read_file`, `grep`, `glob`, `ls` or `read_many_files`, and the API may reject the request. This breaks the planning subagent's tool use. The code should build the declarations from the registry (for example, `this.toolRegistry.getFunctionDeclarations()`). It should also handle `BaseTool` instances explicitly, using `tool.schema`."
+  },
+  {
+   "path": "packages/core/src/tools/planning-tool.ts",
+   "start_line": 128,
+   "end_line": 134,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`execute` receives an `AbortSignal` but never uses it. `createPlan` and `SubAgentScope.runNonInteractive` create their own `AbortController`. If the user cancels the tool call, the planner subagent keeps running its model and tool loop. It can run for up to 10 minutes or 100 turns, and it keeps using quota. The signal should be passed to the subagent, or the run should be aborted when the signal fires."
+  }
+ ],
+ "two_low": [
+  {
+   "path": "packages/core/src/core/subagent.ts",
+   "start_line": 300,
+   "end_line": 312,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The subagent's tool registry is now built only from `options.toolConfig`, and string tools are silently dropped if they aren't found. Registry-based string tools still work, but the new `else` branch for FunctionDeclarations does nothing. Before this change, a subagent with no `toolConfig` got an empty tool list, and that is unchanged. The bigger problem is in `runNonInteractive`. It loops over `toolConfig.tools` and pushes every non-string entry into `toolsList` as a FunctionDeclaration. `BaseTool` instances, which the planning tool passes, therefore get pushed raw. They aren't FunctionDeclarations, because their schema sits under `.schema`. The model is then sent malformed tool declarations (`name` and `description` fields on a class instance, with no `parameters`). The Gemini API may reject the request, or it may drop the tools, and the planner can't explore the codebase. The BaseTool instances should be converted with `tool.schema`, or they should be added via `toolRegistry.getFunctionDeclarations()`."
+  },
+  {
+   "path": "packages/core/src/core/subagent.ts",
+   "start_line": 362,
+   "end_line": 397,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The setup code for `runNonInteractive` was moved inside the `try` block, but `createChatObject` and the tool list construction now run before the existing `catch` and `finally` handling. The early `return` when `chat` is null also skips the usual end-of-run handling. In addition, `startTime` and `turnCounter` moved up, so any error thrown during setup is now reported through the generic error path instead of the original failure. Separately, the `onMessage` callback is wired to `updateOutput` in the planning tool. It receives raw 'Executing tool: ... with args ...' strings and model text. `execute` ignores `signal`, so cancelling the planning tool doesn't abort the sub-agent run. The sub-agent keeps running for up to 10 minutes or 100 turns."
+  }
+ ]
+}

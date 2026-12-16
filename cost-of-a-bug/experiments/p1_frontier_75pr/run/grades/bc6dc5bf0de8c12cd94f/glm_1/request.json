@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: langflow-ai__langflow#pr5388\n\n=== REFERENCE COMMENTS (3) ===\n[REF 0] path=src/backend/base/langflow/graph/graph/utils.py lines=149-150 cat=Maintainability and Readability note=The proxy check introduces an unnecessary intermediate variable; replace the separate assignment and condition with an assignment expression for conciseness: `if proxy := target_handle.get('proxy'):`\n[REF 1] path=src/backend/base/langflow/graph/graph/utils.py lines=185-191 cat=Code Defect note=Potential runtime error introduced: when `node_data.get(\"flow\")` is truthy, the code unconditionally indexes `node_data[\"template\"][field][\"proxy\"]`. If `template`/`field`/`proxy` is missing or `proxy` is None, this raises KeyError/TypeError. Consider guarding with `.get()` (and only adding `new_target_handle[\"proxy\"]` when present) or raising a clearer error to avoid unexpected crashes.\n[REF 2] path=src/backend/base/langflow/graph/graph/utils.py lines=193-194 cat=Maintainability and Readability note=The change replacing the walrus operator with a two-step assignment for `input_types` is unnecessary; revert to the concise assignment expression as it provides no performance benefit while reducing readability.\n\n=== CANDIDATE FINDINGS (2) ===\n[FINDING 0] path=src/backend/base/langflow/graph/graph/utils.py lines=185-191 cat=Code Defect comment=When the matched node is a group node (has a 'flow'), the code indexes node_data['template'][field]['proxy'] with no guard. If the field is missing from the template or has no 'proxy' key, this raises KeyError/TypeError, aborting ungrouping. The refactor kept this behavior unchanged but still doesn't handle malformed or partially defined templates; consider using .get() with a clear error message.\n[FINDING 1] path=src/backend/base/langflow/graph/graph/utils.py lines=148-157 cat=Maintainability and Readability comment=The refactor only rewrites the control flow (walrus/next replaced by a for/break loop, and the proxy lookup hoisted into a local) with no behavior change. If no node in g_nodes matches proxy_id, the edge is silently returned unchanged, leaving it pointing at the group node being removed and producing a dangling edge with no error or log. Consider raising or logging in that case.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "30a6fbc0f4989f5fc2c6eb67cd95960f150467abfd16fe434a278047719b928c",
+  "transport": "opencode-go-http"
+}

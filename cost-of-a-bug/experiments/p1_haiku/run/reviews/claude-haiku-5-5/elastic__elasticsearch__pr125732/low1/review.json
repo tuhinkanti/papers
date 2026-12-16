@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "server/src/main/java/org/elasticsearch/search/SearchService.java",
+   "start_line": 862,
+   "end_line": 874,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "In the scroll executeQueryPhase, the new code calls readerContext.getShardSearchRequest(null) and then passes the result to maybeWrapListenerForStackTrace, which unconditionally dereferences request.getChannelVersion(). Previously the channel version came from the transport channel and was never dereferenced from a possibly-null request. If LegacyReaderContext.getShardSearchRequest(null) can return null (this is not visible in the packet, so it must be verified), this throws an NPE before the listener is wrapped and before the search runs. The version source also changed: the header-gating decision now uses the ShardSearchRequest's channel version instead of channel.getVersion(), which may differ for legacy scroll contexts created by another node. Both the null case and the version-source change need to be checked against LegacyReaderContext."
+  },
+  {
+   "path": "server/src/test/java/org/elasticsearch/search/SearchServiceTests.java",
+   "start_line": 165,
+   "end_line": 216,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "low",
+   "comment": "The new tests call createClusterService(threadPool) without closing the returned ClusterService, so each test leaks a service. testMaybeWrapListenerForStackTraceLogs also calls Configurator.setLevel(\"org.elasticsearch.search.SearchService\", Level.DEBUG) and never restores the previous level. Because log4j configuration is global, later tests in the same JVM can observe DEBUG logging from SearchService. The same unrestored global level appears in the @BeforeClass methods of SearchErrorTraceIT and AsyncSearchErrorTraceIT. These leaks can cause flaky or order-dependent test behavior."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 24312,
+ "output_tokens": 2018
+}

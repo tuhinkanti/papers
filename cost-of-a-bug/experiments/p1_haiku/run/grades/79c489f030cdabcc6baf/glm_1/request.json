@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: n8n-io__n8n#pr15362\n\n=== REFERENCE COMMENTS (2) ===\n[REF 0] path=packages/@n8n/constants/src/index.ts lines=75-75 cat=Maintainability and Readability note=The current placement of `LDAP_DEFAULT_CONFIGURATION` in shared constants couples domain-specific LDAP configuration with generic application constants; relocate it to a dedicated domain package to maintain architectural separation of concerns.\n[REF 1] path=packages/@n8n/db/src/migrations/common/1711390882123-MoveSshKeysToDatabase.ts lines=75-75 cat=Maintainability and Readability note=Replace `${e}` with `String(e)` in the error conversion to resolve the `@typescript-eslint/restrict-template-expressions` linting violation caused by implicit coercion in template literals.\n\n=== CANDIDATE FINDINGS (2) ===\n[FINDING 0] path=packages/@n8n/db/src/migrations/common/1630330987096-UpdateWorkflowCredentials.ts lines=27-52 cat=Code Defect comment=The workflow loop passes an `async` callback to `Array.prototype.forEach`, which does not await the returned promises. `runInBatches` therefore resolves after the callback has only scheduled the `UPDATE` queries, so `up()` can finish, and a postgres transaction can commit, before the credential rewrites run. Any rejection from `runQuery` inside these callbacks becomes an unhandled promise rejection, and the migration still reports success, leaving some workflows and executions with partially migrated credential references. The same pattern appears in the waiting-executions loop (around lines 61-85) and in `retryableExecutions.forEach(async ...)` (around lines 95-119). Replacing these with `for...of` loops or `Promise.all(map(...))` would make failures surface and keep the migration atomic.\n[FINDING 1] path=packages/@n8n/db/src/migrations/common/1724951148974-AddApiKeysTable.ts lines=42-42 cat=Maintainability and Readability comment=A `// @ts-expect-error Tech debt` directive is added here and at line 100 without describing the underlying type error. This silences type checking for the whole callback signature, so a future type regression in these data-migration callbacks would go unnoticed. The same suppression is repeated in the sqlite variant. Typing the `runQuery` results explicitly, or recording the specific error in the comment, would keep the migration type-checked.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "1ed7f593e27fd00f91d122e802f7f6beb216a7bf5548b23092e4beda23364459",
+  "transport": "opencode-go-http"
+}

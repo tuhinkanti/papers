@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: cline__cline#pr5177\n\n=== REFERENCE COMMENTS (2) ===\n[REF 0] path=src/core/task/index.ts lines=1320-1320 cat=Maintainability and Readability note=The checkpoint process comment is overly verbose and difficult to parse; restructure it using bullet points or shorter comments for clarity.\n[REF 1] path=src/core/task/index.ts lines=1322-1322 cat=Code Defect note=Missing error handling for the asynchronous checkpoint commit operation may cause unhandled promise rejections and leave checkpoint messages without commit hashes on failure.\n\n=== CANDIDATE FINDINGS (2) ===\n[FINDING 0] path=src/core/task/index.ts lines=1327-1334 cat=Code Defect comment=The `.then()` callback runs `findLastIndex` + `updateClineMessage` after the commit resolves, and it searches for the *last* `checkpoint_created` message at that time. If another checkpoint message has been added in the meantime (a later tool/request, or a second commit that completes out of order), the hash gets written to the wrong message, and the original one stays without a hash. The message index should be captured before starting the background commit, and the update should target that specific message. Concurrent commits can also overlap on the shadow git repo, since nothing serializes them.\n[FINDING 1] path=src/core/task/index.ts lines=1320-1336 cat=Code Defect comment=The promise returned by `commit().then(...)` is neither awaited nor given a `.catch()`. If `commit()` rejects, or `updateClineMessage` throws, it becomes an unhandled promise rejection. Before this change, errors propagated to the surrounding flow. Additionally, the NOTE says the completion flow (`saveCheckpoint(true)` in ToolExecutor) must wait for the hash before returning, but this function never awaits the commit, and the packet shows no mechanism that does. As a result, `doesLatestTaskCompletionHaveNewChanges()` may read a missing hash, so the 'see new changes' button can be wrong. Return or store the commit promise so the completion path can await it, and add error handling.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "e7dae3fe2260a9149a99a1afac244b4c6a38b8f546acfe82ff7ee4575ffff7cf",
+  "transport": "opencode-go-http"
+}

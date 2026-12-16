@@ -1,0 +1,638 @@
+# Pull Request Under Review
+- Repository: gofr-dev/gofr
+- Language: Go
+- PR Number: #1355
+- Title: (unavailable)
+- Base Commit: 44e3eeb2786ad4d333dc1f528fb104236693d060
+- Review Commit: dc0b3e630423b72cb9b2f273fdc18a5c11d12984
+
+## Unified Diff
+```diff
+diff --git a/pkg/gofr/datasource/mongo/mongo.go b/pkg/gofr/datasource/mongo/mongo.go
+index cd74193..1e07456 100644
+--- a/pkg/gofr/datasource/mongo/mongo.go
++++ b/pkg/gofr/datasource/mongo/mongo.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"net/url"
+ 	"time"
+ 
+ 	"go.opentelemetry.io/otel/attribute"
+@@ -39,7 +40,12 @@ type Config struct {
+ 
+ const defaultTimeout = 5 * time.Second
+ 
+-var errStatusDown = errors.New("status down")
++var (
++	errStatusDown   = errors.New("status down")
++	errMissingField = errors.New("missing required field in config")
++	errIncorrectURI = errors.New("incorrect URI for mongo")
++	errParseHost    = errors.New("failed to parse host from MongoDB URI")
++)
+ 
+ /*
+ Developer Note: We could have accepted logger and metrics as part of the factory function `New`, but when mongo driver is
+@@ -83,15 +89,14 @@ func (c *Client) UseTracer(tracer any) {
+ 
+ // Connect establishes a connection to MongoDB and registers metrics using the provided configuration when the client was Created.
+ func (c *Client) Connect() {
+-	c.logger.Debugf("connecting to MongoDB at %v to database %v", c.config.URI, c.config.Database)
+-
+-	uri := c.config.URI
+-
+-	if uri == "" {
+-		uri = fmt.Sprintf("mongodb://%s:%s@%s:%d/%s?authSource=admin",
+-			c.config.User, c.config.Password, c.config.Host, c.config.Port, c.config.Database)
++	uri, host, err := generateMongoURI(c.config)
++	if err != nil {
++		c.logger.Errorf("error generating mongo URI: %v", err)
++		return
+ 	}
+ 
++	c.logger.Debugf("connecting to MongoDB at %v to database %v", c.config.Host, c.config.Database)
++
+ 	timeout := c.config.ConnectionTimeout
+ 	if timeout == 0 {
+ 		timeout = defaultTimeout
+@@ -108,18 +113,71 @@ func (c *Client) Connect() {
+ 	}
+ 
+ 	if err = m.Ping(ctx, nil); err != nil {
+-		c.logger.Errorf("could not connect to mongoDB at %v due to err: %v", c.config.URI, err)
++		c.logger.Errorf("could not connect to mongoDB at %v due to err: %v", host, err)
+ 		return
+ 	}
+ 
+-	c.logger.Logf("connected to mongoDB successfully at %v to database %v", c.config.URI, c.config.Database)
++	c.logger.Logf("connected to mongoDB successfully at %v to database %v", host, c.config.Database)
+ 
+ 	mongoBuckets := []float64{.05, .075, .1, .125, .15, .2, .3, .5, .75, 1, 2, 3, 4, 5, 7.5, 10}
+ 	c.metrics.NewHistogram("app_mongo_stats", "Response time of MONGO queries in milliseconds.", mongoBuckets...)
+ 
+ 	c.Database = m.Database(c.config.Database)
+ 
+-	c.logger.Logf("connected to MongoDB at %v to database %v", uri, c.Database)
++	c.logger.Logf("connected to MongoDB at %v to database %v", host, c.Database)
++}
++
++func generateMongoURI(config *Config) (uri, host string, err error) {
++	if config.URI != "" {
++		host, err = getDBHost(config.URI)
++		if err != nil {
++			return "", "", err
++		}
++
++		return config.URI, host, nil
++	}
++
++	switch {
++	case config.Host == "":
++		return "", "", fmt.Errorf("%w: host is empty", errMissingField)
++	case config.Port == 0:
++		return "", "", fmt.Errorf("%w: port is empty", errMissingField)
++	case config.Database == "":
++		return "", "", fmt.Errorf("%w: database is empty", errMissingField)
++	}
++
++	u := &url.URL{
++		Scheme: "mongodb",
++		Host:   fmt.Sprintf("%s:%d", config.Host, config.Port),
++		Path:   "/" + url.PathEscape(config.Database),
++	}
++
++	if config.User != "" && config.Password != "" {
++		u.User = url.UserPassword(url.QueryEscape(config.User), url.QueryEscape(config.Password))
++	}
++
++	q := u.Query()
++	q.Set("authSource", "admin")
++	u.RawQuery = q.Encode()
++
++	return u.String(), u.Hostname(), nil
++}
++
++func getDBHost(uri string) (host string, err error) {
++	parsedURL, err := url.Parse(uri)
++	if err != nil {
++		return "", err
++	}
++
++	if parsedURL.Scheme != "mongodb" {
++		return "", errIncorrectURI
++	}
++
++	if parsedURL.Hostname() == "" {
++		return "", errParseHost
++	}
++
++	return parsedURL.Hostname(), nil
+ }
+ 
+ // InsertOne inserts a single document into the specified collection.
+diff --git a/pkg/gofr/datasource/mongo/mongo_test.go b/pkg/gofr/datasource/mongo/mongo_test.go
+index e42c63e..36e963a 100644
+--- a/pkg/gofr/datasource/mongo/mongo_test.go
++++ b/pkg/gofr/datasource/mongo/mongo_test.go
+@@ -36,6 +36,145 @@ func Test_NewMongoClient(t *testing.T) {
+ 	assert.NotNil(t, client)
+ }
+ 
++func TestGenerateMongoURI(t *testing.T) {
++	tests := []struct {
++		name          string
++		config        Config
++		expectedURI   string
++		expectedHost  string
++		expectedError string
++	}{
++		{
++			name: "Valid Config",
++			config: Config{
++				User:     "admin",
++				Password: "password",
++				Host:     "localhost",
++				Port:     27017,
++				Database: "mydb",
++			},
++			expectedURI:   "mongodb://admin:password@localhost:27017/mydb?authSource=admin",
++			expectedHost:  "localhost",
++			expectedError: "",
++		},
++		{
++			name: "Predefined URI",
++			config: Config{
++				URI: "mongodb://admin:password@localhost:27017/mydb?authSource=admin",
++			},
++			expectedURI:   "mongodb://admin:password@localhost:27017/mydb?authSource=admin",
++			expectedHost:  "localhost",
++			expectedError: "",
++		},
++		{
++			name: "Empty Host",
++			config: Config{
++				User:     "admin",
++				Password: "password",
++				Port:     27017,
++				Database: "mydb",
++			},
++			expectedURI:   "",
++			expectedHost:  "",
++			expectedError: "missing required field in config: host is empty",
++		},
++		{
++			name: "Invalid Port",
++			config: Config{
++				User:     "admin",
++				Password: "password",
++				Host:     "localhost",
++				Database: "mydb",
++			},
++			expectedURI:   "",
++			expectedHost:  "",
++			expectedError: "missing required field in config: port is empty",
++		},
++		{
++			name: "Empty Database",
++			config: Config{
++				User:     "admin",
++				Password: "password",
++				Host:     "localhost",
++				Port:     27017,
++			},
++			expectedURI:   "",
++			expectedHost:  "",
++			expectedError: "missing required field in config: database is empty",
++		},
++	}
++
++	for _, test := range tests {
++		t.Run(test.name, func(t *testing.T) {
++			client := Client{config: &test.config}
++			uri, host, err := generateMongoURI(client.config)
++
++			assert.Equal(t, test.expectedURI, uri, "Unexpected URI")
++			assert.Equal(t, test.expectedHost, host, "Unexpected Host")
++
++			if test.expectedError != "" {
++				assert.EqualError(t, err, test.expectedError, "Unexpected error message")
++			} else {
++				assert.NoError(t, err, "Expected no error but got one")
++			}
++		})
++	}
++}
++
++func TestGetDBHost(t *testing.T) {
++	tests := []struct {
++		name        string
++		uri         string
++		expected    string
++		expectedErr string
++	}{
++		{
++			name:        "Valid URI with host and port",
++			uri:         "mongodb://username:password@hostname:27017/database?authSource=admin",
++			expected:    "hostname",
++			expectedErr: "",
++		},
++		{
++			name:        "Valid URI with IP address as host",
++			uri:         "mongodb://username:password@192.168.1.1:27017/database?authSource=admin",
++			expected:    "192.168.1.1",
++			expectedErr: "",
++		},
++		{
++			name:        "Invalid URI with no host",
++			uri:         "mongodb://username:password@:27017/database?authSource=admin",
++			expected:    "",
++			expectedErr: "failed to parse host from MongoDB URI",
++		},
++		{
++			name:        "Empty URI",
++			uri:         "",
++			expected:    "",
++			expectedErr: "incorrect URI for mongo",
++		},
++		{
++			name:        "Malformed URI",
++			uri:         "mongodb:/username:password@hostname:27017/database?authSource=admin",
++			expected:    "",
++			expectedErr: "failed to parse host from MongoDB URI",
++		},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			host, err := getDBHost(tt.uri)
++
++			assert.Equal(t, tt.expected, host, "Test case: %s", tt.name)
++
++			if tt.expectedErr == "" {
++				assert.NoError(t, err, "Test case: %s", tt.name)
++			} else {
++				assert.EqualError(t, err, tt.expectedErr, "Test case: %s", tt.name)
++			}
++		})
++	}
++}
++
+ func Test_NewMongoClientError(t *testing.T) {
+ 	ctrl := gomock.NewController(t)
+ 	defer ctrl.Finish()
+@@ -43,10 +182,9 @@ func Test_NewMongoClientError(t *testing.T) {
+ 	metrics := NewMockMetrics(ctrl)
+ 	logger := NewMockLogger(ctrl)
+ 
+-	logger.EXPECT().Debugf("connecting to MongoDB at %v to database %v", "mongo", "test")
+-	logger.EXPECT().Errorf("error while connecting to MongoDB, err:%v", gomock.Any())
++	logger.EXPECT().Errorf("error generating mongo URI: %v", gomock.Any())
+ 
+-	client := New(Config{URI: "mongo", Database: "test"})
++	client := New(Config{Host: "mongo", Database: "test"})
+ 	client.UseLogger(logger)
+ 	client.UseMetrics(metrics)
+ 	client.Connect()
+
+```
+
+## Source excerpt: pkg/gofr/datasource/file/sftp/fs_test.go (line 1)
+package sftp
+
+import (
+	"errors"
+	"os"
+	"testing"
+
+	"github.com/pkg/sftp"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+	File "gofr.dev/pkg/gofr/datasource/file"
+)
+
+type mocks struct {
+	client  *MocksftpClient
+	logger  *MockLogger
+	metrics *MockMetrics
+	file    *File.MockFile
+}
+
+var (
+	errCreateFile = errors.New("failed to create file")
+	errOpenFile   = errors.New("failed to open file")
+)
+
+func getMocks(t *testing.T) (FileSystem, mocks) {
+	t.Helper()
+
+	ctrl := gomock.NewController(t)
+
+	mockClient := NewMocksftpClient(ctrl)
+	mockLogger := NewMockLogger(ctrl)
+	mockMetrics := NewMockMetrics(ctrl)
+	mockFile := File.NewMockFile(ctrl)
+
+	mockLogger.EXPECT().Debug(gomock.Any()).AnyTimes()
+
+	client := FileSystem{logger: mockLogger, metrics: mockMetrics, client: mockClient}
+
+	return client, mocks{
+		client:  mockClient,
+		logger:  mockLogger,
+		metrics: mockMetrics,
+		file:    mockFile,
+	}
+}
+
+func TestFiles_Mkdir(t *testing.T) {
+	files, mocks := getMocks(t)
+
+	testCases := []struct {
+		desc string
+		err  error
+	}{
+		{"directory created successfully", nil},
+		{"directory creation failed", errCreateFile},
+	}
+
+	for _, tc := range testCases {
+		mocks.client.EXPECT().Mkdir("/test").Return(tc.err)
+
+		err := files.Mkdir("/test", 1)
+
+		require.Equal(t, tc.err, err, "TEST[%d] Failed. Desc %v")
+	}
+}
+
+func TestFiles_MkdirAll(t *testing.T) {
+	files, mocks := getMocks(t)
+
+	testCases := []struct {
+		desc string
+		err  error
+	}{
+		{"directory created successfully", nil},
+		{"directory creation failed", errCreateFile},
+	}
+
+	for _, tc := range testCases {
+		mocks.client.EXPECT().MkdirAll("/test").Return(tc.err)
+
+		err := files.MkdirAll("/test", 1)
+
+		require.Equal(t, tc.err, err, "TEST[%d] Failed. Desc %v")
+	}
+}
+
+func TestFiles_Remove(t *testing.T) {
+	files, mocks := getMocks(t)
+
+	testCases := []struct {
+		desc string
+		err  error
+	}{
+		{"directory removed successfully", nil},
+		{"directory removal failed", errCreateFile},
+	}
+
+	for _, tc := range testCases {
+		mocks.client.EXPECT().Remove("/test").Return(tc.err)
+
+		err := files.Remove("/test")
+
+		require.Equal(t, tc.err, err, "TEST[%d] Failed. Desc %v")
+	}
+}
+
+func TestFiles_RemoveAll(t *testing.T) {
+	files, mocks := getMocks(t)
+
+	testCases := []struct {
+		desc string
+		err  error
+	}{
+		{"directory removed successfully", nil},
+		{"directory removal failed", errCreateFile},
+	}
+
+	for _, tc := range testCases {
+		mocks.client.EXPECT().RemoveAll("/test/upload").Return(tc.err)
+
+		err := files.RemoveAll("/test/upload")
+
+		require.Equal(t, tc.err, err, "TEST[%d] Failed. Desc %v")
+	}
+}
+
+func TestFiles_Rename(t *testing.T) {
+	files, mocks := getMocks(t)
+
+	testCases := []struct {
+		desc string
+		err  error
+	}{
+		{"directory renamed successfully", nil},
+		{"directory rename failed", errCreateFile},
+	}
+
+	for i, tc := range testCases {
+		mocks.client.EXPECT().Rename("test.csv", "new_test.csv").Return(tc.err)
+
+		err := files.Rename("test.csv", "new_test.csv")
+
+		require.Equal(t, tc.err, err, "TEST[%d] Failed. Desc %v", i, tc.desc)
+	}
+}
+
+func TestFiles_ChDir(t *testing.T) {
+	files, mocks := getMocks(t)
+
+	mocks.logger.EXPECT().Errorf("Chdir is not implemented for SFTP")
+
+	err := files.ChDir("test.csv")
+
+	require.NoError(t, err, "TEST[%d] Failed. Desc %v")
+}
+
+func TestFiles_GetWd(t *testing.T) {
+	files, mocks := getMocks(t)
+
+	testCases := []struct {
+		desc string
+		name string
+		err  error
+	}{
+		{"directory renamed successfully", "file", nil},
+		{"directory rename failed", "", errCreateFile},
+	}
+
+	for i, tc := range testCases {
+		mocks.client.EXPECT().Getwd().Return(tc.name, tc.err)
+
+		name, err := files.Getwd()
+
+		require.Equal(t, tc.name, name, "TEST[%d] Failed. Desc %v", i, tc.desc)
+		require.Equal(t, tc.err, err, "Test[%d] Failed.\n DESC %v", i, tc.desc)
+	}
+}
+
+func TestFiles_Create(t *testing.T) {
+	client, mocks := getMocks(t)
+
+	mockSftpFile := sftp.File{}
+
+	testCases := []struct {
+		desc     string
+		name     string
+		expFile  File.File
+		expError error
+	}{
+		{"File Created Successfully", "text.csv", sftpFile{File: &mockSftpFile, logger: mocks.logger}, nil},
+		{"File Creation Failed", "text.csv", nil, errCreateFile},
+	}
+
+	for i, tc := range testCases {
+		mocks.client.EXPECT().Create(tc.name).Return(&mockSftpFile, tc.expError)
+
+		createdFile, err := client.Create(tc.name)
+
+		require.Equal(t, tc.expFile, createdFile, "Test[%d] Failed.\n DESC %v", i, tc.desc)
+		require.Equal(t, tc.expError, err, "Test[%d] Failed.\n DESC %v", i, tc.desc)
+	}
+}
+
+func TestFiles_Open(t *testing.T) {
+	client, mocks := getMocks(t)
+
+	mockSftpFile := sftp.File{}
+
+	testCases := []struct {
+		desc     string
+		name     string
+		expFile  File.File
+		expError error
+	}{
+		{"File Opened Successfully", "text.csv", sftpFile{File: &mockSftpFile, logger: mocks.logger}, nil},
+		{"File Open Failed", "text.csv", nil, errCreateFile},
+	}
+
+	for i, tc := range testCases {
+		mocks.client.EXPECT().Open(tc.name).Return(&mockSftpFile, tc.expError)
+
+		openedFile, err := client.Open(tc.name)
+
+		require.Equal(t, tc.expFile, openedFile, "Test[%d] Failed.\n DESC %v", i, tc.desc)
+		require.Equal(t, tc.expError, err, "Test[%d] Failed.\n DESC %v", i, tc.desc)
+	}
+}
+
+func TestFiles_OpenFile(t *testing.T) {
+	client, mocks := getMocks(t)
+
+	mockSftpFile := sftp.File{}
+
+	testCases := []struct {
+		desc     string
+		name     string
+		expFile  File.File
+		expError error
+	}{
+		{"File Opened Successfully", "text.csv", sftpFile{File: &mockSftpFile, logger: mocks.logger}, nil},
+		{"File Open Failed", "text.csv", nil, errOpenFile},
+	}
+
+	for i, tc := range testCases {
+		mocks.client.EXPECT().OpenFile(tc.name, 0).Return(&mockSftpFile, tc.expError)
+
+		openedFile, err := client.OpenFile(tc.name, 0, 0)
+
+		require.Equal(t, tc.expFile, openedFile, "Test[%d] Failed.\n DESC %v", i, tc.desc)
+		require.Equal(t, tc.expError, err, "Test[%d] Failed.\n DESC %v", i, tc.desc)
+	}
+}
+
+func TestFiles_ReadDir(t *testing.T) {
+	client, mocks := getMocks(t)
+
+	file, _ := os.CreateTemp("temp", "t")
+	file.Close()
+
+	info, _ := file.Stat()
+
+	osFile := [
+## Source excerpt: pkg/gofr/datasource/sql/sql_test.go (line 1)
+package sql
+
+import (
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"go.uber.org/mock/gomock"
+
+	"gofr.dev/pkg/gofr/config"
+	"gofr.dev/pkg/gofr/logging"
+	"gofr.dev/pkg/gofr/testutil"
+)
+
+func TestNewSQL_ErrorCase(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	expectedLog := fmt.Sprintf("could not register sql dialect '%s' for traces, error: %s", "mysql",
+		"sql: unknown driver \"mysql\" (forgotten import?)")
+
+	mockConfig := config.NewMockConfig(map[string]string{
+		"DB_DIALECT":  "mysql",
+		"DB_HOST":     "localhost",
+		"DB_USER":     "testuser",
+		"DB_PASSWORD": "testpassword",
+		"DB_PORT":     "3306",
+		"DB_NAME":     "testdb",
+	})
+
+	testLogs := testutil.StderrOutputForFunc(func() {
+		mockLogger := logging.NewMockLogger(logging.ERROR)
+		mockMetrics := NewMockMetrics(ctrl)
+
+		NewSQL(mockConfig, mockLogger, mockMetrics)
+	})
+
+	assert.Containsf(t, testLogs, expectedLog, "TestNewSQL_ErrorCase Failed! Expected error log doesn't match actual.")
+}
+
+func TestNewSQL_InvalidDialect(t *testing.T) {
+	ctrl := gomock.NewController(t)
+
+	mockConfig := config.NewMockConfig(map[string]string{
+		"DB_DIALECT": "abc",
+		"DB_HOST":    "localhost",
+	})
+
+	testLogs := testutil.StderrOutputForFunc(func() {
+		mockLogger := logging.NewMockLogger(logging.ERROR)
+		mockMetrics := NewMockMetrics(ctrl)
+
+		NewSQL(mockConfig, mockLogger, mockMetrics)
+	})
+
+	assert.Containsf(t, testLogs, errUnsupportedDialect.Error(), "TestNewSQL_ErrorCase Failed! Expected error log doesn't match actual.")
+}
+
+func TestNewSQL_GetDBDialect(t *testing.T) {
+	ct
+## Source excerpt: pkg/gofr/datasource/pubsub/nats/connectors_test.go (line 1)
+package nats
+
+import (
+	"testing"
+
+	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+)
+
+func TestDef

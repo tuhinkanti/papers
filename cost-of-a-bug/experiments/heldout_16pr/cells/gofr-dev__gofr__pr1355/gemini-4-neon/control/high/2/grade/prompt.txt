@@ -1,0 +1,34 @@
+Pull Request: gofr-dev__gofr#pr1355
+
+=== REFERENCE COMMENTS (7) ===
+[REF 0] path=pkg/gofr/datasource/mongo/mongo.go lines=46-46 cat=Maintainability and Readability note=The `errIncorrectURI` error message should use "MongoDB" instead of "mongo" for consistency with the official product name.
+[REF 1] path=pkg/gofr/datasource/mongo/mongo.go lines=94-94 cat=Maintainability and Readability note=The error log message for MongoDB URI generation uses the abbreviated term "mongo" instead of the official product name "MongoDB". Update the string to "error generating MongoDB URI: %v" for naming consistency.
+[REF 2] path=pkg/gofr/datasource/mongo/mongo.go lines=98-98 cat=Code Defect note=When config.URI is provided (not empty), c.config.Host will be empty since it wasn't set. The debug log message will print an empty string instead of the actual host. Use the `host` variable returned from generateMongoURI() instead.
+
+[REF 3] path=pkg/gofr/datasource/mongo/mongo.go lines=116-116 cat=Maintainability and Readability note=The error log message uses inconsistent capitalization "mongoDB" instead of the standard "MongoDB" product name.  
+Update the log string to use correct "MongoDB" capitalization for consistency and professionalism.
+[REF 4] path=pkg/gofr/datasource/mongo/mongo.go lines=155-157 cat=Code Defect note=Double encoding issue: `url.UserPassword()` already handles URL encoding internally. Using `url.QueryEscape()` before passing credentials will cause double encoding. For example, if password contains '@', it becomes '%40', then url.UserPassword encodes '%' to '%25', resulting in '%2540'. Remove the QueryEscape calls.
+
+[REF 5] path=pkg/gofr/datasource/mongo/mongo.go lines=172-180 cat=Code Defect note=getDBHost(): this rejects valid MongoDB connection strings like `mongodb+srv://...` and also doesn’t handle multiple hosts in `Host` (replica sets) beyond returning the first hostname. Consider accepting both `mongodb` and `mongodb+srv` schemes and/or parsing host list explicitly (e.g., split parsedURL.Host on "," and take the first, or keep the full host list for logging).
+[REF 6] path=pkg/gofr/datasource/mongo/mongo.go lines=125-125 cat=Code Defect note=**Bug: Logging pointer instead of database name**
+
+This log statement will print the pointer representation of `c.Database` (which is of type `*mongo.Database`) instead of the database name string. This makes the log message unhelpful.
+
+Example output:
+```
+connected to MongoDB at localhost to database &{0xc0001234...}
+```
+
+**Fix:**
+
+```suggestion
+c.logger.Logf("connected to MongoDB at %v to database %v", host, c.config.Database)
+```
+
+=== CANDIDATE FINDINGS (4) ===
+[FINDING 0] path=pkg/gofr/datasource/mongo/mongo.go lines=149-157 cat=Code Defect comment=Credentials and database name are double-encoded when constructing the URI. `url.URL.String()` automatically percent-encodes both `u.Path` and the values passed to `url.UserPassword`. Pre-escaping `config.User` and `config.Password` with `url.QueryEscape` causes `%` characters from the first escape pass to be re-encoded as `%25` (e.g., `@` becomes `%2540`), and encodes spaces as `+` (which is treated literally in URI userinfo rather than as a space), breaking authentication for credentials with special characters or spaces. Likewise, assigning `url.PathEscape(config.Database)` to `u.Path` (which expects an unescaped path) double-encodes any escaped characters in the database name. Pass the raw `config.Database`, `config.User`, and `config.Password` values directly to `Path` and `url.UserPassword`.
+[FINDING 1] path=pkg/gofr/datasource/mongo/mongo.go lines=172-174 cat=Code Defect comment=`getDBHost` only allows the `"mongodb"` URI scheme and rejects valid `"mongodb+srv"` connection strings (MongoDB's standard DNS seed list format, e.g., MongoDB Atlas) with `errIncorrectURI`. Previously, `Config.URI` was passed directly to the driver, so this breaks connections configured with `mongodb+srv://` URIs. Both `"mongodb"` and `"mongodb+srv"` schemes should be accepted.
+[FINDING 2] path=pkg/gofr/datasource/mongo/mongo.go lines=167-170 cat=Security Vulnerability comment=When `url.Parse(uri)` fails (for example, due to an unescaped character in the URI or password), `getDBHost` returns the raw `*url.Error`, whose message embeds the full unredacted `uri` including plaintext credentials. `Connect()` then logs that error directly at line 94 (`c.logger.Errorf("error generating mongo URI: %v", err)`), exposing credentials in logs despite the PR's intent to avoid logging the URI. Return a sanitized error (or unwrap the inner cause without the raw URI) instead of returning the `*url.Error` directly.
+[FINDING 3] path=pkg/gofr/datasource/mongo/mongo.go lines=98-98 cat=Code Defect comment=This debug log prints `c.config.Host` instead of the `host` value returned by `generateMongoURI(c.config)` on line 92. When the client is configured via `Config.URI`, `c.config.Host` is empty, resulting in an empty host in the log output, whereas the other log statements in `Connect()` (lines 116, 120, and 127) use `host`.
+
+Return ONLY the JSON object with semantic matches.

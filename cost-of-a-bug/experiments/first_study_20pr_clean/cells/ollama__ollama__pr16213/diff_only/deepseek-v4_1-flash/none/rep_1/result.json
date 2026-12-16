@@ -1,0 +1,45 @@
+{
+  "cost_usd_reported": 0.0058188,
+  "effort": "none",
+  "elapsed_seconds": 15.642,
+  "finish_reason": "stop",
+  "http_status": 200,
+  "input_tokens": 13420,
+  "model": "deepseek-v4.1-flash",
+  "output_tokens": 1494,
+  "reason": null,
+  "reasoning_text": "",
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-11-30T06:19:53.368216Z",
+  "reported_model": "deepseek-v4.1-flash",
+  "status": "DELIVERED",
+  "text": "{\"findings\": [{\"path\": \"cmd/launch/pi.go\", \"start_line\": 100, \"end_line\": 116, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"When `pi` is not on PATH but npm reports the official package (piNpmPackage) installed, the code silently reinstalls/repairs it with installPiPackageWithPrefix and then requires it on PATH, returning an error 'pi was installed but the binary was not found on PATH' instead of prompting to restart the shell or diagnosing the real problem. More importantly, this branch (pkgErr == nil && install.packageName == piNpmPackage) is reached when `pi` is NOT found on PATH, meaning the installed-package probe found the package but the binary is stale/broken. Reinstalling with the same install command is unlikely to fix a non-existent shim; the error message about restarting the shell will be returned without a way forward. This path should surface a clearer error rather than loop the same install.\"}, {\"path\": \"cmd/launch/pi.go\", \"start_line\": 139, \"end_line\": 152, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"migrateLegacyPiPackage installs the official package with --force, verifies it, then unconditionally uninstalls the legacy package. If the legacy package was the only one providing the `pi` binary (e.g. the official install's bin overlaps or the force install replaced the shim), the subsequent `uninstall -g <legacy>` can remove the `pi` binary/shim if the bin names collide. The code then runs a 'repair' install, but there is a window where `pi` is missing and, more critically, if the repair install fails the user is left with no `pi` binary and a failed command. The intended ordering (install official, uninstall legacy, reinstall official) is fragile; verify the binary still resolves after uninstall before treating the migration as complete.\"}, {\"path\": \"cmd/launch/pi.go\", \"start_line\": 175, \"end_line\": 200, \"side\": \"right\", \"category\": \"Maintainability and Readability\", \"severity\": \"medium\", \"comment\": \"installedPiPackageInfo first tries to detect the package from the `pi` binary location, but if that fails it falls back to `npm ls -g <legacy>` then `npm ls -g <official>`. npm `ls` for a scoped package that is not installed often exits non-zero AND parses out fine, and npmPackageInstalledWithPrefix only treats the result as installed if the package is present in `dependencies`. However, when the legacy probe fails with a non-parse error (e.g. npm itself broken), installedPiPackageInfo returns the error immediately and never tries the official package probe. This makes the official-package detection fragile when the legacy `npm ls` errors for any reason. The official probe should be attempted even if the legacy probe errors.\"}, {\"path\": \"cmd/launch/pi.go\", \"start_line\": 420, \"end_line\": 440, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"piPackageListInstalledPath inspects the line immediately after the matching source line (lines[i+1:]) and returns the first line starting with an absolute path. Pi's `list` output format is not guaranteed here: if the next line is the version or another indented field rather than the absolute install path, this returns empty and the update check is silently skipped (no update ever detected). The heuristic should more robustly identify the installed path field (e.g. lines beginning with whitespace followed by an absolute path), otherwise the new 'update only when newer' logic can silently never fire.\"}, {\"path\": \"cmd/launch/pi.go\", \"start_line\": 480, \"end_line\": 510, \"side\": \"right\", \"category\": \"Performance\", \"severity\": \"low\", \"comment\": \"piWebSearchUpdateAvailable performs a network request to the npm registry on every launch when the web search package is present (unless PI_OFFLINE is set). This adds up to 10s of latency to every `ollama launch pi` invocation (and the whole command blocks on it), which is a user-visible regression versus the prior unconditional `pi update`. Consider a shorter timeout or caching the check, and note that a registry outage currently just skips the update silently.\"}, {\"path\": \"cmd/launch/pi.go\", \"start_line\": 470, \"end_line\": 478, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"low\", \"comment\": \"npmInstalledPackageVersion derives the version from a package.json at installedPath, but installedPath came from parsing `pi list` output. If the path is a package root whose package.json has no `version` (or the path points to a subdirectory), the version resolves to empty and the update check returns no update, so a genuine update can be missed. The mismatch between the path Pi reports and the directory containing package.json is not validated.\"}, {\"path\": \"cmd/launch/pi.go\", \"start_line\": 265, \"end_line\": 290, \"side\": \"right\", \"category\": \"Security Vulnerability\", \"severity\": \"low\", \"comment\": \"npmArgs prepends `--prefix <prefix>` from a value derived by parsing the `pi` binary's location. On Windows, `filepath.EvalSymlinks`/path parsing could yield a prefix containing spaces or shell-special characters; since exec.Command is used this is not shell-injected, but the prefix is attacker-influenced if an untrusted `pi` binary or package.json is present on PATH. Combined with `npm install -g ... --force` run against that attacker-chosen prefix, a local attacker controlling a `pi` package.json (e.g. in a writable global prefix) could cause the installer to modify files outside the user's intended global npm root. Consider validating the derived prefix.\"}, {\"path\": \"cmd/launch/pi.go\", \"start_line\": 60, \"end_line\": 78, \"side\": \"right\", \"category\": \"Maintainability and Readability\", \"severity\": \"low\", \"comment\": \"The `pi` found-on-PATH branch calls installedPiPackageInfo, which requires `npm` to be on PATH (returns its error if not) and then probes npm. If a user has `pi` but no `npm` (unusual but possible), this prints a warning about verifying the package on every launch. The warning path is reasonable, but the error text ('Could not verify which Pi package is installed') is emitted for a missing npm, which is misleading\u2014the real cause is npm not being installed.\"}]}",
+  "trace_visibility": "exposed",
+  "transport": "opencode-go-http",
+  "usage_raw": {
+    "completion_tokens": 1494,
+    "completion_tokens_details": {
+      "reasoning_tokens": 0
+    },
+    "cost": 0,
+    "opencode": {
+      "allowance": 0.00349128,
+      "billing_source": "go",
+      "list_cost": 0.0058188,
+      "tokens": {
+        "cache_read": 0,
+        "cache_write_1h": 0,
+        "cache_write_5m": 0,
+        "input": 13420,
+        "output": 1494,
+        "reasoning": 0
+      }
+    },
+    "prompt_tokens": 13420,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 14914
+  }
+}

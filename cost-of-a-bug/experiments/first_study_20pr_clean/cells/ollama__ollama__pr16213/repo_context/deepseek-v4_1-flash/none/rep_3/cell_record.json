@@ -1,0 +1,104 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.0252294,
+  "effort": "none",
+  "elapsed_seconds": 9.763,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "When `npm ls` exits non-zero but still emits valid JSON (npm does this whenever a listed package is missing, printing `{\"name\":\"lib\"}` with exit 1), json.Unmarshal succeeds and the function returns `(false, nil)`. That masks the failure path and is fine for the missing case, but the same happens for e.g. `{\"dependencies\":{...}}` with an error field\u2014the error is silently swallowed. More importantly, callers treat parse-success-with-exit-error as authoritative 'not installed'. In `installedPiPackageInfo`, `npmPackageInstalled(piLegacyNpmPackage)` returning `(false, nil)` for an npm probe that errored (e.g. broken npm state) will cause `ensurePiInstalled` to fall through to the install prompt and reinstall, rather than warning. The intent of the new `pkgErr` warning path is defeated whenever npm emits parseable JSON on failure.",
+      "end_line": 326,
+      "path": "cmd/launch/pi.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 320
+    },
+    {
+      "category": "Code Defect",
+      "comment": "When `pi` is not on PATH but npm reports the official package is installed (e.g. npm prefix bin dir not on PATH), this branch runs `npm install -g @latest` with no confirmation prompt and then fails with 'binary was not found on PATH'. Installing without user confirmation is inconsistent with the prompt-based install path below, and the install is pointless because the binary still won't be found. This should either prompt or just surface the PATH error.",
+      "end_line": 111,
+      "path": "cmd/launch/pi.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 101
+    },
+    {
+      "category": "Code Defect",
+      "comment": "This second `installedPiPackageInfo()` branch (pi missing from PATH) shares the same migration logic as the first branch but silently ignores `pkgErr`: if `installedPiPackageInfo` returns an error here, the code falls through to the confirmation prompt as if nothing were installed. The first branch warns and continues on `pkgErr`; behavior is inconsistent, so an npm probe failure while migrator runs leads to a fresh install that may conflict with existing packages.",
+      "end_line": 101,
+      "path": "cmd/launch/pi.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 91
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`migrateLegacyPiPackage` runs `npm install -g <official> --force` while the legacy package is still installed, then verifies, then uninstalls legacy, then re-installs official. If the final `installPiPackageWithPrefix` (post-uninstall repair) fails, the user is left with the official package (verified installed before uninstall) plus a hard error, but if npm's `--force` install actually removed/overwrote the legacy binary in-place, the uninstall can fail too. More significantly, the forced install of official *before* uninstalling legacy is not verified against the actual binary on PATH, so after uninstall of legacy the final install may silently replace the binary again \u2014 the redundant double install of the official package is a maintainability/perf hazard and can mask failure states.",
+      "end_line": 169,
+      "path": "cmd/launch/pi.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 152
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`piWebSearchUpdateAvailable` compares versions with plain string inequality (`latestVersion != installedVersion`). npm versions can be semver-different in formatting (e.g. `1.0.0` vs `1.0.0-beta`) and, more relevantly, a *downgrade* or a locally-patched/prerelease install will always be treated as 'update available', so `pi update` runs on every launch. This reverses the PR's stated goal of skipping updates when current for any non-identical string, and the registry `latest` tag ignores dist-tags other than latest. Use semver comparison.",
+      "end_line": 471,
+      "path": "cmd/launch/pi.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 455
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "`npmLatestPackageVersion` hits the public npm registry directly on every `ollama launch pi`, ignoring standard npm config (registry.npmrc, proxy, auth, offline mirror) that npm itself honors. Users behind corporates proxies/mirrors will fail the check every launch, and the registry request adds ~10s worst-case latency on the launch path. Better to shell out to `npm view <pkg> version` so npm config/proxy is respected, or make the network call best-effort and cached.",
+      "end_line": 513,
+      "path": "cmd/launch/pi.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 493
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`piPackageListInstalledPath` assumes the line immediately following the source line is the installed path, but it scans forward until it hits a blank/`npm:`/`git:` line or non-absolute path. If `pi list` output ever lists the source with additional fields on following lines (or another package line that happens to start with an absolute-looking string), this can return the wrong path. It silently returns \"\" for anything unexpected, so the update check is skipped rather than erroring\u2014acceptable but fragile.",
+      "end_line": 453,
+      "path": "cmd/launch/pi.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 438
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "`npmPrefixForPackageRootForGOOS` returns `\"\"` for non-Windows layouts that are not `<prefix>/lib/node_modules`, e.g. Homebrew node or nvm on macOS which can use `<prefix>/lib/node_modules` (covered) but pnpm/yarn-brewed globals use `<prefix>/node_modules`. In those cases `install.npmPrefix` is empty and the migrator silently operates on the *default* npm prefix, potentially installing/uninstalling packages in a different prefix than where the legacy `pi` binary actually lives\u2014or failing uninstall with 'legacy package not found'.",
+      "end_line": 306,
+      "path": "cmd/launch/pi.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 265
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "Two blank lines were introduced after the install command, and the paragraph 'Add a configuration block...' now immediately follows the code fence with no lead-in sentence. Cosmetic, but docs formatting is broken.",
+      "end_line": 82,
+      "path": "docs/integrations/pi.mdx",
+      "severity": "low",
+      "side": "right",
+      "start_line": 80
+    }
+  ],
+  "input_tokens": 77826,
+  "instance_id": "ollama__ollama#pr16213",
+  "language": "Go",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 9,
+  "output_tokens": 1568,
+  "pack_sha256": "a57280cc0dc1d7b48bb67f653e68159d67f2f9fa12a2155f953bc4abd7bef88c",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-12-01T09:25:52.882247Z",
+  "replicate": 3,
+  "status": "DELIVERED"
+}

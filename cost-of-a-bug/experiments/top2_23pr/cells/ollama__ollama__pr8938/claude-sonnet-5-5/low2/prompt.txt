@@ -1,0 +1,613 @@
+# Pull Request Under Review
+- Repository: ollama/ollama
+- Language: Go
+- PR Number: #8938
+- Title: (unavailable)
+- Base Commit: f53f4198c36d0a943de598ad91a20baa9481c5c5
+- Review Commit: c2d08dd67a9bcf15e52a2f15b1fad888afffcd32
+
+## Unified Diff
+```diff
+diff --git a/api/types.go b/api/types.go
+index f4c5b10..637ca20 100644
+--- a/api/types.go
++++ b/api/types.go
+@@ -10,6 +10,8 @@ import (
+ 	"strconv"
+ 	"strings"
+ 	"time"
++
++	"github.com/ollama/ollama/envconfig"
+ )
+ 
+ // StatusError is an error with an HTTP status code and message.
+@@ -609,7 +611,7 @@ func DefaultOptions() Options {
+ 
+ 		Runner: Runner{
+ 			// options set when the model is loaded
+-			NumCtx:    2048,
++			NumCtx:    int(envconfig.ContextLength()),
+ 			NumBatch:  512,
+ 			NumGPU:    -1, // -1 here indicates that NumGPU should be set dynamically
+ 			NumThread: 0,  // let the runtime decide
+diff --git a/api/types_test.go b/api/types_test.go
+index a9de5a9..6c3ad12 100644
+--- a/api/types_test.go
++++ b/api/types_test.go
+@@ -231,3 +231,42 @@ func TestMessage_UnmarshalJSON(t *testing.T) {
+ 		}
+ 	}
+ }
++
++func TestDefaultOptions(t *testing.T) {
++	tests := []struct {
++		name           string
++		contextLength  string
++		expectedNumCtx uint
++	}{
++		{
++			name:           "default context length",
++			contextLength:  "2048",
++			expectedNumCtx: 2048,
++		},
++		{
++			name:           "custom context length",
++			contextLength:  "4096",
++			expectedNumCtx: 4096,
++		},
++		{
++			name:           "negative context length uses default",
++			contextLength:  "-1",
++			expectedNumCtx: 2048,
++		},
++		{
++			name:           "zero context length uses default",
++			contextLength:  "0",
++			expectedNumCtx: 2048,
++		},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			t.Setenv("OLLAMA_CONTEXT_LENGTH", tt.contextLength)
++			opts := DefaultOptions()
++			if opts.NumCtx != int(tt.expectedNumCtx) {
++				t.Errorf("expected %d, got %d", tt.expectedNumCtx, opts.NumCtx)
++			}
++		})
++	}
++}
+diff --git a/envconfig/config.go b/envconfig/config.go
+index fbd881b..bee9bd4 100644
+--- a/envconfig/config.go
++++ b/envconfig/config.go
+@@ -167,6 +167,8 @@ var (
+ 	MultiUserCache = Bool("OLLAMA_MULTIUSER_CACHE")
+ 	// Enable the new Ollama engine
+ 	NewEngine = Bool("OLLAMA_NEW_ENGINE")
++	// ContextLength sets the maximum context length
++	ContextLength = func() uint { return CheckContextLength(Uint("OLLAMA_CONTEXT_LENGTH", 2048)()) }
+ )
+ 
+ func String(s string) func() string {
+@@ -185,6 +187,14 @@ var (
+ 	HsaOverrideGfxVersion = String("HSA_OVERRIDE_GFX_VERSION")
+ )
+ 
++func CheckContextLength(ctxLength uint) uint {
++	if ctxLength <= 0 {
++		slog.Warn("context length is less than 0, using default", "context_length", ctxLength, "default", 2048)
++		return 2048
++	}
++	return ctxLength
++}
++
+ func Uint(key string, defaultValue uint) func() uint {
+ 	return func() uint {
+ 		if s := Var(key); s != "" {
+@@ -252,6 +262,7 @@ func AsMap() map[string]EnvVar {
+ 		"OLLAMA_ORIGINS":           {"OLLAMA_ORIGINS", Origins(), "A comma separated list of allowed origins"},
+ 		"OLLAMA_SCHED_SPREAD":      {"OLLAMA_SCHED_SPREAD", SchedSpread(), "Always schedule model across all GPUs"},
+ 		"OLLAMA_MULTIUSER_CACHE":   {"OLLAMA_MULTIUSER_CACHE", MultiUserCache(), "Optimize prompt caching for multi-user scenarios"},
++		"OLLAMA_CONTEXT_LENGTH":    {"OLLAMA_CONTEXT_LENGTH", ContextLength(), "Maximum context length"},
+ 		"OLLAMA_NEW_ENGINE":        {"OLLAMA_NEW_ENGINE", NewEngine(), "Enable the new Ollama engine"},
+ 
+ 		// Informational
+diff --git a/envconfig/config_test.go b/envconfig/config_test.go
+index 735b454..8e53315 100644
+--- a/envconfig/config_test.go
++++ b/envconfig/config_test.go
+@@ -272,3 +272,22 @@ func TestVar(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestContextLength(t *testing.T) {
++	cases := map[string]uint{
++		"-1":   2048,
++		"":     2048,
++		"0":    2048,
++		"2048": 2048,
++		"2049": 2049,
++	}
++
++	for k, v := range cases {
++		t.Run(k, func(t *testing.T) {
++			t.Setenv("OLLAMA_CONTEXT_LENGTH", k)
++			if i := ContextLength(); i != v {
++				t.Errorf("%s: expected %d, got %d", k, v, i)
++			}
++		})
++	}
++}
+diff --git a/llm/memory_test.go b/llm/memory_test.go
+index e49d254..40cc01d 100644
+--- a/llm/memory_test.go
++++ b/llm/memory_test.go
+@@ -17,6 +17,7 @@ import (
+ func TestEstimateGPULayers(t *testing.T) {
+ 	t.Setenv("OLLAMA_DEBUG", "1")
+ 	t.Setenv("OLLAMA_KV_CACHE_TYPE", "") // Ensure default f16
++	t.Setenv("OLLAMA_CONTEXT_LENGTH", "2048")
+ 
+ 	modelName := "dummy"
+ 	f, err := os.CreateTemp(t.TempDir(), modelName)
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `api/types.go` (at c2d08dd67a9b)
+```
+    1 | package api
+    2 | 
+    3 | import (
+    4 | 	"encoding/json"
+    5 | 	"fmt"
+    6 | 	"log/slog"
+    7 | 	"math"
+    8 | 	"os"
+    9 | 	"reflect"
+   10 | 	"strconv"
+   11 | 	"strings"
+   12 | 	"time"
+   13 | 
+   14 | 	"github.com/ollama/ollama/envconfig"
+   15 | )
+   16 | 
+   17 | // StatusError is an error with an HTTP status code and message.
+   18 | type StatusError struct {
+   19 | 	StatusCode   int
+   20 | 	Status       string
+   21 | 	ErrorMessage string `json:"error"`
+   22 | }
+   23 | 
+   24 | func (e StatusError) Error() string {
+   25 | 	switch {
+   26 | 	case e.Status != "" && e.ErrorMessage != "":
+   27 | 		return fmt.Sprintf("%s: %s", e.Status, e.ErrorMessage)
+   28 | 	case e.Status != "":
+   29 | 		return e.Status
+   30 | 	case e.ErrorMessage != "":
+   31 | 		return e.ErrorMessage
+   32 | 	default:
+   33 | 		// this should not happen
+   34 | 		return "something went wrong, please see the ollama server logs for details"
+   35 | 	}
+   36 | }
+   37 | 
+   38 | // ImageData represents the raw binary data of an image file.
+   39 | type ImageData []byte
+   40 | 
+   41 | // GenerateRequest describes a request sent by [Client.Generate]. While you
+   42 | // have to specify the Model and Prompt fields, all the other fields have
+   43 | // reasonable defaults for basic uses.
+   44 | type GenerateRequest struct {
+   45 | 	// Model is the model name; it should be a name familiar to Ollama from
+   46 | 	// the library at https://ollama.com/library
+   47 | 	Model string `json:"model"`
+   48 | 
+   49 | 	// Prompt is the textual prompt to send to the model.
+   50 | 	Prompt string `json:"prompt"`
+   51 | 
+   52 | 	// Suffix is the text that comes after the inserted text.
+   53 | 	Suffix string `json:"suffix"`
+   54 | 
+   55 | 	// System overrides the model's default system message/prompt.
+   56 | 	System string `json:"system"`
+   57 | 
+   58 | 	// Template overrides the model's default prompt template.
+   59 | 	Template string `json:"template"`
+   60 | 
+   61 | 	// Context is the context parameter returned from a previous call to
+   62 | 	// [Client.Generate]. It can be used to keep a short conversational memory.
+   63 | 	Context []int `json:"context,omitempty"`
+   64 | 
+   65 | 	// Stream specifies whether the response is streaming; it is true by default.
+   66 | 	Stream *bool `json:"stream,omitempty"`
+   67 | 
+   68 | 	// Raw set to true means that no formatting will be applied to the prompt.
+   69 | 	Raw bool `json:"raw,omitempty"`
+   70 | 
+   71 | 	// Format specifies the format to return a response in.
+   72 | 	Format json.RawMessage `json:"format,omitempty"`
+   73 | 
+   74 | 	// KeepAlive controls how long the model will stay loaded in memory following
+   75 | 	// this request.
+   76 | 	KeepAlive *Duration `json:"keep_alive,omitempty"`
+   77 | 
+   78 | 	// Images is an optional list of base64-encoded images accompanying this
+   79 | 	// request, for multimodal models.
+   80 | 	Images []ImageData `json:"images,omitempty"`
+   81 | 
+   82 | 	// Options lists model-specific options. For example, temperature can be
+   83 | 	// set through this field, if the model supports it.
+   84 | 	Options map[string]interface{} `json:"options"`
+   85 | }
+   86 | 
+   87 | // ChatRequest describes a request sent by [Client.Chat].
+   88 | type ChatRequest struct {
+   89 | 	// Model is the model name, as in [GenerateRequest].
+   90 | 	Model string `json:"model"`
+   91 | 
+   92 | 	// Messages is the messages of the chat - can be used to keep a chat memory.
+   93 | 	Messages []Message `json:"messages"`
+   94 | 
+   95 | 	// Stream enables streaming of returned responses; true by default.
+   96 | 	Stream *bool `json:"stream,omitempty"`
+   97 | 
+   98 | 	// Format is the format to return the response in (e.g. "json").
+   99 | 	Format json.RawMessage `json:"format,omitempty"`
+  100 | 
+  101 | 	// KeepAlive controls how long the model will stay loaded into memory
+  102 | 	// following the request.
+  103 | 	KeepAlive *Duration `json:"keep_alive,omitempty"`
+  104 | 
+  105 | 	// Tools is an optional list of tools the model has access to.
+  106 | 	Tools `json:"tools,omitempty"`
+  107 | 
+  108 | 	// Options lists model-specific options.
+  109 | 	Options map[string]interface{} `json:"options"`
+  110 | }
+  111 | 
+  112 | type Tools []Tool
+  113 | 
+  114 | func (t Tools) String() string {
+  115 | 	bts, _ := json.Marshal(t)
+  116 | 	return string(bts)
+  117 | }
+  118 | 
+  119 | func (t Tool) String() string {
+  120 | 	bts, _ := json.Marshal(t)
+  121 | 	return string(bts)
+  122 | }
+  123 | 
+  124 | // Message is a single message in a chat sequence. The message contains the
+  125 | // role ("system", "user", or "assistant"), the content and an optional list
+  126 | // of images.
+  127 | type Message struct {
+  128 | 	Role      string      `json:"role"`
+  129 | 	Content   string      `json:"content"`
+  130 | 	Images    []ImageData `json:"images,omitempty"`
+  131 | 	ToolCalls []ToolCall  `json:"tool_calls,omitempty"`
+  132 | }
+  133 | 
+  134 | func (m *Message) UnmarshalJSON(b []byte) error {
+  135 | 	type Alias Message
+  136 | 	var a Alias
+  137 | 	if err := json.Unmarshal(b, &a); err != nil {
+  138 | 		return err
+  139 | 	}
+  140 | 
+  141 | 	*m = Message(a)
+  142 | 	m.Role = strings.ToLower(m.Role)
+  143 | 	return nil
+  144 | }
+  145 | 
+  146 | type ToolCall struct {
+  147 | 	Function ToolCallFunction `json:"function"`
+  148 | }
+  149 | 
+  150 | type ToolCallFunction struct {
+  151 | 	Index     int                       `json:"index,omitempty"`
+  152 | 	Name      string                    `json:"name"`
+  153 | 	Arguments ToolCallFunctionArguments `json:"arguments"`
+  154 | }
+  155 | 
+  156 | type ToolCallFunctionArguments map[string]any
+  157 | 
+  158 | func (t *ToolCallFunctionArguments) String() string {
+  159 | 	bts, _ := json.Marshal(t)
+  160 | 	return string(bts)
+  161 | }
+  162 | 
+  163 | type Tool struct {
+  164 | 	Type     string       `json:"type"`
+  165 | 	Function ToolFunction `json:"function"`
+  166 | }
+  167 | 
+  168 | type ToolFunction struct {
+  169 | 	Name        string `json:"name"`
+  170 | 	Description string `json:"description"`
+  171 | 	Parameters  struct {
+  172 | 		Type       string   `json:"type"`
+  173 | 		Required   []string `json:"required"`
+  174 | 		Properties map[string]struct {
+  175 | 			Type        string   `json:"type"`
+  176 | 			Description string   `json:"description"`
+  177 | 			Enum        []string `json:"enum,omitempty"`
+  178 | 		} `json:"properties"`
+  179 | 	} `json:"parameters"`
+  180 | }
+  181 | 
+  182 | func (t *ToolFunction) String() string {
+  183 | 	bts, _ := json.Marshal(t)
+  184 | 	return string(bts)
+  185 | }
+  186 | 
+  187 | // ChatResponse is the response returned by [Client.Chat]. Its fields are
+  188 | // similar to [GenerateResponse].
+  189 | type ChatResponse struct {
+  190 | 	Model      string    `json:"model"`
+  191 | 	CreatedAt  time.Time `json:"created_at"`
+  192 | 	Message    Message   `json:"message"`
+  193 | 	DoneReason string    `json:"done_reason,omitempty"`
+  194 | 
+  195 | 	Done bool `json:"done"`
+  196 | 
+  197 | 	Metrics
+  198 | }
+  199 | 
+  200 | type Metrics struct {
+  201 | 	TotalDuration      time.Duration `json:"total_duration,omitempty"`
+  202 | 	LoadDuration       time.Duration `json:"load_duration,omitempty"`
+  203 | 	PromptEvalCount    int           `json:"prompt_eval_count,omitempty"`
+  204 | 	PromptEvalDuration time.Duration `json:"prompt_eval_duration,omitempty"`
+  205 | 	EvalCount          int           `json:"eval_count,omitempty"`
+  206 | 	EvalDuration       time.Duration `json:"eval_duration,omitempty"`
+  207 | }
+  208 | 
+  209 | // Options specified in [GenerateRequest].  If you add a new option here, also
+  210 | // add it to the API docs.
+  211 | type Options struct {
+  212 | 	Runner
+  213 | 
+  214 | 	// Predict options used at runtime
+  215 | 	NumKeep          int      `json:"num_keep,omitempty"`
+  216 | 	Seed             int      `json:"seed,omitempty"`
+  217 | 	NumPredict       int      `json:"num_predict,omitempty"`
+  218 | 	TopK             int      `json:"top_k,omitempty"`
+  219 | 	TopP             float32  `json:"top_p,omitempty"`
+  220 | 	MinP             float32  `json:"min_p,omitempty"`
+  221 | 	TypicalP         float32  `json:"typical_p,omitempty"`
+  222 | 	RepeatLastN      int      `json:"repeat_last_n,omitempty"`
+  223 | 	Temperature      float32  `json:"temperature,omitempty"`
+  224 | 	RepeatPenalty    float32  `json:"repeat_penalty,omitempty"`
+  225 | 	PresencePenalty  float32  `json:"presence_penalty,omitempty"`
+  226 | 	FrequencyPenalty float32  `json:"frequency_penalty,omitempty"`
+  227 | 	Mirostat         int      `json:"mirostat,omitempty"`
+  228 | 	MirostatTau      float32  `json:"mirostat_tau,omitempty"`
+  229 | 	MirostatEta      float32  `json:"mirostat_eta,omitempty"`
+  230 | 	Stop             []string `json:"stop,omitempty"`
+  231 | }
+  232 | 
+  233 | // Runner options which must be set when the model is loaded into memory
+  234 | type Runner struct {
+  235 | 	NumCtx    int   `json:"num_ctx,omitempty"`
+  236 | 	NumBatch  int   `json:"num_batch,omitempty"`
+  237 | 	NumGPU    int   `json:"num_gpu,omitempty"`
+  238 | 	MainGPU   int   `json:"main_gpu,omitempty"`
+  239 | 	LowVRAM   bool  `json:"low_vram,omitempty"`
+  240 | 	F16KV     bool  `json:"f16_kv,omitempty"` // Deprecated: This option is ignored
+  241 | 	LogitsAll bool  `json:"logits_all,omitempty"`
+  242 | 	VocabOnly bool  `json:"vocab_only,omitempty"`
+  243 | 	UseMMap   *bool `json:"use_mmap,omitempty"`
+  244 | 	UseMLock  bool  `json:"use_mlock,omitempty"`
+  245 | 	NumThread int   `json:"num_thread,omitempty"`
+  246 | }
+  247 | 
+  248 | // EmbedRequest is the request passed to [Client.Embed].
+  249 | type EmbedRequest struct {
+  250 | 	// Model is the model name.
+  251 | 	Model string `json:"model"`
+  252 | 
+  253 | 	// Input is the input to embed.
+  254 | 	Input any `json:"input"`
+  255 | 
+  256 | 	// KeepAlive controls how long the model will stay loaded in memory following
+  257 | 	// this request.
+  258 | 	KeepAlive *Duration `json:"keep_alive,omitempty"`
+  259 | 
+  260 | 	Truncate *bool `json:"truncate,omitempty"`
+  261 | 
+  262 | 	// Options lists model-specific options.
+  263 | 	Options map[string]interface{} `json:"options"`
+  264 | }
+  265 | 
+  266 | // EmbedResponse is the response from [Client.Embed].
+  267 | type EmbedResponse struct {
+  268 | 	Model      string      `json:"model"`
+  269 | 	Embeddings [][]float32 `json:"embeddings"`
+  270 | 
+  271 | 	TotalDuration   time.Duration `json:"total_duration,omitempty"`
+  272 | 	LoadDuration    time.Duration `json:"load_duration,omitempty"`
+  273 | 	PromptEvalCount int           `json:"prompt_eval_count,omitempty"`
+  274 | }
+  275 | 
+  276 | // EmbeddingRequest is the request passed to [Client.Embeddings].
+  277 | type EmbeddingRequest struct {
+  278 | 	// Model is the model name.
+  279 | 	Model string `json:"model"`
+  280 | 
+  281 | 	// Prompt is the textual prompt to embed.
+  282 | 	Prompt string `json:"prompt"`
+  283 | 
+  284 | 	// KeepAlive controls how long the model will stay loaded in memory following
+  285 | 	// this request.
+  286 | 	KeepAlive *Duration `json:"keep_alive,omitempty"`
+  287 | 
+  288 | 	// Options lists model-specific options.
+  289 | 	Options map[string]interface{} `json:"options"`
+  290 | }
+  291 | 
+  292 | // EmbeddingResponse is the response from [Client.Embeddings].
+  293 | type EmbeddingResponse struct {
+  294 | 	Embedding []float64 `json:"embedding"`
+  295 | }
+  296 | 
+  297 | // CreateRequest is the request passed to [Client.Create].
+  298 | type CreateRequest struct {
+  299 | 	Model    string `json:"model"`
+  300 | 	Stream   *bool  `json:"stream,omitempty"`
+  301 | 	Quantize string `json:"quantize,omitempty"`
+  302 | 
+  303 | 	From       string            `json:"from,omitempty"`
+  304 | 	Files      map[string]string `json:"files,omitempty"`
+  305 | 	Adapters   map[string]string `json:"adapters,omitempty"`
+  306 | 	Template   string            `json:"template,omitempty"`
+  307 | 	License    any               `json:"license,omitempty"`
+  308 | 	System     string            `json:"system,omitempty"`
+  309 | 	Parameters map[string]any    `json:"parameters,omitempty"`
+  310 | 	Messages   []Message         `json:"messages,omitempty"`
+  311 | 
+  312 | 	// Deprecated: set the model name with Model instead
+  313 | 	Name string `json:"name"`
+  314 | 	// Deprecated: use Quantize instead
+  315 | 	Quantization string `json:"quantization,omitempty"`
+  316 | }
+  317 | 
+  318 | // DeleteRequest is the request passed to [Client.Delete].
+  319 | type DeleteRequest struct {
+  320 | 	Model string `json:"model"`
+  321 | 
+  322 | 	// Deprecated: set the model name with Model instead
+  323 | 	Name string `json:"name"`
+  324 | }
+  325 | 
+  326 | // ShowRequest is the request passed to [Client.Show].
+  327 | type ShowRequest struct {
+  328 | 	Model  string `json:"model"`
+  329 | 	System string `json:"system"`
+  330 | 
+  331 | 	// Template is deprecated
+  332 | 	Template string `json:"template"`
+  333 | 	Verbose  bool   `json:"verbose"`
+  334 | 
+  335 | 	Options map[string]interface{} `json:"options"`
+  336 | 
+  337 | 	// Deprecated: set the model name with Model instead
+  338 | 	Name string `json:"name"`
+  339 | }
+  340 | 
+  341 | // ShowResponse is the response returned from [Client.Show].
+  342 | type ShowResponse struct {
+  343 | 	License       string         `json:"license,omitempty"`
+  344 | 	Modelfile     string         `json:"modelfile,omitempty"`
+  345 | 	Parameters    string         `json:"parameters,omitempty"`
+  346 | 	Template      string         `json:"template,omitempty"`
+  347 | 	System        string         `json:"system,omitempty"`
+  348 | 	Details       ModelDetails   `json:"details,omitempty"`
+  349 | 	Messages      []Message      `json:"messages,omitempty"`
+  350 | 	ModelInfo     map[string]any `json:"model_info,omitempty"`
+  351 | 	ProjectorInfo map[string]any `json:"projector_info,omitempty"`
+  352 | 	ModifiedAt    time.Time      `json:"modified_at,omitempty"`
+  353 | }
+  354 | 
+  355 | // CopyRequest is the request passed to [Client.Copy].
+  356 | type CopyRequest struct {
+  357 | 	Source      string `json:"source"`
+  358 | 	Destination string `json:"destination"`
+  359 | }
+  360 | 
+  361 | // PullRequest is the request passed to [Client.Pull].
+  362 | type PullRequest struct {
+  363 | 	Model    string `json:"model"`
+  364 | 	Insecure bool   `json:"insecure,omitempty"`
+  365 | 	Username string `json:"username"`
+  366 | 	Password string `json:"password"`
+  367 | 	Stream   *bool  `json:"stream,omitempty"`
+  368 | 
+  369 | 	// Deprecated: set the model name with Model instead
+  370 | 	Name string `json:"name"`
+  371 | }
+  372 | 
+  373 | // ProgressResponse is the response passed to progress functions like
+  374 | // [PullProgressFunc] and [PushProgressFunc].
+  375 | type ProgressResponse struct {
+  376 | 	Status    string `json:"status"`
+  377 | 	Digest    string `json:"digest,omitempty"`
+  378 | 	Total     int64  `json:"total,omitempty"`
+  379 | 	Completed int64  `json:"completed,omitempty"`
+  380 | }
+  381 | 
+  382 | // PushRequest is the request passed to [Client.Push].
+  383 | type PushRequest struct {
+  384 | 	Model    string `json:"model"`
+  385 | 	Insecure bool   `json:"insecure,omitempty"`
+  386 | 	Username string `json:"username"`
+  387 | 	Password string `json:"password"`
+  388 | 	Stream   *bool  `json:"stream,omitempty"`
+  389 | 
+  390 | 	// Deprecated: set the model name with Model instead
+  391 | 	Name string `json:"name"`
+  392 | }
+  393 | 
+  394 | // ListResponse is the response from [Client.List].
+  395 | type ListResponse struct {
+  396 | 	Models []ListModelResponse `json:"models"`
+  397 | }
+  398 | 
+  399 | // ProcessResponse is the response from [Client.Process].
+  400 | type ProcessResponse struct {
+  401 | 	Models []ProcessModelResponse `json:"models"`
+  402 | }
+  403 | 
+  404 | // ListModelResponse is a single model description in [ListResponse].
+  405 | type ListModelResponse struct {
+  406 | 	Name       string       `json:"name"`
+  407 | 	Model      string       `json:"model"`
+  408 | 	ModifiedAt time.Time    `json:"modified_at"`
+  409 | 	Size       int64        `json:"size"`
+  410 | 	Digest     string       `json:"digest"`
+  411 | 	Details    ModelDetails `json:"details,omitempty"`
+  412 | }
+  413 | 
+  414 | // ProcessModelResponse is a single model description in [ProcessResponse].
+  415 | type ProcessModelResponse struct {
+  416 | 	Name      string       `json:"name"`
+  417 | 	Model     string       `json:"model"`
+  418 | 	Size      int64        `json:"size"`
+  419 | 	Digest    string       `json:"digest"`
+  420 | 	Details   ModelDetails `json:"details,omitempty"`
+  421 | 	ExpiresAt time.Time    `json:"expires_at"`
+  422 | 	SizeVRAM  int64        `json:"size_vram"`
+  423 | }
+  424 | 
+  425 | type RetrieveModelResponse struct {
+  426 | 	Id      string `json:"id"`
+  427 | 	Object  string `json:"object"`
+  428 | 	Created int64  `json:"created"`
+  429 | 	OwnedBy string `json:"owned_by"`
+  430 | }
+  431 | 
+  432 | type TokenResponse struct {
+  433 | 	Token string `json:"token"`
+  434 | }
+  435 | 
+  436 | // GenerateResponse is the response passed into [GenerateResponseFunc].
+  437 | type GenerateResponse struct {
+  438 | 	// Model is the model name that generated the response.
+  439 | 	Model string `json:"model"`
+  440 | 
+  441 | 	// CreatedAt is the timestamp of the response.
+  442 | 	CreatedAt time.Time `json:"created_at"`
+  443 | 
+  444 | 	// Response is the textual response itself.
+  445 | 	Response string `json:"response"`
+  446 | 
+  447 | 	// Done specifies if the response is complete.
+  448 | 	Done bool `json:"done"`
+  449 | 
+  450 | 	// DoneReason is the reason the model stopped generating text.
+  451 | 	DoneReason string `json:"done_reason,omitempty"`
+  452 | 
+  453 | 	// Context is an encoding of the conversation 

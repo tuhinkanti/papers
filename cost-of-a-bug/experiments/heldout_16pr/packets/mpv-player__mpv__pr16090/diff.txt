@@ -1,0 +1,366 @@
+# Pull Request Under Review
+- Repository: mpv-player/mpv
+- Language: C
+- PR Number: #16090
+- Title: (unavailable)
+- Base Commit: 5ba7ee513751dd005379a06fb627303e6fe1b3dd
+- Review Commit: ff45a8103e3c5ec3e786b950b4852c2750de936f
+
+## Unified Diff
+```diff
+diff --git a/filters/f_auto_filters.c b/filters/f_auto_filters.c
+index 5b472f8..d7ee230 100644
+--- a/filters/f_auto_filters.c
++++ b/filters/f_auto_filters.c
+@@ -332,6 +332,127 @@ struct mp_filter *mp_autorotate_create(struct mp_filter *parent)
+     return f;
+ }
+ 
++struct vflip_priv {
++    struct mp_subfilter sub;
++    int prev_vflip;
++    int prev_imgfmt;
++    int target_vflip;
++};
++
++static void vflip_process(struct mp_filter *f)
++{
++    struct vflip_priv *p = f->priv;
++
++    if (!mp_subfilter_read(&p->sub))
++        return;
++
++    struct mp_frame frame = p->sub.frame;
++
++    if (mp_frame_is_signaling(frame)) {
++        mp_subfilter_continue(&p->sub);
++        return;
++    }
++
++    if (frame.type != MP_FRAME_VIDEO) {
++        MP_ERR(f, "video input required!\n");
++        return;
++    }
++
++    struct mp_image *img = frame.data;
++
++    if (img->params.vflip == p->prev_vflip &&
++        img->imgfmt == p->prev_imgfmt)
++    {
++        img->params.vflip = p->target_vflip;
++        mp_subfilter_continue(&p->sub);
++        return;
++    }
++
++    if (!mp_subfilter_drain_destroy(&p->sub))
++        return;
++
++    mp_assert(!p->sub.filter);
++
++    int vflip = p->prev_vflip = img->params.vflip;
++    p->target_vflip = vflip;
++    p->prev_imgfmt = img->imgfmt;
++
++    struct mp_stream_info *info = mp_filter_find_stream_info(f);
++    if (!vflip || (info && info->vflip)) {
++        mp_subfilter_continue(&p->sub);
++        return;
++    }
++
++    if (!mp_sws_supports_input(img->imgfmt)) {
++        MP_ERR(f, "Video vflip with this format not supported\n");
++        mp_subfilter_continue(&p->sub);
++        return;
++    }
++
++    char *args[] = {NULL};
++
++    p->sub.filter = mp_create_user_filter(f, MP_OUTPUT_CHAIN_VIDEO, "vflip", args);
++
++    if (p->sub.filter) {
++        MP_INFO(f, "Inserting vflip filter.\n");
++        p->target_vflip = 0;
++    } else {
++        MP_ERR(f, "could not create vflip filter\n");
++    }
++
++    mp_subfilter_continue(&p->sub);
++}
++
++static void vflip_reset(struct mp_filter *f)
++{
++    struct vflip_priv *p = f->priv;
++
++    mp_subfilter_reset(&p->sub);
++}
++
++static void vflip_destroy(struct mp_filter *f)
++{
++    struct vflip_priv *p = f->priv;
++
++    mp_subfilter_reset(&p->sub);
++    TA_FREEP(&p->sub.filter);
++}
++
++static bool vflip_command(struct mp_filter *f, struct mp_filter_command *cmd)
++{
++    struct vflip_priv *p = f->priv;
++
++    if (cmd->type == MP_FILTER_COMMAND_IS_ACTIVE) {
++        cmd->is_active = !!p->sub.filter;
++        return true;
++    }
++    return false;
++}
++
++static const struct mp_filter_info vflip_filter = {
++    .name = "autovflip",
++    .priv_size = sizeof(struct vflip_priv),
++    .command = vflip_command,
++    .process = vflip_process,
++    .reset = vflip_reset,
++    .destroy = vflip_destroy,
++};
++
++struct mp_filter *mp_autovflip_create(struct mp_filter *parent)
++{
++    struct mp_filter *f = mp_filter_create(parent, &vflip_filter);
++    if (!f)
++        return NULL;
++
++    struct vflip_priv *p = f->priv;
++    p->prev_vflip = -1;
++
++    p->sub.in = mp_filter_add_pin(f, MP_PIN_IN, "in");
++    p->sub.out = mp_filter_add_pin(f, MP_PIN_OUT, "out");
++
++    return f;
++}
++
+ struct aspeed_priv {
+     struct mp_subfilter sub;
+     double cur_speed, cur_speed_drop;
+diff --git a/filters/f_auto_filters.h b/filters/f_auto_filters.h
+index f926f6e..485cd27 100644
+--- a/filters/f_auto_filters.h
++++ b/filters/f_auto_filters.h
+@@ -6,6 +6,9 @@
+ // hardware decode mode and the deinterlace user option.
+ struct mp_filter *mp_deint_create(struct mp_filter *parent);
+ 
++// Flip according to mp_image.vflip
++struct mp_filter *mp_autovflip_create(struct mp_filter *parent);
++
+ // Rotate according to mp_image.rotate and VO capabilities.
+ struct mp_filter *mp_autorotate_create(struct mp_filter *parent);
+ 
+diff --git a/filters/f_output_chain.c b/filters/f_output_chain.c
+index 0bdea90..43ec3db 100644
+--- a/filters/f_output_chain.c
++++ b/filters/f_output_chain.c
+@@ -376,6 +376,7 @@ void mp_output_chain_set_vo(struct mp_output_chain *c, struct vo *vo)
+ 
+     p->stream_info.hwdec_devs = vo ? vo->hwdec_devs : NULL;
+     p->stream_info.osd = vo ? vo->osd : NULL;
++    p->stream_info.vflip = vo ? vo->driver->caps & VO_CAP_VFLIP : false;
+     p->stream_info.rotate90 = vo ? vo->driver->caps & VO_CAP_ROTATE90 : false;
+     p->stream_info.dr_vo = vo;
+     p->vo = vo;
+@@ -652,6 +653,13 @@ static void create_video_things(struct chain *p)
+         abort();
+     MP_TARRAY_APPEND(p, p->pre_filters, p->num_pre_filters, f);
+ 
++    f = create_wrapper_filter(p);
++    f->name = "autovflip";
++    f->f = mp_autovflip_create(f->wrapper);
++    if (!f->f)
++        abort();
++    MP_TARRAY_APPEND(p, p->post_filters, p->num_post_filters, f);
++
+     f = create_wrapper_filter(p);
+     f->name = "autorotate";
+     f->f = mp_autorotate_create(f->wrapper);
+diff --git a/filters/filter.h b/filters/filter.h
+index b19169a..a86ffc1 100644
+--- a/filters/filter.h
++++ b/filters/filter.h
+@@ -405,6 +405,7 @@ struct mp_stream_info {
+ 
+     struct mp_hwdec_devices *hwdec_devs;
+     struct osd_state *osd;
++    bool vflip;
+     bool rotate90;
+     struct vo *dr_vo; // for calling vo_get_image()
+ };
+diff --git a/video/mp_image.c b/video/mp_image.c
+index 7890b9f..527b490 100644
+--- a/video/mp_image.c
++++ b/video/mp_image.c
+@@ -1095,9 +1095,15 @@ struct mp_image *mp_image_from_av_frame(struct AVFrame *src)
+ 
+     sd = av_frame_get_side_data(src, AV_FRAME_DATA_DISPLAYMATRIX);
+     if (sd) {
+-        double r = av_display_rotation_get((int32_t *)(sd->data));
+-        if (!isnan(r))
++        int32_t *matrix = (int32_t *) sd->data;
++        // determinant
++        int vflip = ((int64_t)matrix[0] * (int64_t)matrix[4]
++                    - (int64_t)matrix[1] * (int64_t)matrix[3]) < 0;
++        double r = av_display_rotation_get(matrix);
++        if (!isnan(r)) {
+             dst->params.rotate = (((int)(-r) % 360) + 360) % 360;
++            dst->params.vflip = vflip;
++        }
+     }
+ 
+     sd = av_frame_get_side_data(src, AV_FRAME_DATA_ICC_PROFILE);
+diff --git a/video/mp_image.h b/video/mp_image.h
+index 1064b36..48dddec 100644
+--- a/video/mp_image.h
++++ b/video/mp_image.h
+@@ -57,6 +57,8 @@ struct mp_image_params {
+ 
+     enum mp_csp_light light;
+     enum pl_chroma_location chroma_location;
++    // The image should be flipped vertically before rotating
++    int vflip;
+     // The image should be rotated clockwise (0-359 degrees).
+     int rotate;
+     enum mp_stereo3d_mode stereo3d; // image is encoded with this mode
+diff --git a/video/out/gpu/libmpv_gpu.c b/video/out/gpu/libmpv_gpu.c
+index 6c812f9..1b13c79 100644
+--- a/video/out/gpu/libmpv_gpu.c
++++ b/video/out/gpu/libmpv_gpu.c
+@@ -89,7 +89,7 @@ static int init(struct render_backend *ctx, mpv_render_param *params)
+ 
+     ctx->hwdec_devs = hwdec_devices_create();
+     gl_video_init_hwdecs(p->renderer, p->context->ra_ctx, ctx->hwdec_devs, true);
+-    ctx->driver_caps = VO_CAP_ROTATE90;
++    ctx->driver_caps = VO_CAP_ROTATE90 | VO_CAP_VFLIP;
+     return 0;
+ }
+ 
+diff --git a/video/out/gpu/video.c b/video/out/gpu/video.c
+index 5796ef1..3dded67 100644
+--- a/video/out/gpu/video.c
++++ b/video/out/gpu/video.c
+@@ -3737,6 +3737,7 @@ static bool pass_upload_image(struct gl_video *p, struct mp_image *mpi, uint64_t
+                     .w = mp_image_plane_w(&layout, n),
+                     .h = mp_image_plane_h(&layout, n),
+                     .tex = tex[n],
++                    .flipped = layout.params.vflip,
+                 };
+             }
+         } else {
+@@ -3750,6 +3751,10 @@ static bool pass_upload_image(struct gl_video *p, struct mp_image *mpi, uint64_t
+     mp_assert(mpi->num_planes == p->plane_count);
+ 
+     timer_pool_start(p->upload_timer);
++
++    if (mpi->params.vflip)
++        mp_image_vflip(mpi);
++
+     for (int n = 0; n < p->plane_count; n++) {
+         struct texplane *plane = &vimg->planes[n];
+         if (!plane->tex) {
+diff --git a/video/out/vo.c b/video/out/vo.c
+index 180cee5..f00864d 100644
+--- a/video/out/vo.c
++++ b/video/out/vo.c
+@@ -579,6 +579,9 @@ static void check_vo_caps(struct vo *vo)
+                    "video output does not support this.\n", rot);
+         }
+     }
++    if (vo->params->vflip && !(vo->driver->caps & VO_CAP_VFLIP))
++        MP_WARN(vo, "Video is flagged as vertically flipped, but the "
++                    "video output does not support this.\n");
+ }
+ 
+ static void run_reconfig(void *p)
+diff --git a/video/out/vo.h b/video/out/vo.h
+index 8d1a893..40da6b1 100644
+--- a/video/out/vo.h
++++ b/video/out/vo.h
+@@ -206,6 +206,8 @@ enum {
+     VO_CAP_UNTIMED      = 1 << 4,
+     // VO is responsible for freeing frames.
+     VO_CAP_FRAMEOWNER   = 1 << 5,
++    // VO does handle mp_image_params.vflip
++    VO_CAP_VFLIP        = 1 << 6,
+ };
+ 
+ enum {
+diff --git a/video/out/vo_dmabuf_wayland.c b/video/out/vo_dmabuf_wayland.c
+index 70614c8..eb9c045 100644
+--- a/video/out/vo_dmabuf_wayland.c
++++ b/video/out/vo_dmabuf_wayland.c
+@@ -541,6 +541,7 @@ static void resize(struct vo *vo)
+     vo->target_params->w = mp_rect_w(dst);
+     vo->target_params->h = mp_rect_h(dst);
+     vo->target_params->rotate = (vo->params->rotate % 90) * 90;
++    vo->target_params->vflip = vo->params->vflip;
+     mp_mutex_unlock(&vo->params_mutex);
+ }
+ 
+@@ -709,7 +710,7 @@ done:
+     vo->target_params = &p->target_params;
+     mp_mutex_unlock(&vo->params_mutex);
+ 
+-    wl_surface_set_buffer_transform(vo->wl->video_surface, img->params.rotate / 90);
++    wl_surface_set_buffer_transform(vo->wl->video_surface, img->params.rotate / 90 + 4 * !!img->params.vflip);
+ 
+     // Immediately destroy all buffers if params change.
+     destroy_buffers(vo);
+diff --git a/video/out/vo_gpu.c b/video/out/vo_gpu.c
+index 57e70d1..8436833 100644
+--- a/video/out/vo_gpu.c
++++ b/video/out/vo_gpu.c
+@@ -327,7 +327,7 @@ err_out:
+ const struct vo_driver video_out_gpu = {
+     .description = "Shader-based GPU Renderer",
+     .name = "gpu",
+-    .caps = VO_CAP_ROTATE90,
++    .caps = VO_CAP_ROTATE90 | VO_CAP_VFLIP,
+     .preinit = preinit,
+     .query_format = query_format,
+     .reconfig = reconfig,
+diff --git a/video/out/vo_gpu_next.c b/video/out/vo_gpu_next.c
+index 8bbb79b..9631b27 100644
+--- a/video/out/vo_gpu_next.c
++++ b/video/out/vo_gpu_next.c
+@@ -920,6 +920,12 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+     if (frame->still)
+         params.frame_mixer = NULL;
+ 
++    if (frame->current->params.vflip) {
++        pl_matrix2x2 m = { .m = {{1, 0}, {0, -1}}, };
++        pars->distort_params.transform.mat = m;
++        params.distort_params = &pars->distort_params;
++    }
++
+     // pl_queue advances its internal virtual PTS and culls available frames
+     // based on this value and the VPS/FPS ratio. Requesting a non-monotonic PTS
+     // is an invalid use of pl_queue. Reset it if this happens in an attempt to
+@@ -2344,6 +2350,7 @@ const struct vo_driver video_out_gpu_next = {
+     .name = "gpu-next",
+     .caps = VO_CAP_ROTATE90 |
+             VO_CAP_FILM_GRAIN |
++            VO_CAP_VFLIP |
+             0x0,
+     .preinit = preinit,
+     .query_format = query_format,
+diff --git a/video/out/vo_libmpv.c b/video/out/vo_libmpv.c
+index f3f0fd0..a91016d 100644
+--- a/video/out/vo_libmpv.c
++++ b/video/out/vo_libmpv.c
+@@ -744,7 +744,7 @@ static int preinit(struct vo *vo)
+ const struct vo_driver video_out_libmpv = {
+     .description = "render API for libmpv",
+     .name = "libmpv",
+-    .caps = VO_CAP_ROTATE90,
++    .caps = VO_CAP_ROTATE90 | VO_CAP_VFLIP,
+     .preinit = preinit,
+     .query_format = query_format,
+     .reconfig = reconfig,
+
+```

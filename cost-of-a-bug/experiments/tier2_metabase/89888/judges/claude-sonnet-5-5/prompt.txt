@@ -1,0 +1,404 @@
+{"c4fed0b5d7360d74b": {"path": "enterprise/backend/src/metabase_enterprise/data_testing/fixture.clj", "start_line": 71, "end_line": 73, "side": "right", "category": "Security Vulnerability", "severity": "medium", "comment": "`resolve-inputs` no longer checks whether the current user may read fixtures before fetching and returning their rows. The new permission check is a separate function that callers must remember to invoke, so any caller of `resolve-inputs` outside the updated runner paths can now retrieve fixture contents without authorization. Preserve the check here or ensure the function is private and all callers enforce it."}}
+
+Pinned diff
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/analysis.clj b/enterprise/backend/src/metabase_enterprise/data_testing/analysis.clj
+new file mode 100644
+index 000000000000..f45dfb9d5c51
+--- /dev/null
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/analysis.clj
+@@ -0,0 +1,96 @@
++(ns metabase-enterprise.data-testing.analysis
++  "The dependency analysis of a saved test: whether it could still run as written, checked as a run checks it before it
++  connects, for no user."
++  (:require
++   [metabase-enterprise.data-testing.errors :as data-testing.errors]
++   [metabase-enterprise.data-testing.runner :as data-testing.runner]
++   [metabase.api.common :as api]
++   [metabase.dependencies.core :as dependencies]
++   [metabase.lib.core :as lib]
++   [metabase.lib.schema.validate :as lib.schema.validate]
++   [metabase.premium-features.core :as premium-features]
++   [metabase.util :as u]
++   [metabase.util.i18n :refer [tru]]
++   [metabase.util.malli :as mu]))
++
++(set! *warn-on-reflection* true)
++
++(def ^:private base-version
++  "The version of the analysis of saved tests, apart from the premium feature. Increment it when the checks of a test's
++  validation change, so that the analysis job analyzes every saved test again, and nothing else.
++
++  Version history:
++  - 1: Initial version"
++  1)
++
++(mu/defn analysis-version :- pos-int?
++  "The version of the analysis of saved tests: [[base-version]], and whether the token has the data-testing feature,
++  so that a change of either has the analysis job analyze every saved test again."
++  []
++  (+ (* 2 base-version)
++     (if (premium-features/has-feature? :transforms-testing) 1 0)))
++
++(def ^:private unflagged-refusals
++  "The refusals that do not make a test broken: they are about the subject's state or its database's setup, which
++  refuse a run of any test there, or about who runs the test."
++  #{::data-testing.errors/archived-subject
++    ::data-testing.errors/unsupported-driver
++    ::data-testing.errors/actions-disabled
++    ::data-testing.errors/shared-write-login
++    ::data-testing.errors/impersonated-user
++    ::data-testing.errors/unreadable-fixture})
++
++(mu/defn- refusal :- [:maybe ::lib.schema.validate/error-with-source]
++  "The error of a test of the subject `subject-id`, a `subject-type`, whose validation threw `e`, naming the subject as
++  its cause, or nil when `e` does not make the test broken. Rethrows an exception that is not a refusal."
++  [subject-type :- ::lib.schema.validate/source-entity-type
++   subject-id   :- pos-int?
++   e            :- [:fn #(instance? clojure.lang.ExceptionInfo %)]]
++  (let [{:keys [error-type status-code]} (ex-data e)
++        error                            (fn [message]
++                                           (assoc (lib/test-refusal-error message)
++                                                  :source-entity-type subject-type
++                                                  :source-entity-id   subject-id))]
++    (cond
++      (unflagged-refusals error-type) nil
++      error-type                      (error (ex-message e))
++      ;; Only a missing Database or Action is refused with a bare 404: a subject's tests are deleted with it.
++      (= 404 status-code)             (error (tru "The subject of this test, or its database, no longer exists."))
++      :else                           (throw e))))
++
++(mu/defn with-subjects :- [:sequential :map]
++  "The saved tests `saved-tests` of the model whose saved-test spec is `test-spec`, each with its subject, or nil when
++  it has none, in its metadata, which [[analysis]] reads: the subjects are loaded together."
++  [{:keys [subject-key subjects]} :- :map
++   saved-tests                    :- [:sequential :map]]
++  (let [id->subject (u/index-by :id (subjects (into [] (comp (keep subject-key) (distinct)) saved-tests)))]
++    (dependencies/with-row-values saved-tests ::subject #(id->subject (subject-key %)))))
++
++(mu/defn- hydrated-subject :- [:maybe :map]
++  "The subject [[with-subjects]] gave `saved-test`, which throws the typed refusal of a subject no test could run, or
++  a 404 when there is none."
++  [{:keys [check-testable]} :- :map
++   saved-test               :- :map]
++  (let [subject (api/check-404 (dependencies/row-value saved-test ::subject))]
++    (when check-testable
++      (check-testable subject))
++    subject))
++
++(mu/defn analysis :- [:set ::lib.schema.validate/error-with-source]
++  "The errors of `saved-test`, a saved test of the model whose saved-test spec is `test-spec`, with its subject from
++  [[with-subjects]]: the refusal a run of it would give before it connects, unless that refusal is about its
++  subject's state, its database or who runs it. None while the token lacks the data-testing feature."
++  [{:keys [test-type subject-key] :as test-spec} :- :map
++   saved-test                                   :- :map]
++  (if-not (premium-features/has-feature? :transforms-testing)
++    #{}
++    (let [subject-id (subject-key saved-test)]
++      (try
++        (data-testing.runner/validate-test-for-no-user test-type
++                                                       (hydrated-subject test-spec saved-test)
++                                                       (data-testing.runner/test-definition saved-test))
++        #{}
++        (catch clojure.lang.ExceptionInfo e
++          (if-let [error (refusal test-type subject-id e)]
++            #{error}
++            #{}))))))
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/db.clj b/enterprise/backend/src/metabase_enterprise/data_testing/db.clj
+index 087da3b16397..0c7fdcac772e 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/db.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/db.clj
+@@ -154,6 +154,18 @@
+    opts  :- ::remote-sync.schema/synced-filter-opts]
+   (remote-sync/synced-fk-clause alias :measure_id :model/Measure opts))
+ 
++(mu/defn card-types-of-card-tests :- [:map-of ms/PositiveInt :keyword]
++  "The type of the Card of each CardTest with an id in `card-test-ids`, by the CardTest's id."
++  [card-test-ids :- [:sequential ms/PositiveInt]]
++  (app-db/select-batched-map
++   #(into {}
++          (map (juxt :id (comp keyword :type)))
++          (t2/query {:select [:card_test.id :report_card.type]
++                     :from   [:card_test]
++                     :join   [:report_card [:= :report_card.id :card_test.card_id]]
++                     :where  [:in :card_test.id %]}))
++   card-test-ids))
++
+ (mu/defn transform-tests :- [:sequential ::data-testing.schema/transform-test]
+   "The TransformTests in name order, only those of the Transform with `:transform-id` when it is given."
+   [{:keys [transform-id]} :- [:map {:closed true}
+@@ -751,11 +763,6 @@
+   [transform-ids :- [:sequential ::lib.schema.id/transform]]
+   (app-db/select-batched #(t2/select :model/Transform :id [:in %]) transform-ids))
+ 
+-(mu/defn database-exists?
+-  "Whether a Database with `database-id` exists."
+-  [database-id :- ::lib.schema.id/database]
+-  (t2/exists? :model/Database :id database-id))
+-
+ (mu/defn active-table-exists?
+   "Whether a Table with `table-id` exists and is active. Sync marks a Table inactive when its table is dropped."
+   [table-id :- ::lib.schema.id/table]
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/dependencies.clj b/enterprise/backend/src/metabase_enterprise/data_testing/dependencies.clj
+index 4bffe9125ac1..fe5549f2ec94 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/dependencies.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/dependencies.clj
+@@ -2,6 +2,7 @@
+   "The dependencies specs of the saved-test models. A saved test depends on its subject, on the tables that its inputs
+   stand in for, on the test fixtures that its inputs name, and on what the SQL of its `:sql` inputs reads."
+   (:require
++   [metabase-enterprise.data-testing.analysis :as data-testing.analysis]
+    [metabase-enterprise.data-testing.db :as data-testing.db]
+    [metabase-enterprise.data-testing.fixture :as data-testing.fixture]
+    [metabase-enterprise.data-testing.schema :as data-testing.schema]
+@@ -169,18 +170,42 @@
+   [database-ids :- [:sequential ::lib.schema.id/database]]
+   (into [] (map :id) (queries/card-ids-for-databases-reducible database-ids)))
+ 
++(def ^:private subject-analysis-columns
++  "The columns of a subject, by test type, whose update can change whether its tests could run, beyond what its
++  output columns mark. Any update of a subject written with its parts, such as an action, counts."
++  {;; what the tests compile, whose change can leave the card's result columns as they were
++   :card      #{:dataset_query :archived}
++   ;; what the tests compile and name the output by
++   :transform #{:source :target}
++   :segment   #{:archived}
++   :measure   #{:archived}
++   :action    #{:archived}})
++
++(mu/defn- card-test-usage-groups :- [:map-of ms/PositiveInt [:enum :question-test :model-test :metric-test]]
++  "The group each CardTest with an id in `card-test-ids` counts under among the dependents of what it depends on: the
++  type of its Card, so that a question's, a model's and a metric's tests count apart."
++  [card-test-ids :- [:sequential ms/PositiveInt]]
++  (update-vals (data-testing.db/card-types-of-card-tests card-test-ids) #(keyword (str (name %) "-test"))))
++
+ (mu/defn saved-test-spec :- dependencies/Spec
+   "The dependencies spec of the saved-test model `model`, whose saved-test spec is `test-spec`."
+   [model                                                                              :- :keyword
+    {:keys [test-type subject-key database-columns database-columns-via] :as test-spec} :- :map]
+-  {:type                    (test-type->entity-type test-type)
+-   :dependent-only?         true
+-   :counts-as-use-of        #{:test-fixture}
+-   :subject-hydration-key   test-type
+-   :items                   #(items model test-spec %)
+-   :hydrate                 #(hydrate test-spec %)
+-   :dependencies            saved-test-dependencies
+-   :dependency-columns      #{subject-key :inputs}
+-   :dependency-columns-of   {test-type database-columns}
+-   :dependency-columns-via  (update-vals (or database-columns-via {}) (fn [columns] {:via test-type :columns columns}))
+-   :reads-default-schema-of #(saved-tests-on-databases model test-spec %)})
++  (cond-> {:type                    (test-type->entity-type test-type)
++           :dependent-only?         true
++           :counts-as-use-of        #{:test-fixture}
++           :subject-hydration-key   test-type
++           :items                   #(items model test-spec %)
++           :hydrate                 #(hydrate test-spec %)
++           :dependencies            saved-test-dependencies
++           :analysis-hydrate        #(data-testing.analysis/with-subjects test-spec %)
++           :analysis                #(data-testing.analysis/analysis test-spec %)
++           :analysis-version        data-testing.analysis/analysis-version
++           :dependency-columns      #{subject-key :inputs}
++           :analysis-columns        (cond-> #{subject-key :inputs :expectations :now}
++                                      (= :action test-type) (conj :parameters))
++           :dependency-columns-of   {test-type database-columns}
++           :analysis-columns-of     {test-type (subject-analysis-columns test-type)}
++           :dependency-columns-via  (update-vals (or database-columns-via {}) (fn [columns] {:via test-type :columns columns}))
++           :reads-default-schema-of #(saved-tests-on-databases model test-spec %)}
++    (= :card test-type) (assoc :usage-groups card-test-usage-groups)))
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/fixture.clj b/enterprise/backend/src/metabase_enterprise/data_testing/fixture.clj
+index 3cfa2c03d19f..afe02839081a 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/fixture.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/fixture.clj
+@@ -49,8 +49,8 @@
+   (into [] (remove fixture-exists?) (fixture-ids inputs)))
+ 
+ (mu/defn runnable-flags :- [:sequential :boolean]
+-  "For each of `inputs-list`, whether [[resolve-inputs]] accepts those inputs for the current user: they name no test
+-  fixture, or the user may read test fixtures and every fixture named exists."
++  "For each of `inputs-list`, whether [[check-readable]] and [[resolve-inputs]] accept those inputs for the current
++  user: they name no test fixture, or the user may read test fixtures and every fixture named exists."
+   [inputs-list :- [:sequential ::data-testing.schema/inputs]]
+   (let [named   (into [] (comp (filter readable-inputs?) (mapcat fixture-ids) (distinct)) inputs-list)
+         exists? (if (seq named)
+@@ -58,23 +58,25 @@
+                   #{})]
+     (mapv #(and (readable-inputs? %) (empty? (missing-fixture-ids % exists?))) inputs-list)))
+ 
++(mu/defn check-readable :- :nil
++  "Throw `::data-testing.errors/unreadable-fixture` when `inputs` name a fixture and the current user may not read
++  fixtures."
++  [inputs :- ::data-testing.schema/inputs]
++  (when-not (readable-inputs? inputs)
++    (throw (data-testing.errors/ex
++            ::data-testing.errors/unreadable-fixture
++            (tru "This test names a test fixture, and you do not have permission to read test fixtures.")
++            {}))))
++
+ (mu/defn resolve-inputs :- ::data-testing.schema/inputs
+   "`inputs` with each input that names a fixture replaced by a `:rows` input for the same table, with the fixture's
+-  columns and rows.
+-
+-  Throws `::data-testing.errors/unreadable-fixture` when the inputs name a fixture and the current user may not read
+-  fixtures, and otherwise `::data-testing.errors/missing-fixture`, listing the entity ids, when this instance has no
++  columns and rows. Throws `::data-testing.errors/missing-fixture`, listing the entity ids, when this instance has no
+   fixture with one of the entity ids that the inputs name."
+   [inputs :- ::data-testing.schema/inputs]
+   (let [ids (fixture-ids inputs)]
+     (if (empty? ids)
+       inputs
+-      (let [_       (when-not (readable-inputs? inputs)
+-                      (throw (data-testing.errors/ex
+-                              ::data-testing.errors/unreadable-fixture
+-                              (tru "This test names a test fixture, and you do not have permission to read test fixtures.")
+-                              {})))
+-            by-id   (into {} (map (juxt :entity_id row->fixture)) (data-testing.db/test-fixtures-by-entity-ids ids))
++      (let [by-id   (into {} (map (juxt :entity_id row->fixture)) (data-testing.db/test-fixtures-by-entity-ids ids))
+             missing (missing-fixture-ids inputs by-id)]
+         (when (seq missing)
+           (throw (data-testing.errors/ex
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/models/test_fixture.clj b/enterprise/backend/src/metabase_enterprise/data_testing/models/test_fixture.clj
+index 767595c866e8..74f5bc6c760b 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/models/test_fixture.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/models/test_fixture.clj
+@@ -164,6 +164,7 @@
+   {:synced-items data-testing.db/synced-test-fixture-items})
+ 
+ (defmethod dependencies/spec :model/TestFixture [_model]
+-  {:type     :test-fixture
+-   :items    data-testing.dependencies/test-fixture-items
+-   :named-by data-testing.dependencies/saved-tests-naming-fixtures})
++  {:type           :test-fixture
++   :items          data-testing.dependencies/test-fixture-items
++   :output-columns #{:columns}
++   :named-by       data-testing.dependencies/saved-tests-naming-fixtures})
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/runner.clj b/enterprise/backend/src/metabase_enterprise/data_testing/runner.clj
+index 691c8439bee7..a0e3901b585e 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/runner.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/runner.clj
+@@ -398,12 +398,24 @@
+             (tru "A test of a query that modifies tables needs a writable connection on the database. Without one, the query writes through the connection that its tests run on.")
+             {}))))
+ 
++(mr/def ::checks
++  "The checks of the current user that [[validated-plan]] makes: `:check-user`, called with the id of a Database or
++  nil, and `:check-fixtures`, called with the test's inputs. Each throws when the current user may not go on."
++  [:map {:closed true}
++   [:check-user     ifn?]
++   [:check-fixtures ifn?]])
++
++(def ^:private no-user-checks
++  "The [[::checks]] of a validation that no user asked for, such as the dependency analysis: none."
++  {:check-user     (constantly nil)
++   :check-fixtures (constantly nil)})
++
+ (mu/defn- validated-plan :- ::plan
+   "Everything a run needs, resolved and checked but not yet executed: the database and driver the subject runs
+   against, a temp table per input and one for its output unless it modifies tables, the subject's query rewritten to
+-  read them, and the labels a message renders them as. `check-user` is called with the id of the database, or nil,
+-  after the subject's query is compiled and before its SQL is parsed or checked, and throws when the current user may
+-  not go on.
++  read them, and the labels a message renders them as. The `checks` of the current user run on the inputs before their
++  fixtures are read, and on the database before the subject's query is compiled, when the subject's
++  [[data-testing.subject/database-checked-before-compile]] names it, and after, before its SQL is parsed or checked.
+ 
+   Throws the run's typed refusals — an archived subject, an input that names a fixture the current user may not read
+   or this instance lacks, parameter values that the subject does not take, a `now` on SQL written by hand, a current
+@@ -411,17 +423,19 @@
+   tables on a database with no writable connection, SQL that holds a comment form the database reads differently, SQL
+   that will not parse, SQL that holds a statement the parser keeps as text, SQL that names one table under two
+   catalogs, a table reference that cannot be replaced in the SQL's text, a test the validator rejects — so a caller
+-  that only wants the answer to \"could this run?\" gets it by asking for the plan and discarding it. Throws a 403
+-  when no current user is bound.
++  that only wants the answer to \"could this run?\" gets it by asking for the plan and discarding it. The checks
++  of a current user throw a 403 when none is bound.
+ 
+   An input that names a fixture is read as the fixture's rows written in the test, so every check on rows applies to
+   it, and the subject's plan reads it as those rows."
+   [subject-type                          :- ::data-testing.subject/subject-type
+    subject                               :- ::data-testing.subject/subject
+    {:keys [expectations] :as definition} :- ::definition
+-   check-user                            :- ifn?]
++   {:keys [check-user check-fixtures]}   :- ::checks]
+   (data-testing.subject/check-not-archived subject-type subject)
++  (check-fixtures (:inputs definition))
+   (let [inputs         (data-testing.fixture/resolve-inputs (:inputs definition))
++        _              (some-> (data-testing.subject/database-checked-before-compile subject-type subject) check-user)
+         {:keys [database compiled writes? output-tables output-token output-label]}
+         (subject-plan subject-type subject (assoc definition :inputs inputs))
+         _              (check-user (:id database))
+@@ -472,7 +486,18 @@
+   [subject-type :- ::data-testing.subject/subject-type
+    subject      :- ::data-testing.subject/subject
+    definition   :- ::definition]
+-  (validated-plan subject-type subject definition data-testing.subject/check-not-impersonated)
++  (validated-plan subject-type subject definition {:check-user     data-testing.subject/check-not-impersonated
++                                                   :check-fixtures data-testing.fixture/check-readable})
++  nil)
++
++(mu/defn validate-test-for-no-user :- :nil
++  "Refuse a test of `subject`, a `subject-type`, with `definition` unless it could run, as [[validate-test]] does, but
++  without the checks of the current user: whether the user may read the fixtures it names, and whether the user's
++  connection to the database is impersonated. For a caller that acts for no user, such as the dependency analysis."
++  [subject-type :- ::data-testing.subject/subject-type
++   subject      :- ::data-testing.subject/subject
++   definition   :- ::definition]
++  (validated-plan subject-type subject definition no-user-checks)
+   nil)
+ 
+ (mu/defn- run-refusal :- [:maybe ::data-testing.schema/run-refusal]
+@@ -504,7 +529,9 @@
+                                                                  [:on-start {:optional true} ifn?]
+                                                                  [:suite-member? {:optional true} :boolean]]]
+    (let [{:keys [driver database input->table input->query output-table labels expectation->query compiled writes?]}
+-         (validated-plan subject-type subject (test-definition saved-test) check-runnable)
++         (validated-plan subject-type subject (test-definition saved-test)
++                         {:check-user     check-runnable
++                          :check-fixtures data-testing.fixture/check-readable})
+          {run-id :id} (data-testing.run-tracking/start-run! subject-type test-id api/*current-user-id* (:id database))
+          timer        (u/start-timer)
+          final-status (atom :error)
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/subject.clj b/enterprise/backend/src/metabase_enterprise/data_testing/subject.clj
+index 885049bad353..0c8c70e3819c 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/subject.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/subject.clj
+@@ -3,13 +3,14 @@
+   (:require
+    [clojure.string :as str]
+    [metabase-enterprise.data-testing.compile :as data-testing.compile]
+-   [metabase-enterprise.data-testing.db :as data-testing.db]
+    [metabase-enterprise.data-testing.errors :as data-testing.errors]
+    [metabase-enterprise.data-testing.schema :as data-testing.schema]
+    [metabase.actions.schema :as actions.schema]
+    [metabase.api.common :as api]
+    [metabase.driver.util :as driver.u]
++   [metabase.lib-be.core :as lib-be]
+    [metabase.lib.core :as lib]
++   [metabase.lib.metadata :as lib.metadata]
+    [metabase.lib.schema :as lib.schema]
+    [metabase.lib.schema.id :as lib.schema.id]
+    [metabase.lib.schema.metadata :as lib.schema.metadata]
+@@ -109,6 +110,17 @@
+   (fn [subject-type _subject _definition]
+     subject-type))
+ 
++(defmulti database-checked-before-compile
++  "The id of the Database whose user checks a test of `subject`, a `subject-type`, must pass before its query is
++  compiled, or nil when they wait for the compiled plan."
++  {:arglists '([subject-type subject])}
++  (fn [subject-type _subject]
++    subject-type))
++
++(defmethod database-checked-before-compile :default
++  [_subject-type _subject]
++  nil)
++
+ (mu/defn ensure-no-parameters :- :nil
+   "Throw `::data-testing.errors/parameters-not-taken`, naming `subject-type` and the parameters, when `definition`
+   sets a parameter value."
+@@ -202,8 +214,10 @@
+   "The Database with `database-id`, if its driver can run a test. 404 when there is no such Database. Throws
+   `::data-testing.errors/unsupported-driver` when its driver cannot."
+   [database-id :- [:maybe ::lib.schema.id/database]]
+
+[... file diff clipped ...]
+
+[Bounded packet: showing portions of 7 of 36 changed files.]

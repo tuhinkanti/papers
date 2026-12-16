@@ -1,0 +1,766 @@
+# Pull Request Under Review
+- Repository: ollama/ollama
+- Language: Go
+- PR Number: #10135
+- Title: (unavailable)
+- Base Commit: c2f5d6662ba696b94455eaaa298a797d56fdca5c
+- Review Commit: 0b52f186fb4af8fa7d4f6a71967f922eb6b69cdc
+
+## Unified Diff
+```diff
+diff --git a/cmd/cmd.go b/cmd/cmd.go
+index 8472786..f64fe66 100644
+--- a/cmd/cmd.go
++++ b/cmd/cmd.go
+@@ -22,6 +22,7 @@ import (
+ 	"sort"
+ 	"strconv"
+ 	"strings"
++	"sync"
+ 	"sync/atomic"
+ 	"syscall"
+ 	"time"
+@@ -31,6 +32,7 @@ import (
+ 	"github.com/olekukonko/tablewriter"
+ 	"github.com/spf13/cobra"
+ 	"golang.org/x/crypto/ssh"
++	"golang.org/x/sync/errgroup"
+ 	"golang.org/x/term"
+ 
+ 	"github.com/ollama/ollama/api"
+@@ -106,7 +108,7 @@ func CreateHandler(cmd *cobra.Command, args []string) error {
+ 	}
+ 	spinner.Stop()
+ 
+-	req.Name = args[0]
++	req.Model = args[0]
+ 	quantize, _ := cmd.Flags().GetString("quantize")
+ 	if quantize != "" {
+ 		req.Quantize = quantize
+@@ -117,26 +119,43 @@ func CreateHandler(cmd *cobra.Command, args []string) error {
+ 		return err
+ 	}
+ 
+-	if len(req.Files) > 0 {
+-		fileMap := map[string]string{}
+-		for f, digest := range req.Files {
++	var mu sync.Mutex
++	var g errgroup.Group
++	g.SetLimit(max(runtime.GOMAXPROCS(0)-1, 1))
++	// copy files since we'll be modifying the map
++	temp := req.Files
++	req.Files = make(map[string]string, len(temp))
++	for f, digest := range temp {
++		g.Go(func() error {
+ 			if _, err := createBlob(cmd, client, f, digest, p); err != nil {
+ 				return err
+ 			}
+-			fileMap[filepath.Base(f)] = digest
+-		}
+-		req.Files = fileMap
++
++			mu.Lock()
++			req.Files[filepath.Base(f)] = digest
++			mu.Unlock()
++			return nil
++		})
+ 	}
+ 
+-	if len(req.Adapters) > 0 {
+-		fileMap := map[string]string{}
+-		for f, digest := range req.Adapters {
++	// copy files since we'll be modifying the map
++	temp = req.Adapters
++	req.Adapters = make(map[string]string, len(temp))
++	for f, digest := range temp {
++		g.Go(func() error {
+ 			if _, err := createBlob(cmd, client, f, digest, p); err != nil {
+ 				return err
+ 			}
+-			fileMap[filepath.Base(f)] = digest
+-		}
+-		req.Adapters = fileMap
++
++			mu.Lock()
++			req.Adapters[filepath.Base(f)] = digest
++			mu.Unlock()
++			return nil
++		})
++	}
++
++	if err := g.Wait(); err != nil {
++		return err
+ 	}
+ 
+ 	bars := make(map[string]*progress.Bar)
+@@ -213,7 +232,7 @@ func createBlob(cmd *cobra.Command, client *api.Client, path string, digest stri
+ 		}
+ 	}()
+ 
+-	if err = client.CreateBlob(cmd.Context(), digest, io.TeeReader(bin, &pw)); err != nil {
++	if err := client.CreateBlob(cmd.Context(), digest, io.TeeReader(bin, &pw)); err != nil {
+ 		return "", err
+ 	}
+ 	return digest, nil
+diff --git a/cmd/cmd_test.go b/cmd/cmd_test.go
+index e6a542d..5845056 100644
+--- a/cmd/cmd_test.go
++++ b/cmd/cmd_test.go
+@@ -689,7 +689,7 @@ func TestCreateHandler(t *testing.T) {
+ 						return
+ 					}
+ 
+-					if req.Name != "test-model" {
++					if req.Model != "test-model" {
+ 						t.Errorf("expected model name 'test-model', got %s", req.Name)
+ 					}
+ 
+diff --git a/progress/bar.go b/progress/bar.go
+index 410b6e2..f3d21a8 100644
+--- a/progress/bar.go
++++ b/progress/bar.go
+@@ -64,7 +64,7 @@ func formatDuration(d time.Duration) string {
+ func (b *Bar) String() string {
+ 	termWidth, _, err := term.GetSize(int(os.Stderr.Fd()))
+ 	if err != nil {
+-		termWidth = 80
++		termWidth = defaultTermWidth
+ 	}
+ 
+ 	var pre strings.Builder
+diff --git a/progress/progress.go b/progress/progress.go
+index 0cd0ea1..4d2ae26 100644
+--- a/progress/progress.go
++++ b/progress/progress.go
+@@ -4,8 +4,16 @@ import (
+ 	"bufio"
+ 	"fmt"
+ 	"io"
++	"os"
+ 	"sync"
+ 	"time"
++
++	"golang.org/x/term"
++)
++
++const (
++	defaultTermWidth  = 80
++	defaultTermHeight = 24
+ )
+ 
+ type State interface {
+@@ -83,6 +91,11 @@ func (p *Progress) Add(key string, state State) {
+ }
+ 
+ func (p *Progress) render() {
++	_, termHeight, err := term.GetSize(int(os.Stderr.Fd()))
++	if err != nil {
++		termHeight = defaultTermHeight
++	}
++
+ 	p.mu.Lock()
+ 	defer p.mu.Unlock()
+ 
+@@ -102,8 +115,8 @@ func (p *Progress) render() {
+ 	fmt.Fprint(p.w, "\033[1G")
+ 
+ 	// render progress lines
+-	for i, state := range p.states {
+-		fmt.Fprint(p.w, state.String(), "\033[K")
++	for i := range min(len(p.states), termHeight-1) {
++		fmt.Fprint(p.w, p.states[i].String(), "\033[K")
+ 		if i < len(p.states)-1 {
+ 			fmt.Fprint(p.w, "\n")
+ 		}
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `cmd/cmd.go` (at 0b52f186fb4a)
+```
+    1 | package cmd
+    2 | 
+    3 | import (
+    4 | 	"bufio"
+    5 | 	"context"
+    6 | 	"crypto/ed25519"
+    7 | 	"crypto/rand"
+    8 | 	"encoding/json"
+    9 | 	"encoding/pem"
+   10 | 	"errors"
+   11 | 	"fmt"
+   12 | 	"io"
+   13 | 	"log"
+   14 | 	"math"
+   15 | 	"net"
+   16 | 	"net/http"
+   17 | 	"os"
+   18 | 	"os/signal"
+   19 | 	"path/filepath"
+   20 | 	"runtime"
+   21 | 	"slices"
+   22 | 	"sort"
+   23 | 	"strconv"
+   24 | 	"strings"
+   25 | 	"sync"
+   26 | 	"sync/atomic"
+   27 | 	"syscall"
+   28 | 	"time"
+   29 | 
+   30 | 	"github.com/containerd/console"
+   31 | 	"github.com/mattn/go-runewidth"
+   32 | 	"github.com/olekukonko/tablewriter"
+   33 | 	"github.com/spf13/cobra"
+   34 | 	"golang.org/x/crypto/ssh"
+   35 | 	"golang.org/x/sync/errgroup"
+   36 | 	"golang.org/x/term"
+   37 | 
+   38 | 	"github.com/ollama/ollama/api"
+   39 | 	"github.com/ollama/ollama/envconfig"
+   40 | 	"github.com/ollama/ollama/format"
+   41 | 	"github.com/ollama/ollama/parser"
+   42 | 	"github.com/ollama/ollama/progress"
+   43 | 	"github.com/ollama/ollama/runner"
+   44 | 	"github.com/ollama/ollama/server"
+   45 | 	"github.com/ollama/ollama/types/model"
+   46 | 	"github.com/ollama/ollama/version"
+   47 | )
+   48 | 
+   49 | var errModelfileNotFound = errors.New("specified Modelfile wasn't found")
+   50 | 
+   51 | func getModelfileName(cmd *cobra.Command) (string, error) {
+   52 | 	filename, _ := cmd.Flags().GetString("file")
+   53 | 
+   54 | 	if filename == "" {
+   55 | 		filename = "Modelfile"
+   56 | 	}
+   57 | 
+   58 | 	absName, err := filepath.Abs(filename)
+   59 | 	if err != nil {
+   60 | 		return "", err
+   61 | 	}
+   62 | 
+   63 | 	_, err = os.Stat(absName)
+   64 | 	if err != nil {
+   65 | 		return "", err
+   66 | 	}
+   67 | 
+   68 | 	return absName, nil
+   69 | }
+   70 | 
+   71 | func CreateHandler(cmd *cobra.Command, args []string) error {
+   72 | 	p := progress.NewProgress(os.Stderr)
+   73 | 	defer p.Stop()
+   74 | 
+   75 | 	var reader io.Reader
+   76 | 
+   77 | 	filename, err := getModelfileName(cmd)
+   78 | 	if os.IsNotExist(err) {
+   79 | 		if filename == "" {
+   80 | 			reader = strings.NewReader("FROM .\n")
+   81 | 		} else {
+   82 | 			return errModelfileNotFound
+   83 | 		}
+   84 | 	} else if err != nil {
+   85 | 		return err
+   86 | 	} else {
+   87 | 		f, err := os.Open(filename)
+   88 | 		if err != nil {
+   89 | 			return err
+   90 | 		}
+   91 | 
+   92 | 		reader = f
+   93 | 		defer f.Close()
+   94 | 	}
+   95 | 
+   96 | 	modelfile, err := parser.ParseFile(reader)
+   97 | 	if err != nil {
+   98 | 		return err
+   99 | 	}
+  100 | 
+  101 | 	status := "gathering model components"
+  102 | 	spinner := progress.NewSpinner(status)
+  103 | 	p.Add(status, spinner)
+  104 | 
+  105 | 	req, err := modelfile.CreateRequest(filepath.Dir(filename))
+  106 | 	if err != nil {
+  107 | 		return err
+  108 | 	}
+  109 | 	spinner.Stop()
+  110 | 
+  111 | 	req.Model = args[0]
+  112 | 	quantize, _ := cmd.Flags().GetString("quantize")
+  113 | 	if quantize != "" {
+  114 | 		req.Quantize = quantize
+  115 | 	}
+  116 | 
+  117 | 	client, err := api.ClientFromEnvironment()
+  118 | 	if err != nil {
+  119 | 		return err
+  120 | 	}
+  121 | 
+  122 | 	var mu sync.Mutex
+  123 | 	var g errgroup.Group
+  124 | 	g.SetLimit(max(runtime.GOMAXPROCS(0)-1, 1))
+  125 | 	// copy files since we'll be modifying the map
+  126 | 	temp := req.Files
+  127 | 	req.Files = make(map[string]string, len(temp))
+  128 | 	for f, digest := range temp {
+  129 | 		g.Go(func() error {
+  130 | 			if _, err := createBlob(cmd, client, f, digest, p); err != nil {
+  131 | 				return err
+  132 | 			}
+  133 | 
+  134 | 			mu.Lock()
+  135 | 			req.Files[filepath.Base(f)] = digest
+  136 | 			mu.Unlock()
+  137 | 			return nil
+  138 | 		})
+  139 | 	}
+  140 | 
+  141 | 	// copy files since we'll be modifying the map
+  142 | 	temp = req.Adapters
+  143 | 	req.Adapters = make(map[string]string, len(temp))
+  144 | 	for f, digest := range temp {
+  145 | 		g.Go(func() error {
+  146 | 			if _, err := createBlob(cmd, client, f, digest, p); err != nil {
+  147 | 				return err
+  148 | 			}
+  149 | 
+  150 | 			mu.Lock()
+  151 | 			req.Adapters[filepath.Base(f)] = digest
+  152 | 			mu.Unlock()
+  153 | 			return nil
+  154 | 		})
+  155 | 	}
+  156 | 
+  157 | 	if err := g.Wait(); err != nil {
+  158 | 		return err
+  159 | 	}
+  160 | 
+  161 | 	bars := make(map[string]*progress.Bar)
+  162 | 	fn := func(resp api.ProgressResponse) error {
+  163 | 		if resp.Digest != "" {
+  164 | 			bar, ok := bars[resp.Digest]
+  165 | 			if !ok {
+  166 | 				bar = progress.NewBar(fmt.Sprintf("pulling %s...", resp.Digest[7:19]), resp.Total, resp.Completed)
+  167 | 				bars[resp.Digest] = bar
+  168 | 				p.Add(resp.Digest, bar)
+  169 | 			}
+  170 | 
+  171 | 			bar.Set(resp.Completed)
+  172 | 		} else if status != resp.Status {
+  173 | 			spinner.Stop()
+  174 | 
+  175 | 			status = resp.Status
+  176 | 			spinner = progress.NewSpinner(status)
+  177 | 			p.Add(status, spinner)
+  178 | 		}
+  179 | 
+  180 | 		return nil
+  181 | 	}
+  182 | 
+  183 | 	if err := client.Create(cmd.Context(), req, fn); err != nil {
+  184 | 		if strings.Contains(err.Error(), "path or Modelfile are required") {
+  185 | 			return fmt.Errorf("the ollama server must be updated to use `ollama create` with this client")
+  186 | 		}
+  187 | 		return err
+  188 | 	}
+  189 | 
+  190 | 	return nil
+  191 | }
+  192 | 
+  193 | func createBlob(cmd *cobra.Command, client *api.Client, path string, digest string, p *progress.Progress) (string, error) {
+  194 | 	realPath, err := filepath.EvalSymlinks(path)
+  195 | 	if err != nil {
+  196 | 		return "", err
+  197 | 	}
+  198 | 
+  199 | 	bin, err := os.Open(realPath)
+  200 | 	if err != nil {
+  201 | 		return "", err
+  202 | 	}
+  203 | 	defer bin.Close()
+  204 | 
+  205 | 	// Get file info to retrieve the size
+  206 | 	fileInfo, err := bin.Stat()
+  207 | 	if err != nil {
+  208 | 		return "", err
+  209 | 	}
+  210 | 	fileSize := fileInfo.Size()
+  211 | 
+  212 | 	var pw progressWriter
+  213 | 	status := fmt.Sprintf("copying file %s 0%%", digest)
+  214 | 	spinner := progress.NewSpinner(status)
+  215 | 	p.Add(status, spinner)
+  216 | 	defer spinner.Stop()
+  217 | 
+  218 | 	done := make(chan struct{})
+  219 | 	defer close(done)
+  220 | 
+  221 | 	go func() {
+  222 | 		ticker := time.NewTicker(60 * time.Millisecond)
+  223 | 		defer ticker.Stop()
+  224 | 		for {
+  225 | 			select {
+  226 | 			case <-ticker.C:
+  227 | 				spinner.SetMessage(fmt.Sprintf("copying file %s %d%%", digest, int(100*pw.n.Load()/fileSize)))
+  228 | 			case <-done:
+  229 | 				spinner.SetMessage(fmt.Sprintf("copying file %s 100%%", digest))
+  230 | 				return
+  231 | 			}
+  232 | 		}
+  233 | 	}()
+  234 | 
+  235 | 	if err := client.CreateBlob(cmd.Context(), digest, io.TeeReader(bin, &pw)); err != nil {
+  236 | 		return "", err
+  237 | 	}
+  238 | 	return digest, nil
+  239 | }
+  240 | 
+  241 | type progressWriter struct {
+  242 | 	n atomic.Int64
+  243 | }
+  244 | 
+  245 | func (w *progressWriter) Write(p []byte) (n int, err error) {
+  246 | 	w.n.Add(int64(len(p)))
+  247 | 	return len(p), nil
+  248 | }
+  249 | 
+  250 | func loadOrUnloadModel(cmd *cobra.Command, opts *runOptions) error {
+  251 | 	p := progress.NewProgress(os.Stderr)
+  252 | 	defer p.StopAndClear()
+  253 | 
+  254 | 	spinner := progress.NewSpinner("")
+  255 | 	p.Add("", spinner)
+  256 | 
+  257 | 	client, err := api.ClientFromEnvironment()
+  258 | 	if err != nil {
+  259 | 		return err
+  260 | 	}
+  261 | 
+  262 | 	req := &api.GenerateRequest{
+  263 | 		Model:     opts.Model,
+  264 | 		KeepAlive: opts.KeepAlive,
+  265 | 	}
+  266 | 
+  267 | 	return client.Generate(cmd.Context(), req, func(api.GenerateResponse) error { return nil })
+  268 | }
+  269 | 
+  270 | func StopHandler(cmd *cobra.Command, args []string) error {
+  271 | 	opts := &runOptions{
+  272 | 		Model:     args[0],
+  273 | 		KeepAlive: &api.Duration{Duration: 0},
+  274 | 	}
+  275 | 	if err := loadOrUnloadModel(cmd, opts); err != nil {
+  276 | 		if strings.Contains(err.Error(), "not found") {
+  277 | 			return fmt.Errorf("couldn't find model \"%s\" to stop", args[0])
+  278 | 		}
+  279 | 		return err
+  280 | 	}
+  281 | 	return nil
+  282 | }
+  283 | 
+  284 | func RunHandler(cmd *cobra.Command, args []string) error {
+  285 | 	interactive := true
+  286 | 
+  287 | 	opts := runOptions{
+  288 | 		Model:    args[0],
+  289 | 		WordWrap: os.Getenv("TERM") == "xterm-256color",
+  290 | 		Options:  map[string]any{},
+  291 | 	}
+  292 | 
+  293 | 	format, err := cmd.Flags().GetString("format")
+  294 | 	if err != nil {
+  295 | 		return err
+  296 | 	}
+  297 | 	opts.Format = format
+  298 | 
+  299 | 	keepAlive, err := cmd.Flags().GetString("keepalive")
+  300 | 	if err != nil {
+  301 | 		return err
+  302 | 	}
+  303 | 	if keepAlive != "" {
+  304 | 		d, err := time.ParseDuration(keepAlive)
+  305 | 		if err != nil {
+  306 | 			return err
+  307 | 		}
+  308 | 		opts.KeepAlive = &api.Duration{Duration: d}
+  309 | 	}
+  310 | 
+  311 | 	prompts := args[1:]
+  312 | 	// prepend stdin to the prompt if provided
+  313 | 	if !term.IsTerminal(int(os.Stdin.Fd())) {
+  314 | 		in, err := io.ReadAll(os.Stdin)
+  315 | 		if err != nil {
+  316 | 			return err
+  317 | 		}
+  318 | 
+  319 | 		prompts = append([]string{string(in)}, prompts...)
+  320 | 		opts.WordWrap = false
+  321 | 		interactive = false
+  322 | 	}
+  323 | 	opts.Prompt = strings.Join(prompts, " ")
+  324 | 	if len(prompts) > 0 {
+  325 | 		interactive = false
+  326 | 	}
+  327 | 	// Be quiet if we're redirecting to a pipe or file
+  328 | 	if !term.IsTerminal(int(os.Stdout.Fd())) {
+  329 | 		interactive = false
+  330 | 	}
+  331 | 
+  332 | 	nowrap, err := cmd.Flags().GetBool("nowordwrap")
+  333 | 	if err != nil {
+  334 | 		return err
+  335 | 	}
+  336 | 	opts.WordWrap = !nowrap
+  337 | 
+  338 | 	// Fill out the rest of the options based on information about the
+  339 | 	// model.
+  340 | 	client, err := api.ClientFromEnvironment()
+  341 | 	if err != nil {
+  342 | 		return err
+  343 | 	}
+  344 | 
+  345 | 	name := args[0]
+  346 | 	info, err := func() (*api.ShowResponse, error) {
+  347 | 		showReq := &api.ShowRequest{Name: name}
+  348 | 		info, err := client.Show(cmd.Context(), showReq)
+  349 | 		var se api.StatusError
+  350 | 		if errors.As(err, &se) && se.StatusCode == http.StatusNotFound {
+  351 | 			if err := PullHandler(cmd, []string{name}); err != nil {
+  352 | 				return nil, err
+  353 | 			}
+  354 | 			return client.Show(cmd.Context(), &api.ShowRequest{Name: name})
+  355 | 		}
+  356 | 		return info, err
+  357 | 	}()
+  358 | 	if err != nil {
+  359 | 		return err
+  360 | 	}
+  361 | 
+  362 | 	opts.MultiModal = slices.Contains(info.Capabilities, model.CapabilityVision)
+  363 | 
+  364 | 	// TODO: remove the projector info and vision info checks below,
+  365 | 	// these are left in for backwards compatibility with older servers
+  366 | 	// that don't have the capabilities field in the model info
+  367 | 	if len(info.ProjectorInfo) != 0 {
+  368 | 		opts.MultiModal = true
+  369 | 	}
+  370 | 	for k := range info.ModelInfo {
+  371 | 		if strings.Contains(k, ".vision.") {
+  372 | 			opts.MultiModal = true
+  373 | 			break
+  374 | 		}
+  375 | 	}
+  376 | 
+  377 | 	opts.ParentModel = info.Details.ParentModel
+  378 | 
+  379 | 	if interactive {
+  380 | 		if err := loadOrUnloadModel(cmd, &opts); err != nil {
+  381 | 			return err
+  382 | 		}
+  383 | 
+  384 | 		for _, msg := range info.Messages {
+  385 | 			switch msg.Role {
+  386 | 			case "user":
+  387 | 				fmt.Printf(">>> %s\n", msg.Content)
+  388 | 			case "assistant":
+  389 | 				state := &displayResponseState{}
+  390 | 				displayResponse(msg.Content, opts.WordWrap, state)
+  391 | 				fmt.Println()
+  392 | 				fmt.Println()
+  393 | 			}
+  394 | 		}
+  395 | 
+  396 | 		return generateInteractive(cmd, opts)
+  397 | 	}
+  398 | 	return generate(cmd, opts)
+  399 | }
+  400 | 
+  401 | func PushHandler(cmd *cobra.Command, args []string) error {
+  402 | 	client, err := api.ClientFromEnvironment()
+  403 | 	if err != nil {
+  404 | 		return err
+  405 | 	}
+  406 | 
+  407 | 	insecure, err := cmd.Flags().GetBool("insecure")
+  408 | 	if err != nil {
+  409 | 		return err
+  410 | 	}
+  411 | 
+  412 | 	p := progress.NewProgress(os.Stderr)
+  413 | 	defer p.Stop()
+  414 | 
+  415 | 	bars := make(map[string]*progress.Bar)
+  416 | 	var status string
+  417 | 	var spinner *progress.Spinner
+  418 | 
+  419 | 	fn := func(resp api.ProgressResponse) error {
+  420 | 		if resp.Digest != "" {
+  421 | 			if spinner != nil {
+  422 | 				spinner.Stop()
+  423 | 			}
+  424 | 
+  425 | 			bar, ok := bars[resp.Digest]
+  426 | 			if !ok {
+  427 | 				bar = progress.NewBar(fmt.Sprintf("pushing %s...", resp.Digest[7:19]), resp.Total, resp.Completed)
+  428 | 				bars[resp.Digest] = bar
+  429 | 				p.Add(resp.Digest, bar)
+  430 | 			}
+  431 | 
+  432 | 			bar.Set(resp.Completed)
+  433 | 		} else if status != resp.Status {
+  434 | 			if spinner != nil {
+  435 | 				spinner.Stop()
+  436 | 			}
+  437 | 
+  438 | 			status = resp.Status
+  439 | 			spinner = progress.NewSpinner(status)
+  440 | 			p.Add(status, spinner)
+  441 | 		}
+  442 | 
+  443 | 		return nil
+  444 | 	}
+  445 | 
+  446 | 	request := api.PushRequest{Name: args[0], Insecure: insecure}
+  447 | 
+  448 | 	n := model.ParseName(args[0])
+  449 | 	if err := client.Push(cmd.Context(), &request, fn); err != nil {
+  450 | 		if spinner != nil {
+  451 | 			spinner.Stop()
+  452 | 		}
+  453 | 		if strings.Contains(err.Error(), "access denied") {
+  454 | 			return errors.New("you are not authorized to push to this namespace, create the model under a namespace you own")
+  455 | 		}
+  456 | 		return err
+  457 | 	}
+  458 | 
+  459 | 	p.Stop()
+  460 | 	spinner.Stop()
+  461 | 
+  462 | 	destination := n.String()
+  463 | 	if strings.HasSuffix(n.Host, ".ollama.ai") || strings.HasSuffix(n.Host, ".ollama.com") {
+  464 | 		destination = "https://ollama.com/" + strings.TrimSuffix(n.DisplayShortest(), ":latest")
+  465 | 	}
+  466 | 	fmt.Printf("\nYou can find your model at:\n\n")
+  467 | 	fmt.Printf("\t%s\n", destination)
+  468 | 
+  469 | 	return nil
+  470 | }
+  471 | 
+  472 | func ListHandler(cmd *cobra.Command, args []string) error {
+  473 | 	client, err := api.ClientFromEnvironment()
+  474 | 	if err != nil {
+  475 | 		return err
+  476 | 	}
+  477 | 
+  478 | 	models, err := client.List(cmd.Context())
+  479 | 	if err != nil {
+  480 | 		return err
+  481 | 	}
+  482 | 
+  483 | 	var data [][]string
+  484 | 
+  485 | 	for _, m := range models.Models {
+  486 | 		if len(args) == 0 || strings.HasPrefix(strings.ToLower(m.Name), strings.ToLower(args[0])) {
+  487 | 			data = append(data, []string{m.Name, m.Digest[:12], format.HumanBytes(m.Size), format.HumanTime(m.ModifiedAt, "Never")})
+  488 | 		}
+  489 | 	}
+  490 | 
+  491 | 	table := tablewriter.NewWriter(os.Stdout)
+  492 | 	table.SetHeader([]string{"NAME", "ID", "SIZE", "MODIFIED"})
+  493 | 	table.SetHeaderAlignment(tablewriter.ALIGN_LEFT)
+  494 | 	table.SetAlignment(tablewriter.ALIGN_LEFT)
+  495 | 	table.SetHeaderLine(false)
+  496 | 	table.SetBorder(false)
+  497 | 	table.SetNoWhiteSpace(true)
+  498 | 	table.SetTablePadding("    ")
+  499 | 	table.AppendBulk(data)
+  500 | 	table.Render()
+  501 | 
+  502 | 	return nil
+  503 | }
+  504 | 
+  505 | func ListRunningHandler(cmd *cobra.Command, args []string) error {
+  506 | 	client, err := api.ClientFromEnvironment()
+  507 | 	if err != nil {
+  508 | 		return err
+  509 | 	}
+  510 | 
+  511 | 	models, err := client.ListRunning(cmd.Context())
+  512 | 	if err != nil {
+  513 | 		return err
+  514 | 	}
+  515 | 
+  516 | 	var data [][]string
+  517 | 
+  518 | 	for _, m := range models.Models {
+  519 | 		if len(args) == 0 || strings.HasPrefix(m.Name, args[0]) {
+  520 | 			var procStr string
+  521 | 			switch {
+  522 | 			case m.SizeVRAM == 0:
+  523 | 				procStr = "100% CPU"
+  524 | 			case m.SizeVRAM == m.Size:
+  525 | 				procStr = "100% GPU"
+  526 | 			case m.SizeVRAM > m.Size || m.Size == 0:
+  527 | 				procStr = "Unknown"
+  528 | 			default:
+  529 | 				sizeCPU := m.Size - m.SizeVRAM
+  530 | 				cpuPercent := math.Round(float64(sizeCPU) / float64(m.Size) * 100)
+  531 | 				procStr = fmt.Sprintf("%d%%/%d%% CPU/GPU", int(cpuPercent), int(100-cpuPercent))
+  532 | 			}
+  533 | 
+  534 | 			var until string
+  535 | 			delta := time.Since(m.ExpiresAt)
+  536 | 			if delta > 0 {
+  537 | 				until = "Stopping..."
+  538 | 			} else {
+  539 | 				until = format.HumanTime(m.ExpiresAt, "Never")
+  540 | 			}
+  541 | 			data = append(data, []string{m.Name, m.Digest[:12], format.HumanBytes(m.Size), procStr, until})
+  542 | 		}
+  543 | 	}
+  544 | 
+  545 | 	table := tablewriter.NewWriter(os.Stdout)
+  546 | 	table.SetHeader([]string{"NAME", "ID", "SIZE", "PROCESSOR", "UNTIL"})
+  547 | 	table.SetHeaderAlignment(tablewriter.ALIGN_LEFT)
+  548 | 	table.SetAlignment(tablewriter.ALIGN_LEFT)
+  549 | 	table.SetHeaderLine(false)
+  550 | 	table.SetBorder(false)
+  551 | 	table.SetNoWhiteSpace(true)
+  552 | 	table.SetTablePadding("    ")
+  553 | 	table.AppendBulk(data)
+  554 | 	table.Render()
+  555 | 
+  556 | 	return nil
+  557 | }
+  558 | 
+  559 | func DeleteHandler(cmd *cobra.Command, args []string) error {
+  560 | 	client, err := api.ClientFromEnvironment()
+  561 | 	if err != nil {
+  562 | 		return err
+  563 | 	}
+  564 | 
+  565 | 	// Unload the model if it's running before deletion
+  566 | 	opts := &runOptions{
+  567 | 		Model:     args[0],
+  568 | 		KeepAlive: &api.Duration{Duration: 0},
+  569 | 	}
+  570 | 	if err := loadOrUnloadModel(cmd, opts); err != nil {
+  571 | 		if !strings.Contains(err.Error(), "not found") {
+  572 | 			return fmt.Errorf("unable to stop existing running model \"%s\": %s", args[0], err)
+  573 | 		}
+  574 | 	}
+  575 | 
+  576 | 	for _, name := range args {
+  577 | 		req := api.DeleteRequest{Name: name}
+  578 | 		if err := client.Delete(cmd.Context(), &req); err != nil {
+  579 | 			return err
+  580 | 		}
+  581 | 		fmt.Printf("deleted '%s'\n", name)
+  582 | 	}
+  583 | 	return nil
+  584 | }
+  585 | 
+  586 | func Sho

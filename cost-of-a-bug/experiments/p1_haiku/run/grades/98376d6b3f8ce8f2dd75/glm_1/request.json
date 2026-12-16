@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: symfony__symfony#pr60956\n\n=== REFERENCE COMMENTS (2) ===\n[REF 0] path=src/Symfony/Component/TypeInfo/TypeFactoryTrait.php lines=415-415 cat=Performance note=Potential performance impact from `is_subclass_of` call in enum detection, which must execute for every object and cannot be moved lower without breaking enum handling logic.\n[REF 1] path=src/Symfony/Component/TypeInfo/TypeFactoryTrait.php lines=415-415 cat=Maintainability and Readability note=Since `BackedEnum` extends `UnitEnum` in PHP, `is_subclass_of($value::class, \\UnitEnum::class)` will return true for both UnitEnum and BackedEnum instances. This means BackedEnum values are also caught by this condition. While `Type::enum()` correctly handles both cases internally, it's better to explicitly exclude BackedEnum to make the intent clearer and avoid potential confusion.\n\n```suggestion\n            \\is_object($value) && is_subclass_of($value::class, \\UnitEnum::class) && !is_subclass_of($value::class, \\BackedEnum::class) => Type::enum($value::class),\n```\n\n=== CANDIDATE FINDINGS (2) ===\n[FINDING 0] path=src/Symfony/Component/TypeInfo/TypeFactoryTrait.php lines=415-415 cat=Code Defect comment=The new arm calls `Type::enum($value::class)` without a backing type. The packet's tests show that an explicit second argument overrides the backing type (line 157 passes INT for DummyBackedEnum), which suggests the default is not derived from the enum's actual backing type. If the default is string, an int-backed enum passed to `fromValue()` would be typed as a string-backed BackedEnumType, which is incorrect. The added tests only cover the string-backed DummyBackedEnum fixture, so this path is not exercised. The backing type should be read from the enum (for example via ReflectionEnum or the enum's backing type) and passed explicitly, and a test should cover an int-backed enum. The packet does not show `Type::enum`'s inference logic, so this is a risk to verify rather than a confirmed defect.\n[FINDING 1] path=src/Symfony/Component/TypeInfo/TypeFactoryTrait.php lines=415-415 cat=Maintainability and Readability comment=The condition `\\is_object($value) && is_subclass_of($value::class, \\UnitEnum::class)` is more complicated than needed. The `is_object()` check is redundant with the `instanceof` check, and `is_subclass_of()` performs a class-name lookup on every object passed to `fromValue()`. `$value instanceof \\UnitEnum` is the idiomatic and cheaper check, and it also reads more clearly. This also changes the result for all enum objects, which previously fell through to `Type::object(...)`. That behavior change is not documented in the packet.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "e59bc78c3cf218003d9a08a1afb3bbc4b986522c88301e57b96574d58a6b6c8b",
+  "transport": "opencode-go-http"
+}

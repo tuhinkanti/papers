@@ -1,0 +1,4349 @@
+Review the following Pull Request packet and return ONLY the JSON findings object.
+
+# Pull Request Under Review
+- Repository: n8n-io/n8n
+- Language: TypeScript
+- PR Number: #20188
+- Title: chore(core): Restrict user properties returned based on global scope
+- Base Commit: ef550104cdceb8113381c24fabb63d7e0f6fa6a4
+- Review Commit: f523897785e1a45484b31c9bb16e66e060553601
+
+## Unified Diff
+```diff
+diff --git a/packages/@n8n/api-types/src/index.ts b/packages/@n8n/api-types/src/index.ts
+index 2077b2d2..d7e0be79 100644
+--- a/packages/@n8n/api-types/src/index.ts
++++ b/packages/@n8n/api-types/src/index.ts
+@@ -45,6 +45,8 @@ export {
+ 	type User,
+ 	type UsersList,
+ 	usersListSchema,
++	userMemberSchema,
++	userAdminSchema,
+ } from './schemas/user.schema';
+ 
+ export {
+diff --git a/packages/@n8n/api-types/src/schemas/__tests__/user.schema.test.ts b/packages/@n8n/api-types/src/schemas/__tests__/user.schema.test.ts
+index 3ed2487d..543ff0ea 100644
+--- a/packages/@n8n/api-types/src/schemas/__tests__/user.schema.test.ts
++++ b/packages/@n8n/api-types/src/schemas/__tests__/user.schema.test.ts
+@@ -1,4 +1,4 @@
+-import { roleSchema, userListItemSchema, usersListSchema } from '../user.schema';
++import { roleSchema, userAdminSchema, userMemberSchema, usersListSchema } from '../user.schema';
+ 
+ describe('user.schema', () => {
+ 	describe('roleSchema', () => {
+@@ -14,7 +14,7 @@ describe('user.schema', () => {
+ 		});
+ 	});
+ 
+-	describe('userListItemSchema', () => {
++	describe('userAdminSchema', () => {
+ 		test.each([
+ 			{
+ 				name: 'valid user',
+@@ -80,7 +80,78 @@ describe('user.schema', () => {
+ 				isValid: false,
+ 			},
+ 		])('should validate $name', ({ data, isValid }) => {
+-			const result = userListItemSchema.safeParse(data);
++			const result = userAdminSchema.safeParse(data);
++			expect(result.success).toBe(isValid);
++		});
++	});
++
++	describe('userMemberSchema', () => {
++		test.each([
++			{
++				name: 'valid user',
++				data: {
++					id: '123',
++					firstName: 'John',
++					lastName: 'Doe',
++					email: 'johndoe@example.com',
++					role: 'global:member',
++					isPending: false,
++					lastActive: '2023-10-01T12:00:00Z',
++					projects: ['project1', 'project2'],
++				},
++				isValid: true,
++			},
++			{
++				name: 'user with undefined fields',
++				data: {
++					id: '123',
++					role: 'global:member',
++					isPending: false,
++				},
++				isValid: true,
++			},
++			{
++				name: 'invalid email',
++				data: {
++					id: '123',
++					firstName: 'John',
++					lastName: 'Doe',
++					email: 'not-an-email',
++					role: 'global:member',
++					isPending: false,
++					lastActive: '2023-10-01T12:00:00Z',
++					projects: ['project1', 'project2'],
++				},
++				isValid: false,
++			},
++			{
++				name: 'missing required fields',
++				data: {
++					firstName: 'John',
++					lastName: 'Doe',
++					email: null,
++					role: 'global:member',
++					isPending: false,
++					lastActive: '2023-10-01T12:00:00Z',
++				},
++				isValid: false,
++			},
++			{
++				name: 'invalid role',
++				data: {
++					id: '123',
++					firstName: 'John',
++					lastName: 'Doe',
++					email: 'johndoe@example.com',
++					role: 'invalid-role',
++					isPending: false,
++					lastActive: '2023-10-01T12:00:00Z',
++					projects: ['project1', 'project2'],
++				},
++				isValid: false,
++			},
++		])('should validate $name', ({ data, isValid }) => {
++			const result = userMemberSchema.safeParse(data);
+ 			expect(result.success).toBe(isValid);
+ 		});
+ 	});
+diff --git a/packages/@n8n/api-types/src/schemas/user.schema.ts b/packages/@n8n/api-types/src/schemas/user.schema.ts
+index baf0f4a3..0424f0e8 100644
+--- a/packages/@n8n/api-types/src/schemas/user.schema.ts
++++ b/packages/@n8n/api-types/src/schemas/user.schema.ts
+@@ -22,12 +22,15 @@ export const userProjectSchema = z.object({
+ 	name: z.string(),
+ });
+ 
+-export const userListItemSchema = z.object({
++export const userMemberSchema = z.object({
+ 	id: z.string(),
+ 	firstName: z.string().nullable().optional(),
+ 	lastName: z.string().nullable().optional(),
+ 	email: z.string().email().nullable().optional(),
+ 	role: roleSchema.optional(),
++});
++
++export const userAdminSchema = userMemberSchema.extend({
+ 	isPending: z.boolean().optional(),
+ 	isOwner: z.boolean().optional(),
+ 	signInType: z.string().optional(),
+@@ -41,8 +44,8 @@ export const userListItemSchema = z.object({
+ 
+ export const usersListSchema = z.object({
+ 	count: z.number(),
+-	items: z.array(userListItemSchema),
++	items: z.array(userAdminSchema),
+ });
+ 
+-export type User = z.infer<typeof userListItemSchema>;
++export type User = z.infer<typeof userAdminSchema>;
+ export type UsersList = z.infer<typeof usersListSchema>;
+diff --git a/packages/cli/src/controllers/users.controller.ts b/packages/cli/src/controllers/users.controller.ts
+index 1942c750..7485119a 100644
+--- a/packages/cli/src/controllers/users.controller.ts
++++ b/packages/cli/src/controllers/users.controller.ts
+@@ -1,6 +1,8 @@
+ import {
+ 	RoleChangeRequestDto,
+ 	SettingsUpdateRequestDto,
++	userAdminSchema,
++	userMemberSchema,
+ 	UsersListFilterDto,
+ 	usersListSchema,
+ } from '@n8n/api-types';
+@@ -74,6 +76,7 @@ export class UsersController {
+ 	private removeSupplementaryFields(
+ 		publicUsers: Array<Partial<PublicUser>>,
+ 		listQueryOptions: UsersListFilterDto,
++		currentUser: User,
+ 	) {
+ 		const { select } = listQueryOptions;
+ 
+@@ -93,7 +96,14 @@ export class UsersController {
+ 			}
+ 		}
+ 
+-		return publicUsers;
++		const usersSeesAllDetails = hasGlobalScope(currentUser, 'user:create');
++		return publicUsers.map((user) => {
++			if (usersSeesAllDetails || user.id === currentUser.id) {
++				return userAdminSchema.parse(user);
++			} else {
++				return userMemberSchema.parse(user);
++			}
++		});
+ 	}
+ 
+ 	@Get('/')
+@@ -133,7 +143,7 @@ export class UsersController {
+ 
+ 		return usersListSchema.parse({
+ 			count,
+-			items: this.removeSupplementaryFields(publicUsers, listQueryOptions),
++			items: this.removeSupplementaryFields(publicUsers, listQueryOptions, req.user),
+ 		});
+ 	}
+ 
+diff --git a/packages/cli/test/integration/users.api.test.ts b/packages/cli/test/integration/users.api.test.ts
+index e6db3f68..d329078a 100644
+--- a/packages/cli/test/integration/users.api.test.ts
++++ b/packages/cli/test/integration/users.api.test.ts
+@@ -630,7 +630,6 @@ describe('GET /users', () => {
+ 				const nonPendingUser = responseData.items.find((user) => user.id === member1.id);
+ 
+ 				expect(nonPendingUser).toBeDefined();
+-				expect(nonPendingUser!.isPending).toBe(false);
+ 				expect(nonPendingUser!.inviteAcceptUrl).toBeUndefined();
+ 			});
+ 		});
+@@ -770,6 +769,56 @@ describe('GET /users', () => {
+ 				await userRepository.delete({ id: user2.id });
+ 			});
+ 		});
++
++		describe('field restrictions based on user:create scope', () => {
++			test('should return limited fields for members without user:create scope', async () => {
++				const response = await memberAgent.get('/users').expect(200);
++
++				const users = response.body.data.items;
++
++				expect(users).toBeInstanceOf(Array);
++
++				// Verify that sensitive/admin fields are NOT present for members
++				users.forEach((user: any) => {
++					// Basic fields should be present
++					expect(user).toHaveProperty('id');
++
++					if (user.id !== member1.id) {
++						// Admin-only fields should NOT be present
++						expect(user).not.toHaveProperty('mfaEnabled');
++						expect(user).not.toHaveProperty('settings');
++						expect(user).not.toHaveProperty('personalizationAnswers');
++						expect(user).not.toHaveProperty('inviteAcceptUrl');
++						expect(user).not.toHaveProperty('lastActiveAt');
++						expect(user).not.toHaveProperty('isOwner');
++						expect(user).not.toHaveProperty('signInType');
++						expect(user).not.toHaveProperty('projectRelations');
++					} else {
++						// Admin-only fields should be present for own user
++						expect(user).toHaveProperty('mfaEnabled');
++						expect(user).toHaveProperty('settings');
++						expect(user).toHaveProperty('personalizationAnswers');
++						expect(user).toHaveProperty('lastActiveAt');
++						expect(user).toHaveProperty('isOwner');
++						expect(user).toHaveProperty('signInType');
++					}
++				});
++			});
++
++			test('should return full fields for owners/admins with user:create scope', async () => {
++				const response = await ownerAgent.get('/users').expect(200);
++
++				const users = response.body.data.items;
++
++				expect(users).toBeInstanceOf(Array);
++
++				// Verify that admin fields ARE present for owners
++				const userWithMfa = users.find((u: any) => u.email === 'member1@n8n.io');
++				expect(userWithMfa).toHaveProperty('mfaEnabled', true);
++				expect(userWithMfa).toHaveProperty('isOwner');
++				expect(userWithMfa).toHaveProperty('signInType');
++			});
++		});
+ 	});
+ });
+ 
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `packages/@n8n/api-types/src/index.ts` (at f523897785e1)
+```
+    1 | export type * from './datetime';
+    2 | export * from './dto';
+    3 | export type * from './push';
+    4 | export type * from './scaling';
+    5 | export type * from './frontend-settings';
+    6 | export type * from './user';
+    7 | export type * from './api-keys';
+    8 | export type * from './community-node-types';
+    9 | 
+   10 | export type { Collaborator } from './push/collaboration';
+   11 | export type { HeartbeatMessage } from './push/heartbeat';
+   12 | export { createHeartbeatMessage, heartbeatMessageSchema } from './push/heartbeat';
+   13 | export type { SendWorkerStatusMessage } from './push/worker';
+   14 | 
+   15 | export type { BannerName } from './schemas/banner-name.schema';
+   16 | export { ViewableMimeTypes } from './schemas/binary-data.schema';
+   17 | export { passwordSchema } from './schemas/password.schema';
+   18 | 
+   19 | export type {
+   20 | 	ProjectType,
+   21 | 	ProjectIcon,
+   22 | 	ProjectRelation,
+   23 | } from './schemas/project.schema';
+   24 | 
+   25 | export {
+   26 | 	type SourceControlledFile,
+   27 | 	SOURCE_CONTROL_FILE_LOCATION,
+   28 | 	SOURCE_CONTROL_FILE_STATUS,
+   29 | 	SOURCE_CONTROL_FILE_TYPE,
+   30 | } from './schemas/source-controlled-file.schema';
+   31 | 
+   32 | export {
+   33 | 	type InsightsSummaryType,
+   34 | 	type InsightsSummaryUnit,
+   35 | 	type InsightsSummary,
+   36 | 	type InsightsByWorkflow,
+   37 | 	type InsightsByTime,
+   38 | 	type InsightsDateRange,
+   39 | 	type RestrictedInsightsByTime,
+   40 | } from './schemas/insights.schema';
+   41 | 
+   42 | export {
+   43 | 	ROLE,
+   44 | 	type Role,
+   45 | 	type User,
+   46 | 	type UsersList,
+   47 | 	usersListSchema,
+   48 | 	userMemberSchema,
+   49 | 	userAdminSchema,
+   50 | } from './schemas/user.schema';
+   51 | 
+   52 | export {
+   53 | 	DATA_STORE_COLUMN_REGEX,
+   54 | 	DATA_STORE_COLUMN_MAX_LENGTH,
+   55 | 	DATA_STORE_COLUMN_ERROR_MESSAGE,
+   56 | 	type DataStore,
+   57 | 	type DataStoreColumn,
+   58 | 	type DataStoreCreateColumnSchema,
+   59 | 	type DataStoreListFilter,
+   60 | 	type DataStoreListOptions,
+   61 | 	dateTimeSchema,
+   62 | 	dataStoreColumnNameSchema,
+   63 | } from './schemas/data-store.schema';
+   64 | 
+   65 | export type {
+   66 | 	DataTableFilter,
+   67 | 	DataTableFilterConditionType,
+   68 | } from './schemas/data-table-filter.schema';
+   69 | 
+   70 | export type {
+   71 | 	ExternalSecretsProvider,
+   72 | 	ExternalSecretsProviderSecret,
+   73 | 	ExternalSecretsProviderData,
+   74 | 	ExternalSecretsProviderProperty,
+   75 | 	ExternalSecretsProviderState,
+   76 | } from './schemas/external-secrets.schema';
+```
+
+### File: `packages/@n8n/api-types/src/schemas/__tests__/user.schema.test.ts` (at f523897785e1)
+```
+    1 | import { roleSchema, userAdminSchema, userMemberSchema, usersListSchema } from '../user.schema';
+    2 | 
+    3 | describe('user.schema', () => {
+    4 | 	describe('roleSchema', () => {
+    5 | 		test.each([
+    6 | 			['global:owner', true],
+    7 | 			['global:member', true],
+    8 | 			['global:admin', true],
+    9 | 			['default', true],
+   10 | 			['invalid-role', false],
+   11 | 		])('should validate role %s', (value, expected) => {
+   12 | 			const result = roleSchema.safeParse(value);
+   13 | 			expect(result.success).toBe(expected);
+   14 | 		});
+   15 | 	});
+   16 | 
+   17 | 	describe('userAdminSchema', () => {
+   18 | 		test.each([
+   19 | 			{
+   20 | 				name: 'valid user',
+   21 | 				data: {
+   22 | 					id: '123',
+   23 | 					firstName: 'John',
+   24 | 					lastName: 'Doe',
+   25 | 					email: 'johndoe@example.com',
+   26 | 					role: 'global:member',
+   27 | 					isPending: false,
+   28 | 					lastActive: '2023-10-01T12:00:00Z',
+   29 | 					projects: ['project1', 'project2'],
+   30 | 				},
+   31 | 				isValid: true,
+   32 | 			},
+   33 | 			{
+   34 | 				name: 'user with undefined fields',
+   35 | 				data: {
+   36 | 					id: '123',
+   37 | 					role: 'global:member',
+   38 | 					isPending: false,
+   39 | 				},
+   40 | 				isValid: true,
+   41 | 			},
+   42 | 			{
+   43 | 				name: 'invalid email',
+   44 | 				data: {
+   45 | 					id: '123',
+   46 | 					firstName: 'John',
+   47 | 					lastName: 'Doe',
+   48 | 					email: 'not-an-email',
+   49 | 					role: 'global:member',
+   50 | 					isPending: false,
+   51 | 					lastActive: '2023-10-01T12:00:00Z',
+   52 | 					projects: ['project1', 'project2'],
+   53 | 				},
+   54 | 				isValid: false,
+   55 | 			},
+   56 | 			{
+   57 | 				name: 'missing required fields',
+   58 | 				data: {
+   59 | 					firstName: 'John',
+   60 | 					lastName: 'Doe',
+   61 | 					email: null,
+   62 | 					role: 'global:member',
+   63 | 					isPending: false,
+   64 | 					lastActive: '2023-10-01T12:00:00Z',
+   65 | 				},
+   66 | 				isValid: false,
+   67 | 			},
+   68 | 			{
+   69 | 				name: 'invalid role',
+   70 | 				data: {
+   71 | 					id: '123',
+   72 | 					firstName: 'John',
+   73 | 					lastName: 'Doe',
+   74 | 					email: 'johndoe@example.com',
+   75 | 					role: 'invalid-role',
+   76 | 					isPending: false,
+   77 | 					lastActive: '2023-10-01T12:00:00Z',
+   78 | 					projects: ['project1', 'project2'],
+   79 | 				},
+   80 | 				isValid: false,
+   81 | 			},
+   82 | 		])('should validate $name', ({ data, isValid }) => {
+   83 | 			const result = userAdminSchema.safeParse(data);
+   84 | 			expect(result.success).toBe(isValid);
+   85 | 		});
+   86 | 	});
+   87 | 
+   88 | 	describe('userMemberSchema', () => {
+   89 | 		test.each([
+   90 | 			{
+   91 | 				name: 'valid user',
+   92 | 				data: {
+   93 | 					id: '123',
+   94 | 					firstName: 'John',
+   95 | 					lastName: 'Doe',
+   96 | 					email: 'johndoe@example.com',
+   97 | 					role: 'global:member',
+   98 | 					isPending: false,
+   99 | 					lastActive: '2023-10-01T12:00:00Z',
+  100 | 					projects: ['project1', 'project2'],
+  101 | 				},
+  102 | 				isValid: true,
+  103 | 			},
+  104 | 			{
+  105 | 				name: 'user with undefined fields',
+  106 | 				data: {
+  107 | 					id: '123',
+  108 | 					role: 'global:member',
+  109 | 					isPending: false,
+  110 | 				},
+  111 | 				isValid: true,
+  112 | 			},
+  113 | 			{
+  114 | 				name: 'invalid email',
+  115 | 				data: {
+  116 | 					id: '123',
+  117 | 					firstName: 'John',
+  118 | 					lastName: 'Doe',
+  119 | 					email: 'not-an-email',
+  120 | 					role: 'global:member',
+  121 | 					isPending: false,
+  122 | 					lastActive: '2023-10-01T12:00:00Z',
+  123 | 					projects: ['project1', 'project2'],
+  124 | 				},
+  125 | 				isValid: false,
+  126 | 			},
+  127 | 			{
+  128 | 				name: 'missing required fields',
+  129 | 				data: {
+  130 | 					firstName: 'John',
+  131 | 					lastName: 'Doe',
+  132 | 					email: null,
+  133 | 					role: 'global:member',
+  134 | 					isPending: false,
+  135 | 					lastActive: '2023-10-01T12:00:00Z',
+  136 | 				},
+  137 | 				isValid: false,
+  138 | 			},
+  139 | 			{
+  140 | 				name: 'invalid role',
+  141 | 				data: {
+  142 | 					id: '123',
+  143 | 					firstName: 'John',
+  144 | 					lastName: 'Doe',
+  145 | 					email: 'johndoe@example.com',
+  146 | 					role: 'invalid-role',
+  147 | 					isPending: false,
+  148 | 					lastActive: '2023-10-01T12:00:00Z',
+  149 | 					projects: ['project1', 'project2'],
+  150 | 				},
+  151 | 				isValid: false,
+  152 | 			},
+  153 | 		])('should validate $name', ({ data, isValid }) => {
+  154 | 			const result = userMemberSchema.safeParse(data);
+  155 | 			expect(result.success).toBe(isValid);
+  156 | 		});
+  157 | 	});
+  158 | 
+  159 | 	describe('usersListSchema', () => {
+  160 | 		test.each([
+  161 | 			{
+  162 | 				name: 'valid users list',
+  163 | 				data: {
+  164 | 					count: 2,
+  165 | 					items: [
+  166 | 						{
+  167 | 							id: '123',
+  168 | 							firstName: 'John',
+  169 | 							lastName: 'Doe',
+  170 | 							email: 'johndoe@example.com',
+  171 | 							role: 'global:member',
+  172 | 							isPending: false,
+  173 | 							projects: ['project1', 'project2'],
+  174 | 						},
+  175 | 						{
+  176 | 							id: '456',
+  177 | 							firstName: 'Jane',
+  178 | 							lastName: 'Doe',
+  179 | 							email: 'janedoe@example.com',
+  180 | 							role: 'global:admin',
+  181 | 							isPending: true,
+  182 | 							projects: null,
+  183 | 						},
+  184 | 					],
+  185 | 				},
+  186 | 				isValid: true,
+  187 | 			},
+  188 | 			{
+  189 | 				name: 'empty users list',
+  190 | 				data: {
+  191 | 					count: 0,
+  192 | 					items: [],
+  193 | 				},
+  194 | 				isValid: true,
+  195 | 			},
+  196 | 			{
+  197 | 				name: 'missing count',
+  198 | 				data: {
+  199 | 					items: [],
+  200 | 				},
+  201 | 				isValid: false,
+  202 | 			},
+  203 | 			{
+  204 | 				name: 'missing data',
+  205 | 				data: {
+  206 | 					count: 5,
+  207 | 				},
+  208 | 				isValid: false,
+  209 | 			},
+  210 | 			{
+  211 | 				name: 'invalid user in list',
+  212 | 				data: {
+  213 | 					count: 1,
+  214 | 					items: [
+  215 | 						{
+  216 | 							id: '123',
+  217 | 							firstName: 'John',
+  218 | 							lastName: 'Doe',
+  219 | 							email: 'email',
+  220 | 							role: 'global:member',
+  221 | 							isPending: false,
+  222 | 							lastActive: '2023-10-01T12:00:00Z',
+  223 | 							projects: ['project1', 'project2'],
+  224 | 						},
+  225 | 					],
+  226 | 				},
+  227 | 				isValid: false,
+  228 | 			},
+  229 | 		])('should validate $name', ({ data, isValid }) => {
+  230 | 			const result = usersListSchema.safeParse(data);
+  231 | 			expect(result.success).toBe(isValid);
+  232 | 		});
+  233 | 	});
+  234 | });
+```
+
+### File: `packages/@n8n/api-types/src/schemas/user.schema.ts` (at f523897785e1)
+```
+    1 | import { projectRoleSchema } from '@n8n/permissions';
+    2 | import { z } from 'zod';
+    3 | 
+    4 | import { userSettingsSchema } from './user-settings.schema';
+    5 | 
+    6 | export const ROLE = {
+    7 | 	Owner: 'global:owner',
+    8 | 	Member: 'global:member',
+    9 | 	Admin: 'global:admin',
+   10 | 	Default: 'default', // default user with no email when setting up instance
+   11 | } as const;
+   12 | 
+   13 | export type Role = (typeof ROLE)[keyof typeof ROLE];
+   14 | 
+   15 | // Ensuring the array passed to z.enum is correctly typed as non-empty.
+   16 | const roleValuesForSchema = Object.values(ROLE) as [Role, ...Role[]];
+   17 | export const roleSchema = z.enum(roleValuesForSchema);
+   18 | 
+   19 | export const userProjectSchema = z.object({
+   20 | 	id: z.string(),
+   21 | 	role: projectRoleSchema,
+   22 | 	name: z.string(),
+   23 | });
+   24 | 
+   25 | export const userMemberSchema = z.object({
+   26 | 	id: z.string(),
+   27 | 	firstName: z.string().nullable().optional(),
+   28 | 	lastName: z.string().nullable().optional(),
+   29 | 	email: z.string().email().nullable().optional(),
+   30 | 	role: roleSchema.optional(),
+   31 | });
+   32 | 
+   33 | export const userAdminSchema = userMemberSchema.extend({
+   34 | 	isPending: z.boolean().optional(),
+   35 | 	isOwner: z.boolean().optional(),
+   36 | 	signInType: z.string().optional(),
+   37 | 	settings: userSettingsSchema.nullable().optional(),
+   38 | 	personalizationAnswers: z.object({}).passthrough().nullable().optional(),
+   39 | 	projectRelations: z.array(userProjectSchema).nullable().optional(),
+   40 | 	mfaEnabled: z.boolean().optional(),
+   41 | 	lastActiveAt: z.string().nullable().optional(),
+   42 | 	inviteAcceptUrl: z.string().optional(),
+   43 | });
+   44 | 
+   45 | export const usersListSchema = z.object({
+   46 | 	count: z.number(),
+   47 | 	items: z.array(userAdminSchema),
+   48 | });
+   49 | 
+   50 | export type User = z.infer<typeof userAdminSchema>;
+   51 | export type UsersList = z.infer<typeof usersListSchema>;
+```
+
+### File: `packages/cli/src/controllers/users.controller.ts` (at f523897785e1)
+```
+    1 | import {
+    2 | 	RoleChangeRequestDto,
+    3 | 	SettingsUpdateRequestDto,
+    4 | 	userAdminSchema,
+    5 | 	userMemberSchema,
+    6 | 	UsersListFilterDto,
+    7 | 	usersListSchema,
+    8 | } from '@n8n/api-types';
+    9 | import { Logger } from '@n8n/backend-common';
+   10 | import type { PublicUser } from '@n8n/db';
+   11 | import {
+   12 | 	Project,
+   13 | 	User,
+   14 | 	AuthIdentity,
+   15 | 	ProjectRepository,
+   16 | 	SharedCredentialsRepository,
+   17 | 	SharedWorkflowRepository,
+   18 | 	UserRepository,
+   19 | 	AuthenticatedRequest,
+   20 | 	GLOBAL_ADMIN_ROLE,
+   21 | 	GLOBAL_OWNER_ROLE,
+   22 | } from '@n8n/db';
+   23 | import {
+   24 | 	GlobalScope,
+   25 | 	Delete,
+   26 | 	Get,
+   27 | 	RestController,
+   28 | 	Patch,
+   29 | 	Licensed,
+   30 | 	Body,
+   31 | 	Param,
+   32 | 	Query,
+   33 | } from '@n8n/decorators';
+   34 | import { Response } from 'express';
+   35 | 
+   36 | import { AuthService } from '@/auth/auth.service';
+   37 | import { CredentialsService } from '@/credentials/credentials.service';
+   38 | import { BadRequestError } from '@/errors/response-errors/bad-request.error';
+   39 | import { ForbiddenError } from '@/errors/response-errors/forbidden.error';
+   40 | import { NotFoundError } from '@/errors/response-errors/not-found.error';
+   41 | import { EventService } from '@/events/event.service';
+   42 | import { ExternalHooks } from '@/external-hooks';
+   43 | import { UserRequest } from '@/requests';
+   44 | import { FolderService } from '@/services/folder.service';
+   45 | import { ProjectService } from '@/services/project.service.ee';
+   46 | import { UserService } from '@/services/user.service';
+   47 | import { WorkflowService } from '@/workflows/workflow.service';
+   48 | import { hasGlobalScope } from '@n8n/permissions';
+   49 | 
+   50 | @RestController('/users')
+   51 | export class UsersController {
+   52 | 	constructor(
+   53 | 		private readonly logger: Logger,
+   54 | 		private readonly externalHooks: ExternalHooks,
+   55 | 		private readonly sharedCredentialsRepository: SharedCredentialsRepository,
+   56 | 		private readonly sharedWorkflowRepository: SharedWorkflowRepository,
+   57 | 		private readonly userRepository: UserRepository,
+   58 | 		private readonly authService: AuthService,
+   59 | 		private readonly userService: UserService,
+   60 | 		private readonly projectRepository: ProjectRepository,
+   61 | 		private readonly workflowService: WorkflowService,
+   62 | 		private readonly credentialsService: CredentialsService,
+   63 | 		private readonly projectService: ProjectService,
+   64 | 		private readonly eventService: EventService,
+   65 | 		private readonly folderService: FolderService,
+   66 | 	) {}
+   67 | 
+   68 | 	static ERROR_MESSAGES = {
+   69 | 		CHANGE_ROLE: {
+   70 | 			NO_USER: 'Target user not found',
+   71 | 			NO_ADMIN_ON_OWNER: 'Admin cannot change role on global owner',
+   72 | 			NO_OWNER_ON_OWNER: 'Owner cannot change role on global owner',
+   73 | 		},
+   74 | 	} as const;
+   75 | 
+   76 | 	private removeSupplementaryFields(
+   77 | 		publicUsers: Array<Partial<PublicUser>>,
+   78 | 		listQueryOptions: UsersListFilterDto,
+   79 | 		currentUser: User,
+   80 | 	) {
+   81 | 		const { select } = listQueryOptions;
+   82 | 
+   83 | 		// remove fields added to satisfy query
+   84 | 
+   85 | 		if (select !== undefined && !select.includes('id')) {
+   86 | 			for (const user of publicUsers) delete user.id;
+   87 | 		}
+   88 | 
+   89 | 		// remove computed fields (unselectable)
+   90 | 
+   91 | 		if (select) {
+   92 | 			for (const user of publicUsers) {
+   93 | 				delete user.isOwner;
+   94 | 				delete user.isPending;
+   95 | 				delete user.signInType;
+   96 | 			}
+   97 | 		}
+   98 | 
+   99 | 		const usersSeesAllDetails = hasGlobalScope(currentUser, 'user:create');
+  100 | 		return publicUsers.map((user) => {
+  101 | 			if (usersSeesAllDetails || user.id === currentUser.id) {
+  102 | 				return userAdminSchema.parse(user);
+  103 | 			} else {
+  104 | 				return userMemberSchema.parse(user);
+  105 | 			}
+  106 | 		});
+  107 | 	}
+  108 | 
+  109 | 	@Get('/')
+  110 | 	@GlobalScope('user:list')
+  111 | 	async listUsers(
+  112 | 		req: AuthenticatedRequest,
+  113 | 		_res: Response,
+  114 | 		@Query listQueryOptions: UsersListFilterDto,
+  115 | 	) {
+  116 | 		const userQuery = this.userRepository.buildUserQuery(listQueryOptions);
+  117 | 
+  118 | 		const response = await userQuery.getManyAndCount();
+  119 | 
+  120 | 		const [users, count] = response;
+  121 | 
+  122 | 		const withInviteUrl = hasGlobalScope(req.user, 'user:create');
+  123 | 
+  124 | 		const publicUsers = await Promise.all(
+  125 | 			users.map(async (u) => {
+  126 | 				const user = await this.userService.toPublic(u, {
+  127 | 					withInviteUrl,
+  128 | 					inviterId: req.user.id,
+  129 | 				});
+  130 | 				if (listQueryOptions.select && !listQueryOptions.select?.includes('role')) {
+  131 | 					delete user.role;
+  132 | 				}
+  133 | 				return {
+  134 | 					...user,
+  135 | 					projectRelations: u.projectRelations?.map((pr) => ({
+  136 | 						id: pr.projectId,
+  137 | 						role: pr.role.slug, // normalize role for frontend
+  138 | 						name: pr.project.name,
+  139 | 					})),
+  140 | 				};
+  141 | 			}),
+  142 | 		);
+  143 | 
+  144 | 		return usersListSchema.parse({
+  145 | 			count,
+  146 | 			items: this.removeSupplementaryFields(publicUsers, listQueryOptions, req.user),
+  147 | 		});
+  148 | 	}
+  149 | 
+  150 | 	@Get('/:id/password-reset-link')
+  151 | 	@GlobalScope('user:resetPassword')
+  152 | 	async getUserPasswordResetLink(req: UserRequest.PasswordResetLink) {
+  153 | 		const user = await this.userRepository.findOneOrFail({
+  154 | 			where: { id: req.params.id },
+  155 | 			relations: ['role'],
+  156 | 		});
+  157 | 		if (!user) {
+  158 | 			throw new NotFoundError('User not found');
+  159 | 		}
+  160 | 
+  161 | 		if (
+  162 | 			req.user.role.slug === GLOBAL_ADMIN_ROLE.slug &&
+  163 | 			user.role.slug === GLOBAL_OWNER_ROLE.slug
+  164 | 		) {
+  165 | 			throw new ForbiddenError('Admin cannot reset password of global owner');
+  166 | 		}
+  167 | 
+  168 | 		const link = this.authService.generatePasswordResetUrl(user);
+  169 | 		return { link };
+  170 | 	}
+  171 | 
+  172 | 	@Patch('/:id/settings')
+  173 | 	@GlobalScope('user:update')
+  174 | 	async updateUserSettings(
+  175 | 		_req: AuthenticatedRequest,
+  176 | 		_res: Response,
+  177 | 		@Body payload: SettingsUpdateRequestDto,
+  178 | 		@Param('id') id: string,
+  179 | 	) {
+  180 | 		await this.userService.updateSettings(id, payload);
+  181 | 
+  182 | 		const user = await this.userRepository.findOneOrFail({
+  183 | 			select: ['settings'],
+  184 | 			where: { id },
+  185 | 		});
+  186 | 
+  187 | 		return user.settings;
+  188 | 	}
+  189 | 
+  190 | 	/**
+  191 | 	 * Delete a user. Optionally, designate a transferee for their workflows and credentials.
+  192 | 	 */
+  193 | 	@Delete('/:id')
+  194 | 	@GlobalScope('user:delete')
+  195 | 	async deleteUser(req: UserRequest.Delete) {
+  196 | 		const { id: idToDelete } = req.params;
+  197 | 
+  198 | 		if (req.user.id === idToDelete) {
+  199 | 			this.logger.debug(
+  200 | 				'Request to delete a user failed because it attempted to delete the requesting user',
+  201 | 				{ userId: req.user.id },
+  202 | 			);
+  203 | 			throw new BadRequestError('Cannot delete your own user');
+  204 | 		}
+  205 | 
+  206 | 		const { transferId } = req.query;
+  207 | 
+  208 | 		const userToDelete = await this.userRepository.findOne({
+  209 | 			where: { id: idToDelete },
+  210 | 			relations: ['role'],
+  211 | 		});
+  212 | 
+  213 | 		if (!userToDelete) {
+  214 | 			throw new NotFoundError(
+  215 | 				'Request to delete a user failed because the user to delete was not found in DB',
+  216 | 			);
+  217 | 		}
+  218 | 
+  219 | 		if (userToDelete.role.slug === GLOBAL_OWNER_ROLE.slug) {
+  220 | 			throw new ForbiddenError('Instance owner cannot be deleted.');
+  221 | 		}
+  222 | 
+  223 | 		const personalProjectToDelete = await this.projectRepository.getPersonalProjectForUserOrFail(
+  224 | 			userToDelete.id,
+  225 | 		);
+  226 | 
+  227 | 		if (transferId === personalProjectToDelete.id) {
+  228 | 			throw new BadRequestError(
+  229 | 				'Request to delete a user failed because the user to delete and the transferee are the same user',
+  230 | 			);
+  231 | 		}
+  232 | 
+  233 | 		let transfereeId;
+  234 | 
+  235 | 		if (transferId) {
+  236 | 			const transfereeProject = await this.projectRepository.findOneBy({ id: transferId });
+  237 | 
+  238 | 			if (!transfereeProject) {
+  239 | 				throw new NotFoundError(
+  240 | 					'Request to delete a user failed because the transferee project was not found in DB',
+  241 | 				);
+  242 | 			}
+  243 | 
+  244 | 			const transferee = await this.userRepository.findOneByOrFail({
+  245 | 				projectRelations: {
+  246 | 					projectId: transfereeProject.id,
+  247 | 				},
+  248 | 			});
+  249 | 
+  250 | 			transfereeId = transferee.id;
+  251 | 
+  252 | 			await this.userService.getManager().transaction(async (trx) => {
+  253 | 				await this.workflowService.transferAll(
+  254 | 					personalProjectToDelete.id,
+  255 | 					transfereeProject.id,
+  256 | 					trx,
+  257 | 				);
+  258 | 				await this.credentialsService.transferAll(
+  259 | 					personalProjectToDelete.id,
+  260 | 					transfereeProject.id,
+  261 | 					trx,
+  262 | 				);
+  263 | 
+  264 | 				await this.folderService.transferAllFoldersToProject(
+  265 | 					personalProjectToDelete.id,
+  266 | 					transfereeProject.id,
+  267 | 					trx,
+  268 | 				);
+  269 | 			});
+  270 | 
+  271 | 			await this.projectService.clearCredentialCanUseExternalSecretsCache(transfereeProject.id);
+  272 | 		}
+  273 | 
+  274 | 		const [ownedSharedWorkflows, ownedSharedCredentials] = await Promise.all([
+  275 | 			this.sharedWorkflowRepository.find({
+  276 | 				select: { workflowId: true },
+  277 | 				where: { projectId: personalProjectToDelete.id, role: 'workflow:owner' },
+  278 | 			}),
+  279 | 			this.sharedCredentialsRepository.find({
+  280 | 				relations: { credentials: true },
+  281 | 				where: { projectId: personalProjectToDelete.id, role: 'credential:owner' },
+  282 | 			}),
+  283 | 		]);
+  284 | 
+  285 | 		const ownedCredentials = ownedSharedCredentials.map(({ credentials }) => credentials);
+  286 | 
+  287 | 		for (const { workflowId } of ownedSharedWorkflows) {
+  288 | 			await this.workflowService.delete(userToDelete, workflowId, true);
+  289 | 		}
+  290 | 
+  291 | 		for (const credential of ownedCredentials) {
+  292 | 			await this.credentialsService.delete(userToDelete, credential.id);
+  293 | 		}
+  294 | 
+  295 | 		await this.userService.getManager().transaction(async (trx) => {
+  296 | 			await trx.delete(AuthIdentity, { userId: userToDelete.id });
+  297 | 			await trx.delete(Project, { id: personalProjectToDelete.id });
+  298 | 			await trx.delete(User, { id: userToDelete.id });
+  299 | 		});
+  300 | 
+  301 | 		this.eventService.emit('user-deleted', {
+  302 | 			user: req.user,
+  303 | 			publicApi: false,
+  304 | 			targetUserOldStatus: userToDelete.isPending ? 'invited' : 'active',
+  305 | 			targetUserId: idToDelete,
+  306 | 			migrationStrategy: transferId ? 'transfer_data' : 'delete_data',
+  307 | 			migrationUserId: transfereeId,
+  308 | 		});
+  309 | 
+  310 | 		await this.externalHooks.run('user.deleted', [await this.userService.toPublic(userToDelete)]);
+  311 | 
+  312 | 		return { success: true };
+  313 | 	}
+  314 | 
+  315 | 	@Patch('/:id/role')
+  316 | 	@GlobalScope('user:changeRole')
+  317 | 	@Licensed('feat:advancedPermissions')
+  318 | 	async changeGlobalRole(
+  319 | 		req: AuthenticatedRequest,
+  320 | 		_: Response,
+  321 | 		@Body payload: RoleChangeRequestDto,
+  322 | 		@Param('id') id: string,
+  323 | 	) {
+  324 | 		const { NO_ADMIN_ON_OWNER, NO_USER, NO_OWNER_ON_OWNER } =
+  325 | 			UsersController.ERROR_MESSAGES.CHANGE_ROLE;
+  326 | 
+  327 | 		const targetUser = await this.userRepository.findOne({
+  328 | 			where: { id },
+  329 | 			relations: ['role'],
+  330 | 		});
+  331 | 		if (targetUser === null) {
+  332 | 			throw new NotFoundError(NO_USER);
+  333 | 		}
+  334 | 
+  335 | 		if (
+  336 | 			req.user.role.slug === GLOBAL_ADMIN_ROLE.slug &&
+  337 | 			targetUser.role.slug === GLOBAL_OWNER_ROLE.slug
+  338 | 		) {
+  339 | 			throw new ForbiddenError(NO_ADMIN_ON_OWNER);
+  340 | 		}
+  341 | 
+  342 | 		if (
+  343 | 			req.user.role.slug === GLOBAL_OWNER_ROLE.slug &&
+  344 | 			targetUser.role.slug === GLOBAL_OWNER_ROLE.slug
+  345 | 		) {
+  346 | 			throw new ForbiddenError(NO_OWNER_ON_OWNER);
+  347 | 		}
+  348 | 
+  349 | 		await this.userService.changeUserRole(req.user, targetUser, payload);
+  350 | 
+  351 | 		this.eventService.emit('user-changed-role', {
+  352 | 			userId: req.user.id,
+  353 | 			targetUserId: targetUser.id,
+  354 | 			targetUserNewRole: payload.newRoleName,
+  355 | 			publicApi: false,
+  356 | 		});
+  357 | 
+  358 | 		const projects = await this.projectService.getUserOwnedOrAdminProjects(targetUser.id);
+  359 | 		await Promise.all(
+  360 | 			projects.map(
+  361 | 				async (p) => await this.projectService.clearCredentialCanUseExternalSecretsCache(p.id),
+  362 | 			),
+  363 | 		);
+  364 | 
+  365 | 		return { success: true };
+  366 | 	}
+  367 | }
+```
+
+### File: `packages/cli/test/integration/users.api.test.ts` (at f523897785e1)
+```
+    1 | import {
+    2 | 	createTeamProject,
+    3 | 	getPersonalProject,
+    4 | 	linkUserToProject,
+    5 | 	createWorkflow,
+    6 | 	getWorkflowById,
+    7 | 	shareWorkflowWithUsers,
+    8 | 	randomCredentialPayload,
+    9 | 	testDb,
+   10 | 	mockInstance,
+   11 | } from '@n8n/backend-test-utils';
+   12 | import type { PublicUser, User } from '@n8n/db';
+   13 | import {
+   14 | 	FolderRepository,
+   15 | 	GLOBAL_ADMIN_ROLE,
+   16 | 	GLOBAL_MEMBER_ROLE,
+   17 | 	GLOBAL_OWNER_ROLE,
+   18 | 	ProjectRelationRepository,
+   19 | 	ProjectRepository,
+   20 | 	SharedCredentialsRepository,
+   21 | 	SharedWorkflowRepository,
+   22 | 	UserRepository,
+   23 | } from '@n8n/db';
+   24 | import { Container } from '@n8n/di';
+   25 | import { v4 as uuid } from 'uuid';
+   26 | 
+   27 | import { RESPONSE_ERROR_MESSAGES } from '@/constants';
+   28 | import { UsersController } from '@/controllers/users.controller';
+   29 | import { ExecutionService } from '@/executions/execution.service';
+   30 | import { CacheService } from '@/services/cache/cache.service';
+   31 | import { Telemetry } from '@/telemetry';
+   32 | import { createFolder } from '@test-integration/db/folders';
+   33 | 
+   34 | import { SUCCESS_RESPONSE_BODY } from './shared/constants';
+   35 | import {
+   36 | 	getCredentialById,
+   37 | 	saveCredential,
+   38 | 	shareCredentialWithUsers,
+   39 | } from './shared/db/credentials';
+   40 | import { createAdmin, createMember, createOwner, createUser, getUserById } from './shared/db/users';
+   41 | import type { SuperAgentTest } from './shared/types';
+   42 | import * as utils from './shared/utils/';
+   43 | import { validateUser } from './shared/utils/users';
+   44 | import { createRole } from '@test-integration/db/roles';
+   45 | 
+   46 | mockInstance(Telemetry);
+   47 | mockInstance(ExecutionService);
+   48 | 
+   49 | const testServer = utils.setupTestServer({
+   50 | 	endpointGroups: ['users'],
+   51 | 	enabledFeatures: ['feat:advancedPermissions'],
+   52 | });
+   53 | 
+   54 | describe('GET /users', () => {
+   55 | 	let owner: User;
+   56 | 	let member1: User;
+   57 | 	let member2: User;
+   58 | 	let ownerAgent: SuperAgentTest;
+   59 | 	let memberAgent: SuperAgentTest;
+   60 | 	let userRepository: UserRepository;
+   61 | 
+   62 | 	beforeAll(async () => {
+   63 | 		await testDb.truncate(['User']);
+   64 | 
+   65 | 		userRepository = Container.get(UserRepository);
+   66 | 
+   67 | 		owner = await createUser({
+   68 | 			role: GLOBAL_OWNER_ROLE,
+   69 | 			email: 'owner@n8n.io',
+   70 | 			firstName: 'OwnerFirstName',
+   71 | 			lastName: 'OwnerLastName',
+   72 | 		});
+   73 | 		member1 = await createUser({
+   74 | 			role: GLOBAL_MEMBER_ROLE,
+   75 | 			email: 'member1@n8n.io',
+   76 | 			firstName: 'Member1FirstName',
+   77 | 			lastName: 'Member1LastName',
+   78 | 			mfaEnabled: true,
+   79 | 		});
+   80 | 		member2 = await createUser({
+   81 | 			role: GLOBAL_MEMBER_ROLE,
+   82 | 			email: 'member2@n8n.io',
+   83 | 			firstName: 'Member2FirstName',
+   84 | 			lastName: 'Member2LastName',
+   85 | 		});
+   86 | 		await createUser({
+   87 | 			role: GLOBAL_ADMIN_ROLE,
+   88 | 			email: 'admin@n8n.io',
+   89 | 			firstName: 'AdminFirstName',
+   90 | 			lastName: 'AdminLastName',
+   91 | 			mfaEnabled: true,
+   92 | 		});
+   93 | 
+   94 | 		for (let i = 0; i < 10; i++) {
+   95 | 			await createTeamProject(`project${i}`, member1);
+   96 | 		}
+   97 | 
+   98 | 		ownerAgent = testServer.authAgentFor(owner);
+   99 | 		memberAgent = testServer.authAgentFor(member1);
+  100 | 	});
+  101 | 
+  102 | 	test('should return all users', async () => {
+  103 | 		const response = await ownerAgent.get('/users').expect(200);
+  104 | 
+  105 | 		expect(response.body.data).toHaveProperty('count', 4);
+  106 | 		expect(response.body.data).toHaveProperty('items');
+  107 | 		expect(response.body.data.items).toHaveLength(4);
+  108 | 
+  109 | 		response.body.data.items.forEach(validateUser);
+  110 | 	});
+  111 | 
+  112 | 	describe('list query options', () => {
+  113 | 		describe('filter', () => {
+  114 | 			test('should filter users by field: email', async () => {
+  115 | 				const response = await ownerAgent
+  116 | 					.get('/users')
+  117 | 					.query(`filter={ "email": "${member1.email}" }`)
+  118 | 					.expect(200);
+  119 | 
+  120 | 				expect(response.body.data).toEqual({
+  121 | 					count: 1,
+  122 | 					items: expect.arrayContaining([]),
+  123 | 				});
+  124 | 				expect(response.body.data.items).toHaveLength(1);
+  125 | 
+  126 | 				const [user] = response.body.data.items;
+  127 | 
+  128 | 				expect(user.email).toBe(member1.email);
+  129 | 
+  130 | 				const _response = await ownerAgent
+  131 | 					.get('/users')
+  132 | 					.query('filter={ "email": "non@existing.com" }')
+  133 | 					.expect(200);
+  134 | 
+  135 | 				expect(_response.body.data).toEqual({
+  136 | 					count: 0,
+  137 | 					items: expect.arrayContaining([]),
+  138 | 				});
+  139 | 				expect(_response.body.data.items).toHaveLength(0);
+  140 | 			});
+  141 | 
+  142 | 			test('should filter users by field: firstName', async () => {
+  143 | 				const response = await ownerAgent
+  144 | 					.get('/users')
+  145 | 					.query(`filter={ "firstName": "${member1.firstName}" }`)
+  146 | 					.expect(200);
+  147 | 
+  148 | 				expect(response.body.data).toEqual({
+  149 | 					count: 1,
+  150 | 					items: expect.arrayContaining([]),
+  151 | 				});
+  152 | 				expect(response.body.data.items).toHaveLength(1);
+  153 | 
+  154 | 				const [user] = response.body.data.items;
+  155 | 
+  156 | 				expect(user.email).toBe(member1.email);
+  157 | 
+  158 | 				const _response = await ownerAgent
+  159 | 					.get('/users')
+  160 | 					.query('filter={ "firstName": "Non-Existing" }')
+  161 | 					.expect(200);
+  162 | 
+  163 | 				expect(_response.body.data).toEqual({
+  164 | 					count: 0,
+  165 | 					items: expect.arrayContaining([]),
+  166 | 				});
+  167 | 				expect(_response.body.data.items).toHaveLength(0);
+  168 | 			});
+  169 | 
+  170 | 			test('should filter users by field: lastName', async () => {
+  171 | 				const response = await ownerAgent
+  172 | 					.get('/users')
+  173 | 					.query(`filter={ "lastName": "${member1.lastName}" }`)
+  174 | 					.expect(200);
+  175 | 
+  176 | 				expect(response.body.data).toEqual({
+  177 | 					count: 1,
+  178 | 					items: expect.arrayContaining([]),
+  179 | 				});
+  180 | 				expect(response.body.data.items).toHaveLength(1);
+  181 | 
+  182 | 				const [user] = response.body.data.items;
+  183 | 
+  184 | 				expect(user.email).toBe(member1.email);
+  185 | 
+  186 | 				const _response = await ownerAgent
+  187 | 					.get('/users')
+  188 | 					.query('filter={ "lastName": "Non-Existing" }')
+  189 | 					.expect(200);
+  190 | 
+  191 | 				expect(_response.body.data).toEqual({
+  192 | 					count: 0,
+  193 | 					items: expect.arrayContaining([]),
+  194 | 				});
+  195 | 				expect(_response.body.data.items).toHaveLength(0);
+  196 | 			});
+  197 | 
+  198 | 			test('should filter users by computed field: isOwner', async () => {
+  199 | 				const response = await ownerAgent
+  200 | 					.get('/users')
+  201 | 					.query('filter={ "isOwner": true }')
+  202 | 					.expect(200);
+  203 | 
+  204 | 				expect(response.body.data).toEqual({
+  205 | 					count: 1,
+  206 | 					items: expect.arrayContaining([]),
+  207 | 				});
+  208 | 				expect(response.body.data.items).toHaveLength(1);
+  209 | 
+  210 | 				const [user] = response.body.data.items;
+  211 | 
+  212 | 				expect(user.isOwner).toBe(true);
+  213 | 
+  214 | 				const _response = await ownerAgent
+  215 | 					.get('/users')
+  216 | 					.query('filter={ "isOwner": false }')
+  217 | 					.expect(200);
+  218 | 
+  219 | 				expect(_response.body.data).toEqual({
+  220 | 					count: 3,
+  221 | 					items: expect.arrayContaining([]),
+  222 | 				});
+  223 | 				expect(_response.body.data.items).toHaveLength(3);
+  224 | 
+  225 | 				const [_user] = _response.body.data.items;
+  226 | 
+  227 | 				expect(_user.isOwner).toBe(false);
+  228 | 			});
+  229 | 
+  230 | 			test('should filter users by mfaEnabled field', async () => {
+  231 | 				const response = await ownerAgent
+  232 | 					.get('/users')
+  233 | 					.query('filter={ "mfaEnabled": true }')
+  234 | 					.expect(200);
+  235 | 
+  236 | 				expect(response.body.data).toEqual({
+  237 | 					count: 2,
+  238 | 					items: expect.arrayContaining([]),
+  239 | 				});
+  240 | 				expect(response.body.data.items).toHaveLength(2);
+  241 | 
+  242 | 				const [user] = response.body.data.items;
+  243 | 
+  244 | 				expect(user.mfaEnabled).toBe(true);
+  245 | 
+  246 | 				const _response = await ownerAgent
+  247 | 					.get('/users')
+  248 | 					.query('filter={ "mfaEnabled": false }')
+  249 | 					.expect(200);
+  250 | 
+  251 | 				expect(_response.body.data).toEqual({
+  252 | 					count: 2,
+  253 | 					items: expect.arrayContaining([]),
+  254 | 				});
+  255 | 				expect(_response.body.data.items).toHaveLength(2);
+  256 | 
+  257 | 				const [_user] = _response.body.data.items;
+  258 | 
+  259 | 				expect(_user.mfaEnabled).toBe(false);
+  260 | 			});
+  261 | 
+  262 | 			test('should filter users by field: fullText', async () => {
+  263 | 				const response = await ownerAgent
+  264 | 					.get('/users')
+  265 | 					.query('filter={ "fullText": "member1" }')
+  266 | 					.expect(200);
+  267 | 
+  268 | 				expect(response.body.data).toEqual({
+  269 | 					count: 1,
+  270 | 					items: expect.arrayContaining([]),
+  271 | 				});
+  272 | 				expect(response.body.data.items).toHaveLength(1);
+  273 | 
+  274 | 				const [user] = response.body.data.items;
+  275 | 
+  276 | 				expect(user.email).toBe(member1.email);
+  277 | 
+  278 | 				const _response = await ownerAgent
+  279 | 					.get('/users')
+  280 | 					.query('filter={ "fullText": "Non-Existing" }')
+  281 | 					.expect(200);
+  282 | 
+  283 | 				expect(_response.body.data).toEqual({
+  284 | 					count: 0,
+  285 | 					items: expect.arrayContaining([]),
+  286 | 				});
+  287 | 				expect(_response.body.data.items).toHaveLength(0);
+  288 | 			});
+  289 | 		});
+  290 | 
+  291 | 		describe('select', () => {
+  292 | 			test('should select user field: id', async () => {
+  293 | 				const response = await ownerAgent.get('/users').query('select[]=id').expect(200);
+  294 | 
+  295 | 				expect(response.body).toEqual({
+  296 | 					data: {
+  297 | 						count: 4,
+  298 | 						items: [
+  299 | 							{ id: expect.any(String) },
+  300 | 							{ id: expect.any(String) },
+  301 | 							{ id: expect.any(String) },
+  302 | 							{ id: expect.any(String) },
+  303 | 						],
+  304 | 					},
+  305 | 				});
+  306 | 			});
+  307 | 
+  308 | 			test('should select user field: email', async () => {
+  309 | 				const response = await ownerAgent.get('/users').query('select[]=email').expect(200);
+  310 | 
+  311 | 				expect(response.body).toEqual({
+  312 | 					data: {
+  313 | 						count: 4,
+  314 | 						items: [
+  315 | 							{
+  316 | 								id: expect.any(String),
+  317 | 								email: expect.any(String),
+  318 | 							},
+  319 | 							{
+  320 | 								id: expect.any(String),
+  321 | 								email: expect.any(String),
+  322 | 							},
+  323 | 							{
+  324 | 								id: expect.any(String),
+  325 | 								email: expect.any(String),
+  326 | 							},
+  327 | 							{
+  328 | 								id: expect.any(String),
+  329 | 								email: expect.any(String),
+  330 | 							},
+  331 | 						],
+  332 | 					},
+  333 | 				});
+  334 | 			});
+  335 | 
+  336 | 			test('should select user field: firstName', async () => {
+  337 | 				const response = await ownerAgent.get('/users').query('select[]=firstName').expect(200);
+  338 | 
+  339 | 				expect(response.body).toEqual({
+  340 | 					data: {
+  341 | 						count: 4,
+  342 | 						items: [
+  343 | 							{
+  344 | 								id: expect.any(String),
+  345 | 								firstName: expect.any(String),
+  346 | 							},
+  347 | 							{
+  348 | 								id: expect.any(String),
+  349 | 								firstName: expect.any(String),
+  350 | 							},
+  351 | 							{
+  352 | 								id: expect.any(String),
+  353 | 								firstName: expect.any(String),
+  354 | 							},
+  355 | 							{
+  356 | 								id: expect.any(String),
+  357 | 								firstName: expect.any(String),
+  358 | 							},
+  359 | 						],
+  360 | 					},
+  361 | 				});
+  362 | 			});
+  363 | 
+  364 | 			test('should select user field: lastName', async () => {
+  365 | 				const response = await ownerAgent.get('/users').query('select[]=lastName').expect(200);
+  366 | 
+  367 | 				expect(response.body).toEqual({
+  368 | 					data: {
+  369 | 						count: 4,
+  370 | 						items: [
+  371 | 							{
+  372 | 								id: expect.any(String),
+  373 | 								lastName: expect.any(String),
+  374 | 							},
+  375 | 							{
+  376 | 								id: expect.any(String),
+  377 | 								lastName: expect.any(String),
+  378 | 							},
+  379 | 							{
+  380 | 								id: expect.any(String),
+  381 | 								lastName: expect.any(String),
+  382 | 							},
+  383 | 							{
+  384 | 								id: expect.any(String),
+  385 | 								lastName: expect.any(String),
+  386 | 							},
+  387 | 						],
+  388 | 					},
+  389 | 				});
+  390 | 			});
+  391 | 
+  392 | 			test('should select multiple user fields: email, firstName, lastName', async () => {
+  393 | 				const response = await ownerAgent
+  394 | 					.get('/users')
+  395 | 					.query('select[]=email&select[]=firstName&select[]=lastName')
+  396 | 					.expect(200);
+  397 | 
+  398 | 				expect(response.body).toEqual({
+  399 | 					data: {
+  400 | 						count: 4,
+  401 | 						items: [
+  402 | 							{
+  403 | 								id: expect.any(String),
+  404 | 								email: expect.any(String),
+  405 | 								firstName: expect.any(String),
+  406 | 								lastName: expect.any(String),
+  407 | 							},
+  408 | 							{
+  409 | 								id: expect.any(String),
+  410 | 								email: expect.any(String),
+  411 | 								firstName: expect.any(String),
+  412 | 								lastName: expect.any(String),
+  413 | 							},
+  414 | 							{
+  415 | 								id: expect.any(String),
+  416 | 								email: expect.any(String),
+  417 | 								firstName: expect.any(String),
+  418 | 								lastName: expect.any(String),
+  419 | 							},
+  420 | 							{
+  421 | 								id: expect.any(String),
+  422 | 								email: expect.any(String),
+  423 | 								firstName: expect.any(String),
+  424 | 								lastName: expect.any(String),
+  425 | 							},
+  426 | 						],
+  427 | 					},
+  428 | 				});
+  429 | 			});
+  430 | 		});
+  431 | 
+  432 | 		describe('take', () => {
+  433 | 			test('should return n users or less, without skip', async () => {
+  434 | 				const response = await ownerAgent.get('/users').query('take=2').expect(200);
+  435 | 
+  436 | 				expect(response.body.data.count).toBe(4);
+  437 | 				expect(response.body.data.items).toHaveLength(2);
+  438 | 
+  439 | 				response.body.data.items.forEach(validateUser);
+  440 | 
+  441 | 				const _response = await ownerAgent.get('/users').query('take=1').expect(200);
+  442 | 
+  443 | 				expect(_response.body.data.items).toHaveLength(1);
+  444 | 
+  445 | 				_response.body.data.items.forEach(validateUser);
+  446 | 			});
+  447 | 
+  448 | 			test('should return n users or less, with skip', async () => {
+  449 | 				const response = await ownerAgent.get('/users').query('take=1&skip=1').expect(200);
+  450 | 
+  451 | 				expect(response.body.data.count).toBe(4);
+  452 | 				expect(response.body.data.items).toHaveLength(1);
+  453 | 
+  454 | 				response.body.data.items.forEach(validateUser);
+  455 | 			});
+  456 | 
+  457 | 			test('should return all users with large enough take', async () => {
+  458 | 				const response = await ownerAgent
+  459 | 					.get('/users')
+  460 | 					.query('take=5&expand[]=projectRelations&sortBy[]=role:desc')
+  461 | 					.expect(200);
+  462 | 
+  463 | 				expect(response.body.data.count).toBe(4);
+  464 | 				expect(response.body.data.items).toHaveLength(4);
+  465 | 
+  466 | 				response.body.data.items.forEach(validateUser);
+  467 | 			});
+  468 | 
+  469 | 			test('should return all users with negative take', async () => {
+  470 | 				const users: User[] = [];
+  471 | 
+  472 | 				for (let i = 0; i < 100; i++) {
+  473 | 					users.push(await createMember());
+  474 | 				}
+  475 | 				const response = await ownerAgent.get('/users').query('take=-1').expect(200);
+  476 | 
+  477 | 				expect(response.body.data.items).toHaveLength(104);
+  478 | 
+  479 | 				response.body.data.items.forEach(validateUser);
+  480 | 
+  481 | 				for (const user of users) {
+  482 | 					await userRepository.delete({ id: user.id });
+  483 | 				}
+  484 | 
+  485 | 				const _response = await ownerAgent.get('/users').query('take=-1').expect(200);
+  486 | 
+  487 | 				expect(_response.body.data.items).toHaveLength(4);
+  488 | 
+  489 | 				_response.body.data.items.forEach(validateUser);
+  490 | 			});
+  491 | 		});
+  492 | 
+  493 | 		describe('auxiliary fields', () => {
+  494 | 			/**
+  495 | 			 * Some list query options require auxiliary fields:
+  496 | 			 *
+  497 | 			 * - `select` with `take` requires `id` (for pagination)
+  498 | 			 */
+  499 | 			test('should support options that require auxiliary fields', async () => {
+  500 | 				const response = await ownerAgent
+  501 | 					.get('/users')
+  502 | 					.query('filter={ "isOwner": true }&select[]=firstName&take=1')
+  503 | 					.expect(200);
+  504 | 
+  505 | 				expect(response.body).toEqual({
+  506 | 					data: {
+  507 | 						count: 1,
+  508 | 						items: [
+  509 | 							{
+  510 | 								id: expect.any(String),
+  511 | 								firstName: expect.any(String),
+  512 | 							},
+  513 | 						],
+  514 | 					},
+  515 | 				});
+  516 | 			});
+  517 | 		});
+  518 | 
+  519 | 		describe('expand', () => {
+  520 | 			test('should expand on team projects', async () => {
+  521 | 				const project = await createTeamProject('Test Project');
+  522 | 				await linkUserToProject(member2, project, 'project:admin');
+  523 | 
+  524 | 				const response = await ownerAgent
+  525 | 					.get('/users')
+  526 | 					.query(
+  527 | 						`filter={ "email": "${member2.email}" }&select[]=firstName&take=1&expand[]=projectRelations&sortBy[]=role:asc`,
+  528 | 					)
+  529 | 					.expect(200);
+  530 | 
+  531 | 				expect(response.body).toEqual({
+  532 | 					data: {
+  533 | 						count: 1,
+  534 | 						items: [
+  535 | 							{
+  536 | 								id: expect.any(String),
+  537 | 								firstName: expect.any(String),
+  538 | 								projectRelations: [
+  539 | 									{
+  540 | 										id: project.id,
+  541 | 										role: 'project:admin',
+  542 | 										name: project.name, // Ensure the project name is included
+  543 | 									},
+  544 | 								],
+  545 | 							},
+  546 | 						],
+  547 | 					},
+  548 | 				});
+  549 | 
+  550 | 				expect(response.body.data.items[0].projectRelations).toHaveLength(1);
+  551 | 			});
+  552 | 
+  553 | 			test('should expand on projects and hide personal projects', async () => {
+  554 | 				const response = await ownerAgent
+  555 | 					.get('/users')
+  556 | 					.query(
+  557 | 						'filter={ "isOwner": true }&select[]=firstName&take=1&expand[]=projectRelations&sortBy[]=role:asc',
+  558 | 					)
+  559 | 					.expect(200);
+  560 | 
+  561 | 				expect(response.body).toEqual({
+  562 | 					data: {
+  563 | 						count: 1,
+  564 | 						items: [
+  565 | 							{
+  566 | 								id: expect.any(String),
+  567 | 								firstName: expect.any(String),
+  568 | 								projectRelations: expect.arrayContaining([]),
+  569 | 							},
+  570 | 						],
+  571 | 					},
+  572 | 				});
+  573 | 
+  574 | 				expect(response.body.data.items[0].projectRelations).toHaveLength(0);
+  575 | 			});
+  576 | 		});
+  577 | 
+  578 | 		describe('inviteAcceptUrl', () => {
+  579 | 			let pendingUser: User;
+  580 | 			beforeAll(async () => {
+  581 | 				pendingUser = await createUser({
+  582 | 					role: { slug: 'global:member' },
+  583 | 					email: 'pending@n8n.io',
+  584 | 					firstName: 'PendingFirstName',
+  585 | 					lastName: 'PendingLastName',
+  586 | 					password: null,
+  587 | 				});
+  588 | 			});
+  589 | 
+  590 | 			afterAll(async () => {
+  591 | 				await userRepository.delete({ id: pendingUser.id });
+  592 | 			});
+  593 | 
+  594 | 			test('should include inviteAcceptUrl for pending users', async () => {
+  595 | 				const response = await ownerAgent.get('/users').expect(200);
+  596 | 
+  597 | 				const responseData = response.body.data as {
+  598 | 					count: number;
+  599 | 					items: PublicUser[];
+  600 | 				};
+  601 | 
+  602 | 				const pendingUserInResponse = responseData.items.find((user) => user.id === pendingUser.id);
+  603 | 
+  604 | 				expect(pendingUserInResponse).toBeDefined();
+  605 | 				expect(pendingUserInResponse!.inviteAcceptUrl).toBeDefined();
+  606 | 				expect(pendingUserInResponse!.inviteAcceptUrl).toMatch(
+  607 | 					new RegExp(`/signup\\?inviterId=${owner.id}&inviteeId=${pendingUser.id}`),
+  608 | 				);
+  609 | 
+  610 | 				const nonPendingUser = responseData.items.find((user) => user.id === member1.id);
+  611 | 
+  612 | 				expect(nonPendingUser).toBeDefined();
+  613 | 				expect(nonPendingUser!.isPending).toBe(false);
+  614 | 				expect(nonPendingUser!.inviteAcceptUrl).toBeUndefined();
+  615 | 			});
+  616 | 
+  617 | 			test('should not include inviteAcceptUrl for pending users, if member requests it', async () => {
+  618 | 				const response = await memberAgent.get('/users').expect(200);
+  619 | 
+  620 | 				const responseData = response.body.data as {
+  621 | 					count: number;
+  622 | 					items: PublicUser[];
+  623 | 				};
+  624 | 
+  625 | 				const pendingUserInResponse = responseData.items.find((user) => user.id === pendingUser.id);
+  626 | 
+  627 | 				expect(pendingUserInResponse).toBeDefined();
+  628 | 				expect(pendingUserInResponse!.inviteAcceptUrl).not.toBeDefined();
+  629 | 
+  630 | 				const nonPendingUser = responseData.items.find((user) => user.id === member1.id);
+  631 | 
+  632 | 				expect(nonPendingUser).toBeDefined();
+  633 | 				expect(nonPendingUser!.inviteAcceptUrl).toBeUndefined();
+  634 | 			});
+  635 | 		});
+  636 | 
+  637 | 		describe('sortBy', () => {
+  638 | 			test('should sort by role:asc', async () => {
+  639 | 				const response = await ownerAgent.get('/users').query('sortBy[]=role:asc').expect(200);
+  640 | 
+  641 | 				expect(response.body.data.items).toHaveLength(4);
+  642 | 				expect(response.body.data.items[0].role).toBe('global:owner');
+  643 | 				expect(response.body.data.items[1].role).toBe('global:admin');
+  644 | 				expect(response.body.data.items[2].role).toBe('global:member');
+  645 | 				expect(response.body.data.items[3].role).toBe('global:member');
+  646 | 			});
+  647 | 
+  648 | 			test('should sort by role:desc', async () => {
+  649 | 				const response = await ownerAgent.get('/users').query('sortBy[]=role:desc').expect(200);
+  650 | 
+  651 | 				expect(response.body.data.items).toHaveLength(4);
+  652 | 				expect(response.body.data.items[0].role).toBe('global:member');
+  653 | 				expect(response.body.data.items[1].role).toBe('global:member');
+  654 | 				expect(response.body.data.items[2].role).toBe('global:admin');
+  655 | 				expect(response.body.data.items[3].role).toBe('global:owner');
+  656 | 			});
+  657 | 
+  658 | 			test('should sort by firstName:asc', async () => {
+  659 | 				const response = await ownerAgent.get('/users').query('sortBy[]=firstName:asc').expect(200);
+  660 | 
+  661 | 				expect(response.body.data.items).toHaveLength(4);
+  662 | 				expect(response.body.data.items[0].firstName).toBe('AdminFirstName');
+  663 | 				expect(response.body.data.items[1].firstName).toBe('Member1FirstName');
+  664 | 				expect(response.body.data.items[2].firstName).toBe('Member2FirstName');
+  665 | 				expect(response.body.data.items[3].firstName).toBe('OwnerFirstName');
+  666 | 			});
+  667 | 
+  668 | 			test('should sort by firstName:desc', async () => {
+  669 | 				const response = await ownerAgent
+  670 | 					.get('/users')
+  671 | 					.query('sortBy[]=firstName:desc')
+  672 | 					.expect(200);
+  673 | 
+  674 | 				expect(response.body.data.items).toHaveLength(4);
+  675 | 				expect(response.body.data.items[0].firstName).toBe('OwnerFirstName');
+  676 | 				expect(response.body.data.items[1].firstName).toBe('Member2FirstName');
+  677 | 				expect(response.body.data.items[2].firstName).toBe('Member1FirstName');
+  678 | 				expect(response.body.data.items[3].firstName).toBe('AdminFirstName');
+  679 | 			});
+  680 | 
+  681 | 			test('should sort by lastName:asc', async () => {
+  682 | 				const response = await ownerAgent.get('/users').query('sortBy[]=lastName:asc').expect(200);
+  683 | 
+  684 | 				expect(response.body.data.items).toHaveLength(4);
+  685 | 				expect(response.body.data.items[0].lastName).toBe('AdminLastName');
+  686 | 				expect(response.body.data.items[1].lastName).toBe('Member1LastName');
+  687 | 				expect(response.body.data.items[2].lastName).toBe('Member2LastName');
+  688 | 				expect(response.body.data.items[3].lastName).toBe('OwnerLastName');
+  689 | 			});
+  690 | 
+  691 | 			test('should sort by lastName:desc', async () => {
+  692 | 				const response = await ownerAgent.get('/users').query('sortBy[]=lastName:desc').expect(200);
+  693 | 
+  694 | 				expect(response.body.data.items).toHaveLength(4);
+  695 | 				expect(response.body.data.items[0].lastName).toBe('OwnerLastName');
+  696 | 				expect(response.body.data.items[1].lastName).toBe('Member2LastName');
+  697 | 				expect(response.body.data.items[2].lastName).toBe('Member1LastName');
+  698 | 				expect(response.body.data.items[3].lastName).toBe('AdminLastName');
+  699 | 			});
+  700 | 
+  701 | 			test('should sort by mfaEnabled:asc', async () => {
+  702 | 				const response = await ownerAgent
+  703 | 					.get('/users')
+  704 | 					.query('sortBy[]=mfaEnabled:asc')
+  705 | 					.expect(200);
+  706 | 
+  707 | 				expect(response.body.data.items).toHaveLength(4);
+  708 | 				expect(response.body.data.items[0].mfaEnabled).toBe(false);
+  709 | 				expect(response.body.data.items[1].mfaEnabled).toBe(false);
+  710 | 				expect(response.body.data.items[2].mfaEnabled).toBe(true);
+  711 | 				expect(response.body.data.items[3].mfaEnabled).toBe(true);
+  712 | 			});
+  713 | 
+  714 | 			test('should sort by mfaEnabled:desc', async () => {
+  715 | 				const response = await ownerAgent
+  716 | 					.get('/users')
+  717 | 					.query('sortBy[]=mfaEnabled:desc')
+  718 | 					.expect(200);
+  719 | 
+  720 | 				expect(response.body.data.items).toHaveLength(4);
+  721 | 				expect(response.body.data.items[0].mfaEnabled).toBe(true);
+  722 | 				expect(response.body.data.items[1].mfaEnabled).toBe(true);
+  723 | 				expect(response.body.data.items[2].mfaEnabled).toBe(false);
+  724 | 				expect(response.body.data.items[3].mfaEnabled).toBe(false);
+  725 | 			});
+  726 | 
+  727 | 			test('should sort by firstName and lastName combined', async () => {
+  728 | 				const user1 = await createUser({
+  729 | 					role: { slug: 'global:member' },
+  730 | 					email: 'memberz1@n8n.io',
+  731 | 					firstName: 'ZZZFirstName',
+  732 | 					lastName: 'ZZZLastName',
+  733 | 				});
+  734 | 
+  735 | 				const user2 = await createUser({
+  736 | 					role: { slug: 'global:member' },
+  737 | 					email: 'memberz2@n8n.io',
+  738 | 					firstName: 'ZZZFirstName',
+  739 | 					lastName: 'ZZYLastName',
+  740 | 				});
+  741 | 
+  742 | 				const response = await ownerAgent
+  743 | 					.get('/users')
+  744 | 					.query('sortBy[]=firstName:desc&sortBy[]=lastName:desc')
+  745 | 					.expect(200);
+  746 | 
+  747 | 				expect(response.body.data.items).toHaveLength(6);
+  748 | 				expect(response.body.data.items[0].id).toBe(user1.id);
+  749 | 				expect(response.body.data.items[1].id).toBe(user2.id);
+  750 | 				expect(response.body.data.items[2].lastName).toBe('OwnerLastName');
+  751 | 				expect(response.body.data.items[3].lastName).toBe('Member2LastName');
+  752 | 				expect(response.body.data.items[4].lastName).toBe('Member1LastName');
+  753 | 				expect(response.body.data.items[5].lastName).toBe('AdminLastName');
+  754 | 
+  755 | 				const response1 = await ownerAgent
+  756 | 					.get('/users')
+  757 | 					.query('sortBy[]=firstName:asc&sortBy[]=lastName:asc')
+  758 | 					.expect(200);
+  759 | 
+  760 | 				expect(response1.body.data.items).toHaveLength(6);
+  761 | 				expect(response1.body.data.items[5].id).toBe(user1.id);
+  762 | 				expect(response1.body.data.items[4].id).toBe(user2.id);
+  763 | 				expect(response1.body.data.items[3].lastName).toBe('OwnerLastName');
+  764 | 				expect(response1.body.data.items[2].lastName).toBe('Member2LastName');
+  765 | 				expect(response1.body.data.items[1].lastName).toBe('Member1LastName');
+  766 | 				expect(response1.body.data.items[0].lastName).toBe('AdminLastName');
+  767 | 
+  768 | 				await userRepository.delete({ id: user1.id });
+  769 | 				await userRepository.delete({ id: user2.id });
+  770 | 			});
+  771 | 		});
+  772 | 
+  773 | 		describe('field restrictions based on user:create scope', () => {
+  774 | 			test('should return limited fields for members without user:create scope', async () => {
+  775 | 				const response = await memberAgent.get('/users').expect(200);
+  776 | 
+  777 | 				const users = response.body.data.items;
+  778 | 
+  779 | 				expect(users).toBeInstanceOf(Array);
+  780 | 
+  781 | 				// Verify that sensitive/admin fields are NOT present for members
+  782 | 				users.forEach((user: any) => {
+  783 | 					// Basic fields should be present
+  784 | 					expect(user).toHaveProperty('id');
+  785 | 
+  786 | 					if (user.id !== member1.id) {
+  787 | 						// Admin-only fields should NOT be present
+  788 | 						expect(user).not.toHaveProperty('mfaEnabled');
+  789 | 						expect(user).not.toHaveProperty('settings');
+  790 | 						expect(user).not.toHaveProperty('personalizationAnswers');
+  791 | 						expect(user).not.toHaveProperty('inviteAcceptUrl');
+  792 | 						expect(user).not.toHaveProperty('lastActiveAt');
+  793 | 						expect(user).not.toHaveProperty('isOwner');
+  794 | 						expect(user).not.toHaveProperty('signInType');
+  795 | 						expect(user).not.toHaveProperty('projectRelations');
+  796 | 					} else {
+  797 | 						// Admin-only fields should be present for own user
+  798 | 						expect(user).toHaveProperty('mfaEnabled');
+  799 | 						expect(user).toHaveProperty('settings');
+  800 | 						expect(user).toHaveProperty('personalizationAnswers');
+  801 | 						expect(user).toHaveProperty('lastActiveAt');
+  802 | 						expect(user).toHaveProperty('isOwner');
+  803 | 						expect(user).toHaveProperty('signInType');
+  804 | 					}
+  805 | 				});
+  806 | 			});
+  807 | 
+  808 | 			test('should return full fields for owners/admins with user:create scope', async () => {
+  809 | 				const response = await ownerAgent.get('/users').expect(200);
+  810 | 
+  811 | 				const users = response.body.data.items;
+  812 | 
+  813 | 				expect(users).toBeInstanceOf(Array);
+  814 | 
+  815 | 				// Verify that admin fields ARE present for owners
+  816 | 				const userWithMfa = users.find((u: any) => u.email === 'member1@n8n.io');
+  817 | 				expect(userWithMfa).toHaveProperty('mfaEnabled', true);
+  818 | 				expect(userWithMfa).toHaveProperty('isOwner');
+  819 | 				expect(userWithMfa).toHaveProperty('signInType');
+  820 | 			});
+  821 | 		});
+  822 | 	});
+  823 | });
+  824 | 
+  825 | describe('GET /users/:id/password-reset-link', () => {
+  826 | 	let owner: User;
+  827 | 	let admin: User;
+  828 | 	let member: User;
+  829 | 
+  830 | 	beforeAll(async () => {
+  831 | 		await testDb.truncate(['User']);
+  832 | 
+  833 | 		[owner, admin, member] = await Promise.all([createOwner(), createAdmin(), createMember()]);
+  834 | 	});
+  835 | 
+  836 | 	it('should allow owners to generate password reset links for admins and members', async () => {
+  837 | 		const ownerAgent = testServer.authAgentFor(owner);
+  838 | 		await ownerAgent.get(`/users/${owner.id}/password-reset-link`).expect(200);
+  839 | 		await ownerAgent.get(`/users/${admin.id}/password-reset-link`).expect(200);
+  840 | 		await ownerAgent.get(`/users/${member.id}/password-reset-link`).expect(200);
+  841 | 	});
+  842 | 
+  843 | 	it('should allow admins to generate password reset links for admins and members, but not owners', async () => {
+  844 | 		const adminAgent = testServer.authAgentFor(admin);
+  845 | 		await adminAgent.get(`/users/${owner.id}/password-reset-link`).expect(403);
+  846 | 		await adminAgent.get(`/users/${admin.id}/password-reset-link`).expect(200);
+  847 | 		await adminAgent.get(`/users/${member.id}/password-reset-link`).expect(200);
+  848 | 	});
+  849 | 
+  850 | 	it('should not allow members to generate password reset links for anyone', async () => {
+  851 | 		const memberAgent = testServer.authAgentFor(member);
+  852 | 		await memberAgent.get(`/users/${owner.id}/password-reset-link`).expect(403);
+  853 | 		await memberAgent.get(`/users/${admin.id}/password-reset-link`).expect(403);
+  854 | 		await memberAgent.get(`/users/${member.id}/password-reset-link`).expect(403);
+  855 | 	});
+  856 | });
+  857 | 
+  858 | describe('DELETE /users/:id', () => {
+  859 | 	let owner: User;
+  860 | 	let ownerAgent: SuperAgentTest;
+  861 | 
+  862 | 	beforeAll(async () => {
+  863 | 		await testDb.truncate(['User']);
+  864 | 
+  865 | 		owner = await createOwner();
+  866 | 		ownerAgent = testServer.authAgentFor(owner);
+  867 | 	});
+  868 | 
+  869 | 	test('should delete user and their resources', async () => {
+  870 | 		//
+  871 | 		// ARRANGE
+  872 | 		//
+  873 | 		// @TODO: Include active workflow and check whether webhook has been removed
+  874 | 
+  875 | 		const member = await createMember();
+  876 | 		const memberPersonalProject = await getPersonalProject(member);
+  877 | 
+  878 | 		// stays untouched
+  879 | 		const teamProject = await createTeamProject();
+  880 | 		// will be deleted
+  881 | 		await linkUserToProject(member, teamProject, 'project:admin');
+  882 | 
+  883 | 		const [savedWorkflow, savedCredential, teamWorkflow, teamCredential] = await Promise.all([
+  884 | 			// personal resource -> deleted
+  885 | 			createWorkflow({}, member),
+  886 | 			saveCredential(randomCredentialPayload(), {
+  887 | 				user: member,
+  888 | 				role: 'credential:owner',
+  889 | 			}),
+  890 | 			// resources in a team project -> untouched
+  891 | 			createWorkflow({}, teamProject),
+  892 | 			saveCredential(randomCredentialPayload(), {
+  893 | 				project: teamProject,
+  894 | 				role: 'credential:owner',
+  895 | 			}),
+  896 | 		]);
+  897 | 
+  898 | 		//
+  899 | 		// ACT
+  900 | 		//
+  901 | 		await ownerAgent.delete(`/users/${member.id}`).expect(200, SUCCESS_RESPONSE_BODY);
+  902 | 
+  903 | 		//
+  904 | 		// ASSERT
+  905 | 		//
+  906 | 		const userRepository = Container.get(UserRepository);
+  907 | 		const projectRepository = Container.get(ProjectRepository);
+  908 | 		const projectRelationRepository = Container.get(ProjectRelationRepository);
+  909 | 		const sharedWorkflowRepository = Container.get(SharedWorkflowRepository);
+  910 | 		const sharedCredentialsRepository = Container.get(SharedCredentialsRepository);
+  911 | 
+  912 | 		await Promise.all([
+  913 | 			// user, their personal project and their relationship to the team project is gone
+  914 | 			expect(userRepository.findOneBy({ id: member.id })).resolves.toBeNull(),
+  915 | 			expect(projectRepository.findOneBy({ id: memberPersonalProject.id })).resolves.toBeNull(),
+  916 | 			expect(
+  917 | 				projectRelationRepository.findOneBy({ userId: member.id, projectId: teamProject.id }),
+  918 | 			).resolves.toBeNull(),
+  919 | 
+  920 | 			// their personal workflows and and credentials are gone
+  921 | 			expect(
+  922 | 				sharedWorkflowRepository.findOneBy({
+  923 | 					workflowId: savedWorkflow.id,
+  924 | 					projectId: memberPersonalProject.id,
+  925 | 				}),
+  926 | 			).resolves.toBeNull(),
+  927 | 			expect(
+  928 | 				sharedCredentialsRepository.findOneBy({
+  929 | 					credentialsId: savedCredential.id,
+  930 | 					projectId: memberPersonalProject.id,
+  931 | 				}),
+  932 | 			).resolves.toBeNull(),
+  933 | 
+  934 | 			// team workflows and credentials are untouched
+  935 | 			expect(
+  936 | 				sharedWorkflowRepository.findOneBy({
+  937 | 					workflowId: teamWorkflow.id,
+  938 | 					projectId: teamProject.id,
+  939 | 					role: 'workflow:owner',
+  940 | 				}),
+  941 | 			).resolves.not.toBeNull(),
+  942 | 			expect(
+  943 | 				sharedCredentialsRepository.findOneBy({
+  944 | 					credentialsId: teamCredential.id,
+  945 | 					projectId: teamProject.id,
+  946 | 					role: 'credential:owner',
+  947 | 				}),
+  948 | 			).resolves.not.toBeNull(),
+  949 | 		]);
+  950 | 
+  951 | 		const user = await Container.get(UserRepository).findOneBy({ id: member.id });
+  952 | 		const sharedWorkflow = await Container.get(SharedWorkflowRepository).findOne({
+  953 | 			where: { projectId: memberPersonalProject.id, role: 'workflow:owner' },
+  954 | 		});
+  955 | 		const sharedCredential = await Container.get(SharedCredentialsRepository).findOne({
+  956 | 			where: { projectId: memberPersonalProject.id, role: 'credential:owner' },
+  957 | 		});
+  958 | 		const workflow = await getWorkflowById(savedWorkflow.id);
+  959 | 		const credential = await getCredentialById(savedCredential.id);
+  960 | 
+  961 | 		expect(user).toBeNull();
+  962 | 		expect(sharedWorkflow).toBeNull();
+  963 | 		expect(sharedCredential).toBeNull();
+  964 | 		expect(workflow).toBeNull();
+  965 | 		expect(credential).toBeNull();
+  966 | 	});
+  967 | 
+  968 | 	test('should delete user and team relations and transfer their personal resources to user', async () => {
+  969 | 		//
+  970 | 		// ARRANGE
+  971 | 		//
+  972 | 		const [member, transferee, otherMember] = await Promise.all([
+  973 | 			createMember(),
+  974 | 			createMember(),
+  975 | 			createMember(),
+  976 | 		]);
+  977 | 
+  978 | 		// stays untouched
+  979 | 		const teamProject = await createTeamProject();
+  980 | 		await Promise.all([
+  981 | 			// will be deleted
+  982 | 			linkUserToProject(member, teamProject, 'project:admin'),
+  983 | 
+  984 | 			// stays untouched
+  985 | 			linkUserToProject(transferee, teamProject, 'project:editor'),
+  986 | 		]);
+  987 | 
+  988 | 		const [
+  989 | 			ownedWorkflow,
+  990 | 			ownedCredential,
+  991 | 			teamWorkflow,
+  992 | 			teamCredential,
+  993 | 			sharedByOtherMemberWorkflow,
+  994 | 			sharedByOtherMemberCredential,
+  995 | 			sharedByTransfereeWorkflow,
+  996 | 			sharedByTransfereeCredential,
+  997 | 		] = await Promise.all([
+  998 | 			// personal resource
+  999 | 			// -> transferred to transferee's personal project
+ 1000 | 			createWorkflow({}, member),
+ 1001 | 			saveCredential(randomCredentialPayload(), {
+ 1002 | 				user: member,
+ 1003 | 				role: 'credential:owner',
+ 1004 | 			}),
+ 1005 | 
+ 1006 | 			// resources in a team project
+ 1007 | 			// -> untouched
+ 1008 | 			createWorkflow({}, teamProject),
+ 1009 | 			saveCredential(randomCredentialPayload(), {
+ 1010 | 				project: teamProject,
+ 1011 | 				role: 'credential:owner',
+ 1012 | 			}),
+ 1013 | 
+ 1014 | 			// credential and workflow that are shared with the user to delete
+ 1015 | 			// -> transferred to transferee's personal project
+ 1016 | 			createWorkflow({}, otherMember),
+ 1017 | 			saveCredential(randomCredentialPayload(), {
+ 1018 | 				user: otherMember,
+ 1019 | 				role: 'credential:owner',
+ 1020 | 			}),
+ 1021 | 
+ 1022 | 			// credential and workflow that are shared with the user to delete but owned by the transferee
+ 1023 | 			// -> not transferred but deleted
+ 1024 | 			createWorkflow({}, transferee),
+ 1025 | 			saveCredential(randomCredentialPayload(), {
+ 1026 | 				user: transferee,
+ 1027 | 				role: 'credential:owner',
+ 1028 | 			}),
+ 1029 | 		]);
+ 1030 | 
+ 1031 | 		await Promise.all([
+ 1032 | 			shareWorkflowWithUsers(sharedByOtherMemberWorkflow, [member]),
+ 1033 | 			shareCredentialWithUsers(sharedByOtherMemberCredential, [member]),
+ 1034 | 
+ 1035 | 			shareWorkflowWithUsers(sharedByTransfereeWorkflow, [member]),
+ 1036 | 			shareCredentialWithUsers(sharedByTransfereeCredential, [member]),
+ 1037 | 		]);
+ 1038 | 
+ 1039 | 		const [memberPersonalProject, transfereePersonalProject] = await Promise.all([
+ 1040 | 			getPersonalProject(member),
+ 1041 | 			getPersonalProject(transferee),
+ 1042 | 		]);
+ 1043 | 
+ 1044 | 		await Promise.all([
+ 1045 | 			createFolder(memberPersonalProject, { name: 'folder1' }),
+ 1046 | 			createFolder(memberPersonalProject, { name: 'folder2' }),
+ 1047 | 			createFolder(transfereePersonalProject, { name: 'folder3' }),
+ 1048 | 			createFolder(transfereePersonalProject, { name: 'folder1' }),
+ 1049 | 		]);
+ 1050 | 
+ 1051 | 		const deleteSpy = jest.spyOn(Container.get(CacheService), 'deleteMany');
+ 1052 | 
+ 1053 | 		//
+ 1054 | 		// ACT
+ 1055 | 		//
+ 1056 | 		await ownerAgent
+ 1057 | 			.delete(`/users/${member.id}`)
+ 1058 | 			.query({ transferId: transfereePersonalProject.id })
+ 1059 | 			.expect(200);
+ 1060 | 
+ 1061 | 		//
+ 1062 | 		// ASSERT
+ 1063 | 		//
+ 1064 | 
+ 1065 | 		expect(deleteSpy).toBeCalledWith(
+ 1066 | 			expect.arrayContaining([
+ 1067 | 				`credential-can-use-secrets:${sharedByTransfereeCredential.id}`,
+ 1068 | 				`credential-can-use-secrets:${ownedCredential.id}`,
+ 1069 | 			]),
+ 1070 | 		);
+ 1071 | 		deleteSpy.mockClear();
+ 1072 | 
+ 1073 | 		const userRepository = Container.get(UserRepository);
+ 1074 | 		const projectRepository = Container.get(ProjectRepository);
+ 1075 | 		const projectRelationRepository = Container.get(ProjectRelationRepository);
+ 1076 | 		const sharedWorkflowRepository = Container.get(SharedWorkflowRepository);
+ 1077 | 		const sharedCredentialsRepository = Container.get(SharedCredentialsRepository);
+ 1078 | 		const folderRepository = Container.get(FolderRepository);
+ 1079 | 
+ 1080 | 		await Promise.all([
+ 1081 | 			// user, their personal project and their relationship to the team project is gone
+ 1082 | 			expect(userRepository.findOneBy({ id: member.id })).resolves.toBeNull(),
+ 1083 | 			expect(projectRepository.findOneBy({ id: memberPersonalProject.id })).resolves.toBeNull(),
+ 1084 | 			expect(
+ 1085 | 				projectRelationRepository.findOneBy({
+ 1086 | 					projectId: teamProject.id,
+ 1087 | 					userId: member.id,
+ 1088 | 				}),
+ 1089 | 			).resolves.toBeNull(),
+ 1090 | 
+ 1091 | 			// their owned workflow and credential are transferred to the transferee
+ 1092 | 			expect(
+ 1093 | 				sharedWorkflowRepository.findOneBy({
+ 1094 | 					workflowId: ownedWorkflow.id,
+ 1095 | 					projectId: transfereePersonalProject.id,
+ 1096 | 					role: 'workflow:owner',
+ 1097 | 				}),
+ 1098 | 			).resolves.not.toBeNull,
+ 1099 | 			expect(
+ 1100 | 				sharedCredentialsRepository.findOneBy({
+ 1101 | 					credentialsId: ownedCredential.id,
+ 1102 | 					projectId: transfereePersonalProject.id,
+ 1103 | 					role: 'credential:owner',
+ 1104 | 				}),
+ 1105 | 			).resolves.not.toBeNull(),
+ 1106 | 
+ 1107 | 			// the credential and workflow shared with them by another member is now shared with the transferee
+ 1108 | 			expect(
+ 1109 | 				sharedWorkflowRepository.findOneBy({
+ 1110 | 					workflowId: sharedByOtherMemberWorkflow.id,
+ 1111 | 					projectId: transfereePersonalProject.id,
+ 1112 | 					role: 'workflow:editor',
+ 1113 | 				}),
+ 1114 | 			).resolves.not.toBeNull(),
+ 1115 | 			expect(
+ 1116 | 				sharedCredentialsRepository.findOneBy({
+ 1117 | 					credentialsId: sharedByOtherMemberCredential.id,
+ 1118 | 					projectId: transfereePersonalProject.id,
+ 1119 | 					role: 'credential:user',
+ 1120 | 				}),
+ 1121 | 			),
+ 1122 | 
+ 1123 | 			// the transferee is still owner of the workflow and credential they shared with the user to delete
+ 1124 | 			expect(
+ 1125 | 				sharedWorkflowRepository.findOneBy({
+ 1126 | 					workflowId: sharedByTransfereeWorkflow.id,
+ 1127 | 					projectId: transfereePersonalProject.id,
+ 1128 | 					role: 'workflow:owner',
+ 1129 | 				}),
+ 1130 | 			).resolves.not.toBeNull(),
+ 1131 | 			expect(
+ 1132 | 				sharedCredentialsRepository.findOneBy({
+ 1133 | 					credentialsId: sharedByTransfereeCredential.id,
+ 1134 | 					projectId: transfereePersonalProject.id,
+ 1135 | 					role: 'credential:owner',
+ 1136 | 				}),
+ 1137 | 			).resolves.not.toBeNull(),
+ 1138 | 
+ 1139 | 			// the transferee's relationship to the team project is unchanged
+ 1140 | 			expect(
+ 1141 | 				projectRepository.findOneBy({
+ 1142 | 					id: teamProject.id,
+ 1143 | 					projectRelations: {
+ 1144 | 						userId: transferee.id,
+ 1145 | 						role: { slug: 'project:editor' },
+ 1146 | 					},
+ 1147 | 				}),
+ 1148 | 			).resolves.not.toBeNull(),
+ 1149 | 
+ 1150 | 			// the sharing of the team workflow is unchanged
+ 1151 | 			expect(
+ 1152 | 				sharedWorkflowRepository.findOneBy({
+ 1153 | 					workflowId: teamWorkflow.id,
+ 1154 | 					projectId: teamProject.id,
+ 1155 | 					role: 'workflow:owner',
+ 1156 | 				}),
+ 1157 | 			).resolves.not.toBeNull(),
+ 1158 | 
+ 1159 | 			// the sharing of the team credential is unchanged
+ 1160 | 			expect(
+ 1161 | 				sharedCredentialsRepository.findOneBy({
+ 1162 | 					credentialsId: teamCredential.id,
+ 1163 | 					projectId: teamProject.id,
+ 1164 | 					role: 'credential:owner',
+ 1165 | 				}),
+ 1166 | 			).resolves.not.toBeNull(),
+ 1167 | 		]);
+ 1168 | 
+ 1169 | 		// Assert that the folders have been transferred
+ 1170 | 
+ 1171 | 		const transfereeFolders = await folderRepository.findBy({
+ 1172 | 			homeProject: { id: transfereePersonalProject.id },
+ 1173 | 		});
+ 1174 | 
+ 1175 | 		const deletedUserFolders = await folderRepository.findBy({
+ 1176 | 			homeProject: { id: memberPersonalProject.id },
+ 1177 | 		});
+ 1178 | 
+ 1179 | 		expect(transfereeFolders).toHaveLength(4);
+ 1180 | 		expect(transfereeFolders.map((folder) => folder.name)).toEqual(
+ 1181 | 			expect.arrayContaining(['folder1', 'folder2', 'folder3', 'folder1']),
+ 1182 | 		);
+ 1183 | 
+ 1184 | 		expect(deletedUserFolders).toHaveLength(0);
+ 1185 | 	});
+ 1186 | 
+ 1187 | 	test('should delete user and transfer their personal resources to team project', async () => {
+ 1188 | 		//
+ 1189 | 		// ARRANGE
+ 1190 | 		//
+ 1191 | 		const memberToDelete = await createMember();
+ 1192 | 
+ 1193 | 		const teamProject = await createTeamProject('test project', owner);
+ 1194 | 
+ 1195 | 		const memberPersonalProject = await getPersonalProject(memberToDelete);
+ 1196 | 
+ 1197 | 		const memberToDeleteWorkflow = await createWorkflow({ name: 'workflow1' }, memberToDelete);
+ 1198 | 		const memberToDeleteCredential = await saveCredential(randomCredentialPayload(), {
+ 1199 | 			user: memberToDelete,
+ 1200 | 			role: 'credential:owner',
+ 1201 | 		});
+ 1202 | 
+ 1203 | 		await Promise.all([
+ 1204 | 			createFolder(memberPersonalProject, { name: 'folder1' }),
+ 1205 | 			createFolder(memberPersonalProject, { name: 'folder2' }),
+ 1206 | 			createFolder(teamProject, { name: 'folder3' }),
+ 1207 | 			createFolder(teamProject, { name: 'folder1' }),
+ 1208 | 		]);
+ 1209 | 
+ 1210 | 		const deleteSpy = jest.spyOn(Container.get(CacheService), 'deleteMany');
+ 1211 | 
+ 1212 | 		//
+ 1213 | 		// ACT
+ 1214 | 		//
+ 1215 | 		await ownerAgent
+ 1216 | 			.delete(`/users/${memberToDelete.id}`)
+ 1217 | 			.query({ transferId: teamProject.id })
+ 1218 | 			.expect(200);
+ 1219 | 
+ 1220 | 		//
+ 1221 | 		// ASSERT
+ 1222 | 		//
+ 1223 | 
+ 1224 | 		deleteSpy.mockClear();
+ 1225 | 
+ 1226 | 		const sharedWorkflowRepository = Container.get(SharedWorkflowRepository);
+ 1227 | 		const sharedCredentialRepository = Container.get(SharedCredentialsRepository);
+ 1228 | 		const folderRepository = Container.get(FolderRepository);
+ 1229 | 		const userRepository = Container.get(UserRepository);
+ 1230 | 
+ 1231 | 		// assert member has been deleted
+ 1232 | 		const user = await userRepository.findOneBy({ id: memberToDelete.id });
+ 1233 | 		expect(user).toBeNull();
+ 1234 | 
+ 1235 | 		// assert the workflow has been transferred
+ 1236 | 		const memberToDeleteWorkflowProjectOwner =
+ 1237 | 			await sharedWorkflowRepository.getWorkflowOwningProject(memberToDeleteWorkflow.id);
+ 1238 | 
+ 1239 | 		expect(memberToDeleteWorkflowProjectOwner?.id).toBe(teamProject.id);
+ 1240 | 
+ 1241 | 		// assert the credential has been transferred
+ 1242 | 		const memberToDeleteCredentialProjectOwner =
+ 1243 | 			await sharedCredentialRepository.findCredentialOwningProject(memberToDeleteCredential.id);
+ 1244 | 
+ 1245 | 		expect(memberToDeleteCredentialProjectOwner?.id).toBe(teamProject.id);
+ 1246 | 
+ 1247 | 		// assert that the folders have been transferred
+ 1248 | 		const transfereeFolders = await folderRepository.findBy({
+ 1249 | 			homeProject: { id: teamProject.id },
+ 1250 | 		});
+ 1251 | 
+ 1252 | 		const deletedUserFolders = await folderRepository.findBy({
+ 1253 | 			homeProject: { id: memberPersonalProject.id },
+ 1254 | 		});
+ 1255 | 
+ 1256 | 		expect(transfereeFolders).toHaveLength(4);
+ 1257 | 		expect(transfereeFolders.map((folder) => folder.name)).toEqual(
+ 1258 | 			expect.arrayContaining(['folder1', 'folder2', 'folder3', 'folder1']),
+ 1259 | 		);
+ 1260 | 
+ 1261 | 		expect(deletedUserFolders).toHaveLength(0);
+ 1262 | 	});
+ 1263 | 
+ 1264 | 	test('should fail to delete self', async () => {
+ 1265 | 		await ownerAgent.delete(`/users/${owner.id}`).expect(400);
+ 1266 | 
+ 1267 | 		const user = await getUserById(owner.id);
+ 1268 | 
+ 1269 | 		expect(user).toBeDefined();
+ 1270 | 	});
+ 1271 | 
+ 1272 | 	test('should fail to delete the instance owner', async () => {
+ 1273 | 		const admin = await createAdmin();
+ 1274 | 		const adminAgent = testServer.authAgentFor(admin);
+ 1275 | 		await adminAgent.delete(`/users/${owner.id}`).expect(403);
+ 1276 | 
+ 1277 | 		const user = await getUserById(owner.id);
+ 1278 | 		expect(user).toBeDefined();
+ 1279 | 	});
+ 1280 | 
+ 1281 | 	test('should fail to delete a user that does not exist', async () => {
+ 1282 | 		await ownerAgent.delete(`/users/${uuid()}`).query({ transferId: '' }).expect(404);
+ 1283 | 	});
+ 1284 | 
+ 1285 | 	test('should fail to transfer to a project that does not exist', async () => {
+ 1286 | 		const member = await createMember();
+ 1287 | 
+ 1288 | 		await ownerAgent.delete(`/users/${member.id}`).query({ transferId: 'foobar' }).expect(404);
+ 1289 | 
+ 1290 | 		const user = await Container.get(UserRepository).findOneBy({ id: member.id });
+ 1291 | 
+ 1292 | 		expect(user).toBeDefined();
+ 1293 | 	});
+ 1294 | 
+ 1295 | 	test('should fail to delete if user to delete is transferee', async () => {
+ 1296 | 		const member = await createMember();
+ 1297 | 		const personalProject = await getPersonalProject(member);
+ 1298 | 
+ 1299 | 		await ownerAgent
+ 1300 | 			.delete(`/users/${member.id}`)
+ 1301 | 			.query({ transferId: personalProject.id })
+ 1302 | 			.expect(400);
+ 1303 | 
+ 1304 | 		const user = await Container.get(UserRepository).findOneBy({ id: member.id });
+ 1305 | 
+ 1306 | 		expect(user).toBeDefined();
+ 1307 | 	});
+ 1308 | });
+ 1309 | 
+ 1310 | describe('PATCH /users/:id/role', () => {
+ 1311 | 	let owner: User;
+ 1312 | 	let admin: User;
+ 1313 | 	let otherAdmin: User;
+ 1314 | 	let member: User;
+ 1315 | 	let otherMember: User;
+ 1316 | 
+ 1317 | 	let ownerAgent: SuperAgentTest;
+ 1318 | 	let adminAgent: SuperAgentTest;
+ 1319 | 	let memberAgent: SuperAgentTest;
+ 1320 | 	let authlessAgent: SuperAgentTest;
+ 1321 | 
+ 1322 | 	const { NO_ADMIN_ON_OWNER, NO_USER, NO_OWNER_ON_OWNER } =
+ 1323 | 		UsersController.ERROR_MESSAGES.CHANGE_ROLE;
+ 1324 | 
+ 1325 | 	beforeAll(async () => {
+ 1326 | 		await testDb.truncate(['User']);
+ 1327 | 
+ 1328 | 		[owner, admin, otherAdmin, member, otherMember] = await Promise.all([
+ 1329 | 			await createOwner(),
+ 1330 | 			await createAdmin(),
+ 1331 | 			await createAdmin(),
+ 1332 | 			await createMember(),
+ 1333 | 			await createMember(),
+ 1334 | 		]);
+ 1335 | 
+ 1336 | 		ownerAgent = testServer.authAgentFor(owner);
+ 1337 | 		adminAgent = testServer.authAgentFor(admin);
+ 1338 | 		memberAgent = testServer.authAgentFor(member);
+ 1339 | 		authlessAgent = testServer.authlessAgent;
+ 1340 | 	});
+ 1341 | 
+ 1342 | 	describe('unauthenticated user', () => {
+ 1343 | 		test('should receive 401', async () => {
+ 1344 | 			const response = await authlessAgent.patch(`/users/${member.id}/role`).send({
+ 1345 | 				newRoleName: 'global:admin',
+ 1346 | 			});
+ 1347 | 
+ 1348 | 			expect(response.statusCode).toBe(401);
+ 1349 | 		});
+ 1350 | 	});
+ 1351 | 
+ 1352 | 	describe('Invalid payload should return 400 when newRoleName', () => {
+ 1353 | 		test.each([
+ 1354 | 			['is missing', {}],
+ 1355 | 			['is `owner`', { newRoleName: 'global:owner' }],
+ 1356 | 			['is an array', { newRoleName: ['global:owner'] }],
+ 1357 | 		])('%s', async (_, payload) => {
+ 1358 | 			const response = await adminAgent.patch(`/users/${member.id}/role`).send(payload);
+ 1359 | 			expect(response.statusCode).toBe(400);
+ 1360 | 		});
+ 1361 | 	});
+ 1362 | 
+ 1363 | 	describe('member', () => {
+ 1364 | 		test('should fail to demote owner to member', async () => {
+ 1365 | 			await memberAgent
+ 1366 | 				.patch(`/users/${owner.id}/role`)
+ 1367 | 				.send({
+ 1368 | 					newRoleName: 'global:member',
+ 1369 | 				})
+ 1370 | 				.expect(403, { status: 'error', message: RESPONSE_ERROR_MESSAGES.MISSING_SCOPE });
+ 1371 | 		});
+ 1372 | 
+ 1373 | 		test('should fail to demote owner to admin', async () => {
+ 1374 | 			await memberAgent
+ 1375 | 				.patch(`/users/${owner.id}/role`)
+ 1376 | 				.send({
+ 1377 | 					newRoleName: 'global:admin',
+ 1378 | 				})
+ 1379 | 				.expect(403, { status: 'error', message: RESPONSE_ERROR_MESSAGES.MISSING_SCOPE });
+ 1380 | 		});
+ 1381 | 
+ 1382 | 		test('should fail to demote admin to member', async () => {
+ 1383 | 			await memberAgent
+ 1384 | 				.patch(`/users/${admin.id}/role`)
+ 1385 | 				.send({
+ 1386 | 					newRoleName: 'global:member',
+ 1387 | 				})
+ 1388 | 				.expect(403, { status: 'error', message: RESPONSE_ERROR_MESSAGES.MISSING_SCOPE });
+ 1389 | 		});
+ 1390 | 
+ 1391 | 		test('should fail to promote other member to owner', async () => {
+ 1392 | 			await memberAgent
+ 1393 | 				.patch(`/users/${otherMember.id}/role`)
+ 1394 | 				.send({
+ 1395 | 					newRoleName: 'global:owner',
+ 1396 | 				})
+ 1397 | 				.expect(403, { status: 'error', message: RESPONSE_ERROR_MESSAGES.MISSING_SCOPE });
+ 1398 | 		});
+ 1399 | 
+ 1400 | 		test('should fail to promote other member to admin', async () => {
+ 1401 | 			await memberAgent
+ 1402 | 				.patch(`/users/${otherMember.id}/role`)
+ 1403 | 				.send({
+ 1404 | 					newRoleName: 'global:admin',
+ 1405 | 				})
+ 1406 | 				.expect(403, { status: 'error', message: RESPONSE_ERROR_MESSAGES.MISSING_SCOPE });
+ 1407 | 		});
+ 1408 | 
+ 1409 | 		test('should fail to promote self to admin', async () => {
+ 1410 | 			await memberAgent
+ 1411 | 				.patch(`/users/${member.id}/role`)
+ 1412 | 				.send({
+ 1413 | 					newRoleName: 'global:admin',
+ 1414 | 				})
+ 1415 | 				.expect(403, { status: 'error', message: RESPONSE_ERROR_MESSAGES.MISSING_SCOPE });
+ 1416 | 		});
+ 1417 | 
+ 1418 | 		test('should fail to promote self to owner', async () => {
+ 1419 | 			await memberAgent
+ 1420 | 				.patch(`/users/${member.id}/role`)
+ 1421 | 				.send({
+ 1422 | 					newRoleName: 'global:owner',
+ 1423 | 				})
+ 1424 | 				.expect(403, { status: 'error', message: RESPONSE_ERROR_MESSAGES.MISSING_SCOPE });
+ 1425 | 		});
+ 1426 | 	});
+ 1427 | 
+ 1428 | 	describe('admin', () => {
+ 1429 | 		test('should receive 404 on unknown target user', async () => {
+ 1430 | 			const response = await adminAgent
+ 1431 | 				.patch('/users/c2317ff3-7a9f-4fd4-ad2b-7331f6359260/role')
+ 1432 | 				.send({
+ 1433 | 					newRoleName: 'global:member',
+ 1434 | 				});
+ 1435 | 
+ 1436 | 			expect(response.statusCode).toBe(404);
+ 1437 | 			expect(response.body.message).toBe(NO_USER);
+ 1438 | 		});
+ 1439 | 
+ 1440 | 		test('should fail to demote owner to admin', async () => {
+ 1441 | 			const response = await adminAgent.patch(`/users/${owner.id}/role`).send({
+ 1442 | 				newRoleName: 'global:admin',
+ 1443 | 			});
+ 1444 | 
+ 1445 | 			expect(response.statusCode).toBe(403);
+ 1446 | 			expect(response.body.message).toBe(NO_ADMIN_ON_OWNER);
+ 1447 | 		});
+ 1448 | 
+ 1449 | 		test('should fail to demote owner to member', async () => {
+ 1450 | 			const response = await adminAgent.patch(`/users/${owner.id}/role`).send({
+ 1451 | 				newRoleName: 'global:member',
+ 1452 | 			});
+ 1453 | 
+ 1454 | 			expect(response.statusCode).toBe(403);
+ 1455 | 			expect(response.body.message).toBe(NO_ADMIN_ON_OWNER);
+ 1456 | 		});
+ 1457 | 
+ 1458 | 		test('should fail to promote member to admin if not licensed', async () => {
+ 1459 | 			testServer.license.disable('feat:advancedPermissions');
+ 1460 | 
+ 1461 | 			const response = await adminAgent.patch(`/users/${member.id}/role`).send({
+ 1462 | 				newRoleName: 'global:admin',
+ 1463 | 			});
+ 1464 | 
+ 1465 | 			expect(response.statusCode).toBe(403);
+ 1466 | 			expect(response.body.message).toBe('Plan lacks license for this feature');
+ 1467 | 		});
+ 1468 | 
+ 1469 | 		test('should be able to demote admin to member', async () => {
+ 1470 | 			const response = await adminAgent.patch(`/users/${otherAdmin.id}/role`).send({
+ 1471 | 				newRoleName: 'global:member',
+ 1472 | 			});
+ 1473 | 
+ 1474 | 			expect(response.statusCode).toBe(200);
+ 1475 | 			expect(response.body.data).toStrictEqual({ success: true });
+ 1476 | 
+ 1477 | 			const user = await getUserById(otherAdmin.id);
+ 1478 | 
+ 1479 | 			expect(user.role.slug).toBe('global:member');
+ 1480 | 
+ 1481 | 			// restore other admin
+ 1482 | 
+ 1483 | 			otherAdmin = await createAdmin();
+ 1484 | 			adminAgent = testServer.authAgentFor(otherAdmin);
+ 1485 | 		});
+ 1486 | 
+ 1487 | 		test('should be able to demote self to member', async () => {
+ 1488 | 			const response = await adminAgent.patch(`/users/${admin.id}/role`).send({
+ 1489 | 				newRoleName: 'global:member',
+ 1490 | 			});
+ 1491 | 
+ 1492 | 			expect(response.statusCode).toBe(200);
+ 1493 | 			expect(response.body.data).toStrictEqual({ success: true });
+ 1494 | 
+ 1495 | 			const user = await getUserById(admin.id);
+ 1496 | 
+ 1497 | 			expect(user.role.slug).toBe('global:member');
+ 1498 | 
+ 1499 | 			// restore admin
+ 1500 | 
+ 1501 | 			admin = await createAdmin();
+ 1502 | 			adminAgent = testServer.authAgentFor(admin);
+ 1503 | 		});
+ 1504 | 
+ 1505 | 		test('should be able to promote member to admin if licensed', async () => {
+ 1506 | 			const response = await adminAgent.patch(`/users/${member.id}/role`).send({
+ 1507 | 				newRoleName: 'global:admin',
+ 1508 | 			});
+ 1509 | 
+ 1510 | 			expect(response.statusCode).toBe(200);
+ 1511 | 			expect(response.body.data).toStrictEqual({ success: true });
+ 1512 | 
+ 1513 | 			const user = await getUserById(member.id);
+ 1514 | 
+ 1515 | 			expect(user.role.slug).toBe('global:admin');
+ 1516 | 
+ 1517 | 			// restore member
+ 1518 | 
+ 1519 | 			member = await createMember();
+ 1520 | 			memberAgent = testServer.authAgentFor(member);
+ 1521 | 		});
+ 1522 | 	});
+ 1523 | 
+ 1524 | 	describe('owner', () => {
+ 1525 | 		test('should fail to demote self to admin', async () => {
+ 1526 | 			const response = await ownerAgent.patch(`/users/${owner.id}/role`).send({
+ 1527 | 				newRoleName: 'global:admin',
+ 1528 | 			});
+ 1529 | 
+ 1530 | 			expect(response.statusCode).toBe(403);
+ 1531 | 			expect(response.body.message).toBe(NO_OWNER_ON_OWNER);
+ 1532 | 		});
+ 1533 | 
+ 1534 | 		test('should fail to demote self to member', async () => {
+ 1535 | 			const response = await ownerAgent.patch(`/users/${owner.id}/role`).send({
+ 1536 | 				newRoleName: 'global:member',
+ 1537 | 			});
+ 1538 | 
+ 1539 | 			expect(response.statusCode).toBe(403);
+ 1540 | 			expect(response.body.message).toBe(NO_OWNER_ON_OWNER);
+ 1541 | 		});
+ 1542 | 
+ 1543 | 		test('should fail to promote member to admin if not licensed', async () => {
+ 1544 | 			testServer.license.disable('feat:advancedPermissions');
+ 1545 | 
+ 1546 | 			const response = await ownerAgent.patch(`/users/${member.id}/role`).send({
+ 1547 | 				newRoleName: 'global:admin',
+ 1548 | 			});
+ 1549 | 
+ 1550 | 			expect(response.statusCode).toBe(403);
+ 1551 | 			expect(response.body.message).toBe('Plan lacks license for this feature');
+ 1552 | 		});
+ 1553 | 
+ 1554 | 		test('should be able to promote member to admin if licensed', async () => {
+ 1555 | 			const response = await ownerAgent.patch(`/users/${member.id}/role`).send({
+ 1556 | 				newRoleName: 'global:admin',
+ 1557 | 			});
+ 1558 | 
+ 1559 | 			expect(response.statusCode).toBe(200);
+ 1560 | 			expect(response.body.data).toStrictEqual({ success: true });
+ 1561 | 
+ 1562 | 			const user = await getUserById(admin.id);
+ 1563 | 
+ 1564 | 			expect(user.role.slug).toBe('global:admin');
+ 1565 | 
+ 1566 | 			// restore member
+ 1567 | 
+ 1568 | 			member = await createMember();
+ 1569 | 			memberAgent = testServer.authAgentFor(member);
+ 1570 | 		});
+ 1571 | 
+ 1572 | 		test('should be able to demote admin to member', async () => {
+ 1573 | 			const response = await ownerAgent.patch(`/users/${admin.id}/role`).send({
+ 1574 | 				newRoleName: 'global:member',
+ 1575 | 			});
+ 1576 | 
+ 1577 | 			expect(response.statusCode).toBe(200);
+ 1578 | 			expect(response.body.data).toStrictEqual({ success: true });
+ 1579 | 
+ 1580 | 			const user = await getUserById(admin.id);
+ 1581 | 
+ 1582 | 			expect(user.role.slug).toBe('global:member');
+ 1583 | 
+ 1584 | 			// restore admin
+ 1585 | 
+ 1586 | 			admin = await createAdmin();
+ 1587 | 			adminAgent = testServer.authAgentFor(admin);
+ 1588 | 		});
+ 1589 | 	});
+ 1590 | 
+ 1591 | 	test("should clear credential external secrets usability cache when changing a user's role", async () => {
+ 1592 | 		const user = await createAdmin();
+ 1593 | 
+ 1594 | 		const [project1, project2] = await Promise.all([
+ 1595 | 			createTeamProject(undefined, user),
+ 1596 | 			createTeamProject(),
+ 1597 | 		]);
+ 1598 | 
+ 1599 | 		await Promise.all([
+ 1600 | 			saveCredential(randomCredentialPayload(), {
+ 1601 | 				user,
+ 1602 | 				role: 'credential:owner',
+ 1603 | 			}),
+ 1604 | 			saveCredential(randomCredentialPayload(), {
+ 1605 | 				project: project1,
+ 1606 | 				role: 'credential:owner',
+ 1607 | 			}),
+ 1608 | 			saveCredential(randomCredentialPayload(), {
+ 1609 | 				project: project2,
+ 1610 | 				role: 'credential:owner',
+ 1611 | 			}),
+ 1612 | 			linkUserToProject(user, project2, 'project:editor'),
+ 1613 | 		]);
+ 1614 | 
+ 1615 | 		const deleteSpy = jest.spyOn(Container.get(CacheService), 'deleteMany');
+ 1616 | 		const response = await ownerAgent.patch(`/users/${user.id}/role`).send({
+ 1617 | 			newRoleName: 'global:member',
+ 1618 | 		});
+ 1619 | 
+ 1620 | 		expect(deleteSpy).toBeCalledTimes(2);
+ 1621 | 		deleteSpy.mockClear();
+ 1622 | 
+ 1623 | 		expect(response.statusCode).toBe(200);
+ 1624 | 		expect(response.body.data).toStrictEqual({ success: true });
+ 1625 | 	});
+ 1626 | 
+ 1627 | 	test('should fail to change to non-existing role', async () => {
+ 1628 | 		const customRole = 'custom:project-role';
+ 1629 | 		await createRole({ slug: customRole, displayName: 'Custom Role', roleType: 'project' });
+ 1630 | 		const response = await ownerAgent.patch(`/users/${member.id}/role`).send({
+ 1631 | 			newRoleName: customRole,
+ 1632 | 		});
+ 1633 | 
+ 1634 | 		expect(response.statusCode).toBe(400);
+ 1635 | 		expect(response.body.message).toBe('Role custom:project-role does not exist');
+ 1636 | 	});
+ 1637 | 
+ 1638 | 	test('should change to existing custom role', async () => {
+ 1639 | 		const customRole = 'custom:role';
+ 1640 | 		await createRole({ slug: customRole, displayName: 'Custom Role', roleType: 'global' });
+ 1641 | 		const response = await ownerAgent.patch(`/users/${member.id}/role`).send({
+ 1642 | 			newRoleName: customRole,
+ 1643 | 		});
+ 1644 | 
+ 1645 | 		expect(response.statusCode).toBe(200);
+ 1646 | 		expect(response.body.data).toStrictEqual({ success: true });
+ 1647 | 
+ 1648 | 		const user = await getUserById(member.id);
+ 1649 | 
+ 1650 | 		expect(user.role.slug).toBe(customRole);
+ 1651 | 	});
+ 1652 | });
+```
+
+## 1-Hop Related Repository Files (at Review Commit)
+### Related File: `packages/@n8n/api-types/src/datetime.ts` (at f523897785e1)
+```
+    1 | /** Date time in the ISO 8601 format, e.g. 2024-10-31T00:00:00.123Z */
+    2 | export type Iso8601DateTimeString = string;
+```
+
+### Related File: `packages/@n8n/api-types/src/dto/index.ts` (at f523897785e1)
+```
+    1 | export { AiAskRequestDto } from './ai/ai-ask-request.dto';
+    2 | export { AiChatRequestDto } from './ai/ai-chat-request.dto';
+    3 | export { AiBuilderChatRequestDto } from './ai/ai-build-request.dto';
+    4 | export { AiApplySuggestionRequestDto } from './ai/ai-apply-suggestion-request.dto';
+    5 | export { AiFreeCreditsRequestDto } from './ai/ai-free-credits-request.dto';
+    6 | export { AiSessionRetrievalRequestDto } from './ai/ai-session-retrieval-request.dto';
+    7 | 
+    8 | export { BinaryDataQueryDto } from './binary-data/binary-data-query.dto';
+    9 | export { BinaryDataSignedQueryDto } from './binary-data/binary-data-signed-query.dto';
+   10 | 
+   11 | export { LoginRequestDto } from './auth/login-request.dto';
+   12 | export { ResolveSignupTokenQueryDto } from './auth/resolve-signup-token-query.dto';
+   13 | 
+   14 | export { OptionsRequestDto } from './dynamic-node-parameters/options-request.dto';
+   15 | export { ResourceLocatorRequestDto } from './dynamic-node-parameters/resource-locator-request.dto';
+   16 | export { ResourceMapperFieldsRequestDto } from './dynamic-node-parameters/resource-mapper-fields-request.dto';
+   17 | export { ActionResultRequestDto } from './dynamic-node-parameters/action-result-request.dto';
+   18 | 
+   19 | export { InviteUsersRequestDto } from './invitation/invite-users-request.dto';
+   20 | export { AcceptInvitationRequestDto } from './invitation/accept-invitation-request.dto';
+   21 | 
+   22 | export { OwnerSetupRequestDto } from './owner/owner-setup-request.dto';
+   23 | export { DismissBannerRequestDto } from './owner/dismiss-banner-request.dto';
+   24 | 
+   25 | export { ForgotPasswordRequestDto } from './password-reset/forgot-password-request.dto';
+   26 | export { ResolvePasswordTokenQueryDto } from './password-reset/resolve-password-token-query.dto';
+   27 | export { ChangePasswordRequestDto } from './password-reset/change-password-request.dto';
+   28 | 
+   29 | export { CreateProjectDto } from './project/create-project.dto';
+   30 | export { UpdateProjectDto, UpdateProjectWithRelationsDto } from './project/update-project.dto';
+   31 | export { DeleteProjectDto } from './project/delete-project.dto';
+   32 | export { AddUsersToProjectDto } from './project/add-users-to-project.dto';
+   33 | export { ChangeUserRoleInProject } from './project/change-user-role-in-project.dto';
+   34 | 
+   35 | export { SamlAcsDto } from './saml/saml-acs.dto';
+   36 | export { SamlPreferences } from './saml/saml-preferences.dto';
+   37 | export { SamlToggleDto } from './saml/saml-toggle.dto';
+   38 | 
+   39 | export { PasswordUpdateRequestDto } from './user/password-update-request.dto';
+   40 | export { RoleChangeRequestDto } from './user/role-change-request.dto';
+   41 | export { SettingsUpdateRequestDto } from './user/settings-update-request.dto';
+   42 | export { UserUpdateRequestDto } from './user/user-update-request.dto';
+   43 | 
+   44 | export { CommunityRegisteredRequestDto } from './license/community-registered-request.dto';
+   45 | 
+   46 | export { PullWorkFolderRequestDto } from './source-control/pull-work-folder-request.dto';
+   47 | export { PushWorkFolderRequestDto } from './source-control/push-work-folder-request.dto';
+   48 | 
+   49 | export { CreateCredentialDto } from './credentials/create-credential.dto';
+   50 | export { VariableListRequestDto } from './variables/variables-list-request.dto';
+   51 | export { CredentialsGetOneRequestQuery } from './credentials/credentials-get-one-request.dto';
+   52 | export { CredentialsGetManyRequestQuery } from './credentials/credentials-get-many-request.dto';
+   53 | export { GenerateCredentialNameRequestQuery } from './credentials/generate-credential-name.dto';
+   54 | 
+   55 | export { ImportWorkflowFromUrlDto } from './workflows/import-workflow-from-url.dto';
+   56 | export { TransferWorkflowBodyDto } from './workflows/transfer.dto';
+   57 | 
+   58 | export { CreateOrUpdateTagRequestDto } from './tag/create-or-update-tag-request.dto';
+   59 | export { RetrieveTagQueryDto } from './tag/retrieve-tag-query.dto';
+   60 | 
+   61 | export { UpdateApiKeyRequestDto } from './api-keys/update-api-key-request.dto';
+   62 | export { CreateApiKeyRequestDto } from './api-keys/create-api-key-request.dto';
+   63 | 
+   64 | export { CreateFolderDto } from './folders/create-folder.dto';
+   65 | export { UpdateFolderDto } from './folders/update-folder.dto';
+   66 | export { DeleteFolderDto } from './folders/delete-folder.dto';
+   67 | export { ListFolderQueryDto } from './folders/list-folder-query.dto';
+   68 | export { TransferFolderBodyDto } from './folders/transfer-folder.dto';
+   69 | 
+   70 | export { ListInsightsWorkflowQueryDto } from './insights/list-workflow-query.dto';
+   71 | export { InsightsDateFilterDto } from './insights/date-filter.dto';
+   72 | 
+   73 | export { PaginationDto } from './pagination/pagination.dto';
+   74 | export {
+   75 | 	UsersListFilterDto,
+   76 | 	type UsersListSortOptions,
+   77 | 	USERS_LIST_SORT_OPTIONS,
+   78 | } from './user/users-list-filter.dto';
+   79 | 
+   80 | export { UpdateRoleDto } from './roles/update-role.dto';
+   81 | export { CreateRoleDto } from './roles/create-role.dto';
+   82 | export { RoleListQueryDto } from './roles/role-list-query.dto';
+   83 | export { RoleGetQueryDto } from './roles/role-get-query.dto';
+   84 | 
+   85 | export { OidcConfigDto } from './oidc/config.dto';
+   86 | 
+   87 | export { CreateDataStoreDto } from './data-store/create-data-store.dto';
+   88 | export { UpdateDataStoreDto } from './data-store/update-data-store.dto';
+   89 | export { UpdateDataTableRowDto } from './data-store/update-data-store-row.dto';
+   90 | export { DeleteDataTableRowsDto } from './data-store/delete-data-table-rows.dto';
+   91 | export { UpsertDataStoreRowDto } from './data-store/upsert-data-store-row.dto';
+   92 | export { ListDataStoreQueryDto } from './data-store/list-data-store-query.dto';
+   93 | export { ListDataStoreContentQueryDto } from './data-store/list-data-store-content-query.dto';
+   94 | export { CreateDataStoreColumnDto } from './data-store/create-data-store-column.dto';
+   95 | export { AddDataStoreRowsDto } from './data-store/add-data-store-rows.dto';
+   96 | export { AddDataStoreColumnDto } from './data-store/add-data-store-column.dto';
+   97 | export { MoveDataStoreColumnDto } from './data-store/move-data-store-column.dto';
+```
+
+### Related File: `packages/@n8n/api-types/src/push/index.ts` (at f523897785e1)
+```
+    1 | import type { BuilderCreditsPushMessage } from './builder-credits';
+    2 | import type { CollaborationPushMessage } from './collaboration';
+    3 | import type { DebugPushMessage } from './debug';
+    4 | import type { ExecutionPushMessage } from './execution';
+    5 | import type { HotReloadPushMessage } from './hot-reload';
+    6 | import type { WebhookPushMessage } from './webhook';
+    7 | import type { WorkerPushMessage } from './worker';
+    8 | import type { WorkflowPushMessage } from './workflow';
+    9 | 
+   10 | export type PushMessage =
+   11 | 	| ExecutionPushMessage
+   12 | 	| WorkflowPushMessage
+   13 | 	| HotReloadPushMessage
+   14 | 	| WebhookPushMessage
+   15 | 	| WorkerPushMessage
+   16 | 	| CollaborationPushMessage
+   17 | 	| DebugPushMessage
+   18 | 	| BuilderCreditsPushMessage;
+   19 | 
+   20 | export type PushType = PushMessage['type'];
+   21 | 
+   22 | export type PushPayload<T extends PushType> = Extract<PushMessage, { type: T }>['data'];
+```
+
+### Related File: `packages/@n8n/api-types/src/scaling.ts` (at f523897785e1)
+```
+    1 | import type { ExecutionStatus, WorkflowExecuteMode } from 'n8n-workflow';
+    2 | 
+    3 | export type RunningJobSummary = {
+    4 | 	executionId: string;
+    5 | 	workflowId: string;
+    6 | 	workflowName: string;
+    7 | 	mode: WorkflowExecuteMode;
+    8 | 	startedAt: Date;
+    9 | 	retryOf?: string;
+   10 | 	status: ExecutionStatus;
+   11 | };
+   12 | 
+   13 | export type WorkerStatus = {
+   14 | 	senderId: string;
+   15 | 	runningJobsSummary: RunningJobSummary[];
+   16 | 	freeMem: number;
+   17 | 	totalMem: number;
+   18 | 	uptime: number;
+   19 | 	loadAvg: number[];
+   20 | 	cpus: string;
+   21 | 	arch: string;
+   22 | 	platform: NodeJS.Platform;
+   23 | 	hostname: string;
+   24 | 	interfaces: Array<{
+   25 | 		family: 'IPv4' | 'IPv6';
+   26 | 		address: string;
+   27 | 		internal: boolean;
+   28 | 	}>;
+   29 | 	version: string;
+   30 | };
+```
+
+### Related File: `packages/@n8n/api-types/src/frontend-settings.ts` (at f523897785e1)
+```
+    1 | import type { LogLevel, WorkflowSettings } from 'n8n-workflow';
+    2 | 
+    3 | import { type InsightsDateRange } from './schemas/insights.schema';
+    4 | 
+    5 | export interface IVersionNotificationSettings {
+    6 | 	enabled: boolean;
+    7 | 	endpoint: string;
+    8 | 	whatsNewEnabled: boolean;
+    9 | 	whatsNewEndpoint: string;
+   10 | 	infoUrl: string;
+   11 | }
+   12 | 
+   13 | export interface ITelemetryClientConfig {
+   14 | 	url: string;
+   15 | 	key: string;
+   16 | 	proxy: string;
+   17 | 	sourceConfig: string;
+   18 | }
+   19 | 
+   20 | export interface ITelemetrySettings {
+   21 | 	enabled: boolean;
+   22 | 	config?: ITelemetryClientConfig;
+   23 | }
+   24 | 
+   25 | export type AuthenticationMethod = 'email' | 'ldap' | 'saml' | 'oidc';
+   26 | 
+   27 | export interface IUserManagementSettings {
+   28 | 	quota: number;
+   29 | 	showSetupOnFirstLoad?: boolean;
+   30 | 	smtpSetup: boolean;
+   31 | 	authenticationMethod: AuthenticationMethod;
+   32 | }
+   33 | 
+   34 | export interface FrontendSettings {
+   35 | 	inE2ETests: boolean;
+   36 | 	isDocker: boolean;
+   37 | 	databaseType: 'sqlite' | 'mariadb' | 'mysqldb' | 'postgresdb';
+   38 | 	endpointForm: string;
+   39 | 	endpointFormTest: string;
+   40 | 	endpointFormWaiting: string;
+   41 | 	endpointMcp: string;
+   42 | 	endpointMcpTest: string;
+   43 | 	endpointWebhook: string;
+   44 | 	endpointWebhookTest: string;
+   45 | 	endpointWebhookWaiting: string;
+   46 | 	saveDataErrorExecution: WorkflowSettings.SaveDataExecution;
+   47 | 	saveDataSuccessExecution: WorkflowSettings.SaveDataExecution;
+   48 | 	saveManualExecutions: boolean;
+   49 | 	saveExecutionProgress: boolean;
+   50 | 	executionTimeout: number;
+   51 | 	maxExecutionTimeout: number;
+   52 | 	workflowCallerPolicyDefaultOption: WorkflowSettings.CallerPolicy;
+   53 | 	oauthCallbackUrls: {
+   54 | 		oauth1: string;
+   55 | 		oauth2: string;
+   56 | 	};
+   57 | 	timezone: string;
+   58 | 	urlBaseWebhook: string;
+   59 | 	urlBaseEditor: string;
+   60 | 	versionCli: string;
+   61 | 	nodeJsVersion: string;
+   62 | 	nodeEnv: string | undefined;
+   63 | 	concurrency: number;
+   64 | 	isNativePythonRunnerEnabled: boolean;
+   65 | 	authCookie: {
+   66 | 		secure: boolean;
+   67 | 	};
+   68 | 	binaryDataMode: 'default' | 'filesystem' | 's3';
+   69 | 	releaseChannel: 'stable' | 'beta' | 'nightly' | 'dev';
+   70 | 	n8nMetadata?: {
+   71 | 		userId?: string;
+   72 | 		[key: string]: string | number | undefined;
+   73 | 	};
+   74 | 	versionNotifications: IVersionNotificationSettings;
+   75 | 	instanceId: string;
+   76 | 	telemetry: ITelemetrySettings;
+   77 | 	posthog: {
+   78 | 		enabled: boolean;
+   79 | 		apiHost: string;
+   80 | 		apiKey: string;
+   81 | 		autocapture: boolean;
+   82 | 		disableSessionRecording: boolean;
+   83 | 		debug: boolean;
+   84 | 	};
+   85 | 	dataTables: {
+   86 | 		maxSize: number;
+   87 | 	};
+   88 | 	personalizationSurveyEnabled: boolean;
+   89 | 	defaultLocale: string;
+   90 | 	userManagement: IUserManagementSettings;
+   91 | 	sso: {
+   92 | 		saml: {
+   93 | 			loginLabel: string;
+   94 | 			loginEnabled: boolean;
+   95 | 		};
+   96 | 		oidc: {
+   97 | 			loginEnabled: boolean;
+   98 | 			loginUrl: string;
+   99 | 			callbackUrl: string;
+  100 | 		};
+  101 | 		ldap: {
+  102 | 			loginLabel: string;
+  103 | 			loginEnabled: boolean;
+  104 | 		};
+  105 | 	};
+  106 | 	publicApi: {
+  107 | 		enabled: boolean;
+  108 | 		latestVersion: number;
+  109 | 		path: string;
+  110 | 		swaggerUi: {
+  111 | 			enabled: boolean;
+  112 | 		};
+  113 | 	};
+  114 | 	workflowTagsDisabled: boolean;
+  115 | 	logLevel: LogLevel;
+  116 | 	hiringBannerEnabled: boolean;
+  117 | 	previewMode: boolean;
+  118 | 	templates: {
+  119 | 		enabled: boolean;
+  120 | 		host: string;
+  121 | 	};
+  122 | 	missingPackages?: boolean;
+  123 | 	executionMode: 'regular' | 'queue';
+  124 | 	/** Whether multi-main mode is enabled and licensed for this main instance. */
+  125 | 	isMultiMain: boolean;
+  126 | 	pushBackend: 'sse' | 'websocket';
+  127 | 	communityNodesEnabled: boolean;
+  128 | 	unverifiedCommunityNodesEnabled: boolean;
+  129 | 	aiAssistant: {
+  130 | 		enabled: boolean;
+  131 | 		setup: boolean;
+  132 | 	};
+  133 | 	askAi: {
+  134 | 		enabled: boolean;
+  135 | 	};
+  136 | 	deployment: {
+  137 | 		type: string;
+  138 | 	};
+  139 | 	allowedModules: {
+  140 | 		builtIn?: string[];
+  141 | 		external?: string[];
+  142 | 	};
+  143 | 	enterprise: {
+  144 | 		sharing: boolean;
+  145 | 		ldap: boolean;
+  146 | 		saml: boolean;
+  147 | 		oidc: boolean;
+  148 | 		mfaEnforcement: boolean;
+  149 | 		logStreaming: boolean;
+  150 | 		advancedExecutionFilters: boolean;
+  151 | 		variables: boolean;
+  152 | 		sourceControl: boolean;
+  153 | 		auditLogs: boolean;
+  154 | 		externalSecrets: boolean;
+  155 | 		showNonProdBanner: boolean;
+  156 | 		debugInEditor: boolean;
+  157 | 		binaryDataS3: boolean;
+  158 | 		workflowHistory: boolean;
+  159 | 		workerView: boolean;
+  160 | 		advancedPermissions: boolean;
+  161 | 		apiKeyScopes: boolean;
+  162 | 		workflowDiffs: boolean;
+  163 | 		projects: {
+  164 | 			team: {
+  165 | 				limit: number;
+  166 | 			};
+  167 | 		};
+  168 | 	};
+  169 | 	hideUsagePage: boolean;
+  170 | 	license: {
+  171 | 		planName?: string;
+  172 | 		consumerId: string;
+  173 | 		environment: 'development' | 'production' | 'staging';
+  174 | 	};
+  175 | 	variables: {
+  176 | 		limit: number;
+  177 | 	};
+  178 | 	mfa: {
+  179 | 		enabled: boolean;
+  180 | 		enforced: boolean;
+  181 | 	};
+  182 | 	folders: {
+  183 | 		enabled: boolean;
+  184 | 	};
+  185 | 	banners: {
+  186 | 		dismissed: string[];
+  187 | 	};
+  188 | 	workflowHistory: {
+  189 | 		pruneTime: number;
+  190 | 		licensePruneTime: number;
+  191 | 	};
+  192 | 	aiCredits: {
+  193 | 		enabled: boolean;
+  194 | 		credits: number;
+  195 | 	};
+  196 | 	pruning?: {
+  197 | 		isEnabled: boolean;
+  198 | 		maxAge: number;
+  199 | 		maxCount: number;
+  200 | 	};
+  201 | 	security: {
+  202 | 		blockFileAccessToN8nFiles: boolean;
+  203 | 	};
+  204 | 	easyAIWorkflowOnboarded: boolean;
+  205 | 	evaluation: {
+  206 | 		quota: number;
+  207 | 	};
+  208 | 
+  209 | 	/** Backend modules that were initialized during startup. */
+  210 | 	activeModules: string[];
+  211 | 	envFeatureFlags: N8nEnvFeatFlags;
+  212 | }
+  213 | 
+  214 | export type FrontendModuleSettings = {
+  215 | 	/**
+  216 | 	 * Client settings for [insights](https://docs.n8n.io/insights/) module.
+  217 | 	 *
+  218 | 	 * - `summary`: Whether the summary banner should be shown.
+  219 | 	 * - `dashboard`: Whether the full dashboard should be shown.
+  220 | 	 * - `dateRanges`: Date range filters available to select.
+  221 | 	 */
+  222 | 	insights?: {
+  223 | 		summary: boolean;
+  224 | 		dashboard: boolean;
+  225 | 		dateRanges: InsightsDateRange[];
+  226 | 	};
+  227 | 
+  228 | 	/**
+  229 | 	 * Client settings for MCP module.
+  230 | 	 */
+  231 | 	mcp?: {
+  232 | 		/** Whether MCP access is enabled in the instance. */
+  233 | 		mcpAccessEnabled: boolean;
+  234 | 	};
+  235 | };
+  236 | 
+  237 | export type N8nEnvFeatFlagValue = boolean | string | number | undefined;
+  238 | export type N8nEnvFeatFlags = Record<`N8N_ENV_FEAT_${Uppercase<string>}`, N8nEnvFeatFlagValue>;
+```
+
+### Related File: `packages/@n8n/api-types/src/user.ts` (at f523897785e1)
+```
+    1 | export type MinimalUser = {
+    2 | 	id: string;
+    3 | 	email: string;
+    4 | 	firstName: string;
+    5 | 	lastName: string;
+    6 | };
+```
+
+### Related File: `packages/@n8n/api-types/src/api-keys.ts` (at f523897785e1)
+```
+    1 | import type { ApiKeyScope } from '@n8n/permissions';
+    2 | 
+    3 | /** Unix timestamp. Seconds since epoch */
+    4 | export type UnixTimestamp = number | null;
+    5 | 
+    6 | export type ApiKey = {
+    7 | 	id: string;
+    8 | 	label: string;
+    9 | 	apiKey: string;
+   10 | 	createdAt: string;
+   11 | 	updatedAt: string;
+   12 | 	/** Null if API key never expires */
+   13 | 	expiresAt: UnixTimestamp | null;
+   14 | 	scopes: ApiKeyScope[];
+   15 | };
+   16 | 
+   17 | export type ApiKeyWithRawValue = ApiKey & { rawApiKey: string };
+```
+
+### Related File: `packages/@n8n/api-types/src/community-node-types.ts` (at f523897785e1)
+```
+    1 | import type { INodeTypeDescription } from 'n8n-workflow';
+    2 | 
+    3 | export type CommunityNodeType = {
+    4 | 	authorGithubUrl: string;
+    5 | 	authorName: string;
+    6 | 	checksum: string;
+    7 | 	description: string;
+    8 | 	displayName: string;
+    9 | 	name: string;
+   10 | 	numberOfStars: number;
+   11 | 	numberOfDownloads: number;
+   12 | 	packageName: string;
+   13 | 	createdAt: string;
+   14 | 	updatedAt: string;
+   15 | 	npmVersion: string;
+   16 | 	isOfficialNode: boolean;
+   17 | 	companyName?: string;
+   18 | 	nodeDescription: INodeTypeDescription;
+   19 | 	isInstalled: boolean;
+   20 | 	nodeVersions?: Array<{ npmVersion: string; checksum: string }>;
+   21 | };
+```
+
+### Related File: `packages/@n8n/api-types/src/push/collaboration.ts` (at f523897785e1)
+```
+    1 | import type { Iso8601DateTimeString } from '../datetime';
+    2 | import type { MinimalUser } from '../user';
+    3 | 
+    4 | export type Collaborator = {
+    5 | 	user: MinimalUser;
+    6 | 	lastSeen: Iso8601DateTimeString;
+    7 | };
+    8 | 
+    9 | export type CollaboratorsChanged = {
+   10 | 	type: 'collaboratorsChanged';
+   11 | 	data: {
+   12 | 		workflowId: string;
+   13 | 		collaborators: Collaborator[];
+   14 | 	};
+   15 | };
+   16 | 
+   17 | export type CollaborationPushMessage = CollaboratorsChanged;
+```
+
+### Related File: `packages/@n8n/api-types/src/push/heartbeat.ts` (at f523897785e1)
+```
+    1 | import { z } from 'zod';
+    2 | 
+    3 | export const heartbeatMessageSchema = z.object({
+    4 | 	type: z.literal('heartbeat'),
+    5 | });
+    6 | 
+    7 | export type HeartbeatMessage = z.infer<typeof heartbeatMessageSchema>;
+    8 | 
+    9 | export const createHeartbeatMessage = (): HeartbeatMessage => ({
+   10 | 	type: 'heartbeat',
+   11 | });
+```
+
+### Related File: `packages/@n8n/api-types/src/push/worker.ts` (at f523897785e1)
+```
+    1 | import type { WorkerStatus } from '../scaling';
+    2 | 
+    3 | export type SendWorkerStatusMessage = {
+    4 | 	type: 'sendWorkerStatusMessage';
+    5 | 	data: {
+    6 | 		workerId: string;
+    7 | 		status: WorkerStatus;
+    8 | 	};
+    9 | };
+   10 | 
+   11 | export type WorkerPushMessage = SendWorkerStatusMessage;
+```
+
+### Related File: `packages/@n8n/api-types/src/schemas/banner-name.schema.ts` (at f523897785e1)
+```
+    1 | import { z } from 'zod';
+    2 | 
+    3 | export const bannerNameSchema = z.enum([
+    4 | 	'V1',
+    5 | 	'TRIAL_OVER',
+    6 | 	'TRIAL',
+    7 | 	'NON_PRODUCTION_LICENSE',
+    8 | 	'EMAIL_CONFIRMATION',
+    9 | 	'DATA_STORE_STORAGE_LIMIT_WARNING',
+   10 | 	'DATA_STORE_STORAGE_LIMIT_ERROR',
+   11 | ]);
+   12 | 
+   13 | export type BannerName = z.infer<typeof bannerNameSchema>;
+```
+
+### Related File: `packages/@n8n/api-types/src/schemas/binary-data.schema.ts` (at f523897785e1)
+```
+    1 | /**
+    2 |  * List of MIME types that are considered safe to be viewed directly in a browser.
+    3 |  *
+    4 |  * Explicitly excluded from this list:
+    5 |  * - 'text/html': Excluded due to high XSS risks, as HTML can execute arbitrary JavaScript
+    6 |  * - 'image/svg+xml': Excluded because SVG can contain embedded JavaScript that might execute in certain contexts
+    7 |  * - 'application/pdf': Excluded due to potential arbitrary code-execution vulnerabilities in PDF rendering engines
+    8 |  */
+    9 | export const ViewableMimeTypes = [
+   10 | 	'application/json',
+   11 | 
+   12 | 	'audio/mpeg',
+   13 | 	'audio/ogg',
+   14 | 	'audio/wav',
+   15 | 
+   16 | 	'image/bmp',
+   17 | 	'image/gif',
+   18 | 	'image/jpeg',
+   19 | 	'image/jpg',
+   20 | 	'image/png',
+   21 | 	'image/tiff',
+   22 | 	'image/webp',
+   23 | 
+   24 | 	'text/css',
+   25 | 	'text/csv',
+   26 | 	'text/markdown',
+   27 | 	'text/plain',
+   28 | 
+   29 | 	'video/mp4',
+   30 | 	'video/ogg',
+   31 | 	'video/webm',
+   32 | ];
+```
+
+### Related File: `packages/@n8n/api-types/src/schemas/password.schema.ts` (at f523897785e1)
+```
+    1 | import { z } from 'zod';
+    2 | 
+    3 | // TODO: Delete these from `cli` after all password-validation code starts using this schema
+    4 | const minLength = 8;
+    5 | const maxLength = 64;
+    6 | 
+    7 | export const passwordSchema = z
+    8 | 	.string()
+    9 | 	.min(minLength, `Password must be ${minLength} to ${maxLength} characters long.`)
+   10 | 	.max(maxLength, `Password must be ${minLength} to ${maxLength} characters long.`)
+   11 | 	.refine((password) => /\d/.test(password), {
+   12 | 		message: 'Password must contain at least 1 number.',
+   13 | 	})
+   14 | 	.refine((password) => /[A-Z]/.test(password), {
+   15 | 		message: 'Password must contain at least 1 uppercase letter.',
+   16 | 	});
+```
+
+### Related File: `packages/@n8n/api-types/src/schemas/project.schema.ts` (at f523897785e1)
+```
+    1 | import { assignableProjectRoleSchema } from '@n8n/permissions';
+    2 | import { z } from 'zod';
+    3 | 
+    4 | export const projectNameSchema = z.string().min(1).max(255);
+    5 | 
+    6 | export const projectTypeSchema = z.enum(['personal', 'team']);
+    7 | export type ProjectType = z.infer<typeof projectTypeSchema>;
+    8 | 
+    9 | export const projectIconSchema = z.object({
+   10 | 	type: z.enum(['emoji', 'icon']),
+   11 | 	value: z.string().min(1),
+   12 | });
+   13 | export type ProjectIcon = z.infer<typeof projectIconSchema>;
+   14 | 
+   15 | export const projectDescriptionSchema = z.string().max(512);
+   16 | 
+   17 | export const projectRelationSchema = z.object({
+   18 | 	userId: z.string().min(1),
+   19 | 	role: assignableProjectRoleSchema,
+   20 | });
+   21 | export type ProjectRelation = z.infer<typeof projectRelationSchema>;
+```
+
+### Related File: `packages/@n8n/api-types/src/schemas/source-controlled-file.schema.ts` (at f523897785e1)
+```
+    1 | import { z } from 'zod';
+    2 | 
+    3 | const FileTypeSchema = z.enum(['credential', 'workflow', 'tags', 'variables', 'file', 'folders']);
+    4 | export const SOURCE_CONTROL_FILE_TYPE = FileTypeSchema.Values;
+    5 | 
+    6 | const FileStatusSchema = z.enum([
+    7 | 	'new',
+    8 | 	'modified',
+    9 | 	'deleted',
+   10 | 	'created',
+   11 | 	'renamed',
+   12 | 	'conflicted',
+   13 | 	'ignored',
+   14 | 	'staged',
+   15 | 	'unknown',
+   16 | ]);
+   17 | export const SOURCE_CONTROL_FILE_STATUS = FileStatusSchema.Values;
+   18 | 
+   19 | const FileLocationSchema = z.enum(['local', 'remote']);
+   20 | export const SOURCE_CONTROL_FILE_LOCATION = FileLocationSchema.Values;
+   21 | 
+   22 | const ResourceOwnerSchema = z.object({
+   23 | 	type: z.enum(['personal', 'team']),
+   24 | 	projectId: z.string(),
+   25 | 	projectName: z.string(),
+   26 | });
+   27 | 
+   28 | export const SourceControlledFileSchema = z.object({
+   29 | 	file: z.string(),
+   30 | 	id: z.string(),
+   31 | 	name: z.string(),
+   32 | 	type: FileTypeSchema,
+   33 | 	status: FileStatusSchema,
+   34 | 	location: FileLocationSchema,
+   35 | 	conflict: z.boolean(),
+   36 | 	updatedAt: z.string(),
+   37 | 	pushed: z.boolean().optional(),
+   38 | 	owner: ResourceOwnerSchema.optional(), // Resource owner can be a personal email or team information
+   39 | });
+   40 | 
+   41 | export type SourceControlledFile = z.infer<typeof SourceControlledFileSchema>;
+```
+
+### Related File: `packages/@n8n/api-types/src/schemas/insights.schema.ts` (at f523897785e1)
+```
+    1 | import { z } from 'zod';
+    2 | 
+    3 | export const insightsSummaryTypeSchema = z.enum([
+    4 | 	'total',
+    5 | 	'failed',
+    6 | 	'failureRate',
+    7 | 	'timeSaved',
+    8 | 	'averageRunTime',
+    9 | ]);
+   10 | export type InsightsSummaryType = z.infer<typeof insightsSummaryTypeSchema>;
+   11 | 
+   12 | export const insightsSummaryUnitSchema = z.enum(['count', 'ratio', 'millisecond', 'minute']);
+   13 | export type InsightsSummaryUnit = z.infer<typeof insightsSummaryUnitSchema>;
+   14 | 
+   15 | export const insightsSummaryDataSchemas = {
+   16 | 	total: z.object({
+   17 | 		value: z.number(),
+   18 | 		deviation: z.union([z.null(), z.number()]),
+   19 | 		unit: z.literal('count'),
+   20 | 	}),
+   21 | 	failed: z.object({
+   22 | 		value: z.number(),
+   23 | 		deviation: z.union([z.null(), z.number()]),
+   24 | 		unit: z.literal('count'),
+   25 | 	}),
+   26 | 	failureRate: z.object({
+   27 | 		value: z.number(),
+   28 | 		deviation: z.union([z.null(), z.number()]),
+   29 | 		unit: z.literal('ratio'),
+   30 | 	}),
+   31 | 	timeSaved: z.object({
+   32 | 		value: z.number(),
+   33 | 		deviation: z.union([z.null(), z.number()]),
+   34 | 		unit: z.literal('minute'),
+   35 | 	}),
+   36 | 	averageRunTime: z.object({
+   37 | 		value: z.number(),
+   38 | 		deviation: z.union([z.null(), z.number()]),
+   39 | 		unit: z.literal('millisecond'),
+   40 | 	}),
+   41 | } as const;
+   42 | 
+   43 | export const insightsSummarySchema = z.object(insightsSummaryDataSchemas).strict();
+   44 | export type InsightsSummary = z.infer<typeof insightsSummarySchema>;
+   45 | 
+   46 | export const insightsByWorkflowDataSchemas = {
+   47 | 	count: z.number(),
+   48 | 	data: z.array(
+   49 | 		z
+   50 | 			.object({
+   51 | 				// Workflow id will be null if the workflow has been deleted
+   52 | 				workflowId: z.string().nullable(),
+   53 | 				workflowName: z.string(),
+   54 | 				// Project id will be null if the project has been deleted
+   55 | 				projectId: z.string().nullable(),
+   56 | 				projectName: z.string(),
+   57 | 				total: z.number(),
+   58 | 				succeeded: z.number(),
+   59 | 				failed: z.number(),
+   60 | 				failureRate: z.number(),
+   61 | 				runTime: z.number(),
+   62 | 				averageRunTime: z.number(),
+   63 | 				timeSaved: z.number(),
+   64 | 			})
+   65 | 			.strict(),
+   66 | 	),
+   67 | } as const;
+   68 | 
+   69 | export const insightsByWorkflowSchema = z.object(insightsByWorkflowDataSchemas).strict();
+   70 | export type InsightsByWorkflow = z.infer<typeof insightsByWorkflowSchema>;
+   71 | 
+   72 | export const insightsByTimeDataSchemas = {
+   73 | 	date: z.string().refine((val) => !isNaN(Date.parse(val)) && new Date(val).toISOString() === val, {
+   74 | 		message: 'Invalid date format, must be ISO 8601 format',
+   75 | 	}),
+   76 | 	values: z
+   77 | 		.object({
+   78 | 			total: z.number(),
+   79 | 			succeeded: z.number(),
+   80 | 			failed: z.number(),
+   81 | 			failureRate: z.number(),
+   82 | 			averageRunTime: z.number(),
+   83 | 			timeSaved: z.number(),
+   84 | 		})
+   85 | 		.strict(),
+   86 | } as const;
+   87 | export const insightsByTimeSchema = z.object(insightsByTimeDataSchemas).strict();
+   88 | export type InsightsByTime = z.infer<typeof insightsByTimeSchema>;
+   89 | 
+   90 | export const restrictedInsightsByTimeDataSchema = {
+   91 | 	date: z.string().refine((val) => !isNaN(Date.parse(val)) && new Date(val).toISOString() === val, {
+   92 | 		message: 'Invalid date format, must be ISO 8601 format',
+   93 | 	}),
+   94 | 	values: z
+   95 | 		.object({
+   96 | 			timeSaved: z.number(),
+   97 | 		})
+   98 | 		.strict(),
+   99 | } as const;
+  100 | export const restrictedInsightsByTimeSchema = z.object(restrictedInsightsByTimeDataSchema).strict();
+  101 | export type RestrictedInsightsByTime = z.infer<typeof restrictedInsightsByTimeSchema>;
+  102 | 
+  103 | export const insightsDateRangeSchema = z
+  104 | 	.object({
+  105 | 		key: z.enum(['day', 'week', '2weeks', 'month', 'quarter', '6months', 'year']),
+  106 | 		licensed: z.boolean(),
+  107 | 		granularity: z.enum(['hour', 'day', 'week']),
+  108 | 	})
+  109 | 	.strict();
+  110 | export type InsightsDateRange = z.infer<typeof insightsDateRangeSchema>;
+```
+
+### Related File: `packages/@n8n/api-types/src/schemas/data-store.schema.ts` (at f523897785e1)
+```
+    1 | import { z } from 'zod';
+    2 | 
+    3 | import type { ListDataStoreQueryDto } from '../dto';
+    4 | 
+    5 | export const insertRowReturnType = z.union([z.literal('all'), z.literal('count'), z.literal('id')]);
+    6 | 
+    7 | export const dataStoreNameSchema = z.string().trim().min(1).max(128);
+    8 | export const dataStoreIdSchema = z.string().max(36);
+    9 | 
+   10 | // Postgres does not allow leading numbers or -
+   11 | export const DATA_STORE_COLUMN_REGEX = /^[a-zA-Z][a-zA-Z0-9_]*$/;
+   12 | export const DATA_STORE_COLUMN_MAX_LENGTH = 63; // Postgres has a maximum of 63 characters
+   13 | export const DATA_STORE_COLUMN_ERROR_MESSAGE =
+   14 | 	'Only alphabetical characters and non-leading numbers and underscores are allowed for column names, and the maximum length is 63 characters.';
+   15 | 
+   16 | export const dataStoreColumnNameSchema = z
+   17 | 	.string()
+   18 | 	.trim()
+   19 | 	.min(1)
+   20 | 	.max(DATA_STORE_COLUMN_MAX_LENGTH) // Postgres has a maximum of 63 characters
+   21 | 	.regex(DATA_STORE_COLUMN_REGEX, DATA_STORE_COLUMN_ERROR_MESSAGE);
+   22 | export const dataStoreColumnTypeSchema = z.enum(['string', 'number', 'boolean', 'date']);
+   23 | 
+   24 | export const dataStoreCreateColumnSchema = z.object({
+   25 | 	name: dataStoreColumnNameSchema,
+   26 | 	type: dataStoreColumnTypeSchema,
+   27 | 	index: z.number().optional(),
+   28 | });
+   29 | export type DataStoreCreateColumnSchema = z.infer<typeof dataStoreCreateColumnSchema>;
+   30 | 
+   31 | export const dataStoreColumnSchema = dataStoreCreateColumnSchema.extend({
+   32 | 	dataStoreId: dataStoreIdSchema,
+   33 | });
+   34 | 
+   35 | export const dataStoreSchema = z.object({
+   36 | 	id: dataStoreIdSchema,
+   37 | 	name: dataStoreNameSchema,
+   38 | 	columns: z.array(dataStoreColumnSchema),
+   39 | 	createdAt: z.string().datetime(),
+   40 | 	updatedAt: z.string().datetime(),
+   41 | });
+   42 | export type DataStore = z.infer<typeof dataStoreSchema>;
+   43 | export type DataStoreColumn = z.infer<typeof dataStoreColumnSchema>;
+   44 | 
+   45 | export type DataStoreListFilter = {
+   46 | 	id?: string | string[];
+   47 | 	projectId?: string | string[];
+   48 | 	name?: string;
+   49 | };
+   50 | 
+   51 | export type DataStoreListOptions = Partial<ListDataStoreQueryDto> & {
+   52 | 	filter: { projectId: string };
+   53 | };
+   54 | 
+   55 | export const dateTimeSchema = z
+   56 | 	.string()
+   57 | 	.datetime({ offset: true })
+   58 | 	.transform((s) => new Date(s))
+   59 | 	.pipe(z.date());
+   60 | 
+   61 | export const dataStoreColumnValueSchema = z.union([
+   62 | 	z.string(),
+   63 | 	z.number(),
+   64 | 	z.boolean(),
+   65 | 	z.null(),
+   66 | 	z.date(),
+   67 | ]);
+```
+
+### Related File: `packages/@n8n/api-types/src/schemas/data-table-filter.schema.ts` (at f523897785e1)
+```
+    1 | import { z } from 'zod';
+    2 | 
+    3 | import { dataStoreColumnNameSchema } from './data-store.schema';
+    4 | 
+    5 | export const FilterConditionSchema = z.union([
+    6 | 	z.literal('eq'),
+    7 | 	z.literal('neq'),
+    8 | 	z.literal('like'),
+    9 | 	z.literal('ilike'),
+   10 | 	z.literal('gt'),
+   11 | 	z.literal('gte'),
+   12 | 	z.literal('lt'),
+   13 | 	z.literal('lte'),
+   14 | ]);
+   15 | 
+   16 | export type DataTableFilterConditionType = z.infer<typeof FilterConditionSchema>;
+   17 | 
+   18 | export const dataTableFilterRecordSchema = z.object({
+   19 | 	columnName: dataStoreColumnNameSchema,
+   20 | 	condition: FilterConditionSchema.default('eq'),
+   21 | 	value: z.union([z.string(), z.number(), z.boolean(), z.date(), z.null()]),
+   22 | });
+   23 | 
+   24 | export const dataTableFilterTypeSchema = z.union([z.literal('and'), z.literal('or')]);
+   25 | 
+   26 | export const dataTableFilterSchema = z.object({
+   27 | 	type: dataTableFilterTypeSchema.default('and'),
+   28 | 	filters: z.array(dataTableFilterRecordSchema).default([]),
+   29 | });
+   30 | 
+   31 | export type DataTableFilter = z.infer<typeof dataTableFilterSchema>;
+```
+
+### Related File: `packages/@n8n/api-types/src/schemas/external-secrets.schema.ts` (at f523897785e1)
+```
+    1 | import type { NodeParameterValueType, INodeProperties } from 'n8n-workflow';
+    2 | 
+    3 | export interface ExternalSecretsProviderSecret {
+    4 | 	key: string;
+    5 | }
+    6 | 
+    7 | export type ExternalSecretsProviderData = Record<string, NodeParameterValueType>;
+    8 | 
+    9 | export type ExternalSecretsProviderProperty = INodeProperties;
+   10 | 
+   11 | export type ExternalSecretsProviderState = 'connected' | 'tested' | 'initializing' | 'error';
+   12 | 
+   13 | export interface ExternalSecretsProvider {
+   14 | 	icon: string;
+   15 | 	name: string;
+   16 | 	displayName: string;
+   17 | 	connected: boolean;
+   18 | 	connectedAt: string | false;
+   19 | 	state: ExternalSecretsProviderState;
+   20 | 	data?: ExternalSecretsProviderData;
+   21 | 	properties?: ExternalSecretsProviderProperty[];
+   22 | }
+```
+
+### Related File: `packages/@n8n/api-types/src/schemas/user-settings.schema.ts` (at f523897785e1)
+```
+    1 | import { z } from 'zod';
+    2 | 
+    3 | export const npsSurveyRespondedSchema = z.object({
+    4 | 	lastShownAt: z.number(),
+    5 | 	responded: z.literal(true),
+    6 | });
+    7 | 
+    8 | export const npsSurveyWaitingSchema = z.object({
+    9 | 	lastShownAt: z.number(),
+   10 | 	waitingForResponse: z.literal(true),
+   11 | 	ignoredCount: z.number(),
+   12 | });
+   13 | 
+   14 | export const npsSurveySchema = z.union([npsSurveyRespondedSchema, npsSurveyWaitingSchema]);
+   15 | 
+   16 | export const userSettingsSchema = z.object({
+   17 | 	isOnboarded: z.boolean().optional(),
+   18 | 	firstSuccessfulWorkflowId: z.string().optional(),
+   19 | 	userActivated: z.boolean().optional(),
+   20 | 	userActivatedAt: z.number().optional(),
+   21 | 	allowSSOManualLogin: z.boolean().optional(),
+   22 | 	npsSurvey: npsSurveySchema.optional(),
+   23 | 	easyAIWorkflowOnboarded: z.boolean().optional(),
+   24 | 	userClaimedAiCredits: z.boolean().optional(),
+   25 | 	dismissedCallouts: z.record(z.boolean()).optional(),
+   26 | });
+   27 | export type UserSettings = z.infer<typeof userSettingsSchema>;
+```
+
+### Related File: `packages/cli/test/integration/shared/constants.ts` (at f523897785e1)
+```
+    1 | import { GlobalConfig } from '@n8n/config';
+    2 | import { Container } from '@n8n/di';
+    3 | 
+    4 | export const REST_PATH_SEGMENT = Container.get(GlobalConfig).endpoints.rest;
+    5 | 
+    6 | export const PUBLIC_API_REST_PATH_SEGMENT = Container.get(GlobalConfig).publicApi.path;
+    7 | 
+    8 | export const SUCCESS_RESPONSE_BODY = {
+    9 | 	data: {
+   10 | 		success: true,
+   11 | 	},
+   12 | } as const;
+   13 | 
+   14 | export const LOGGED_OUT_RESPONSE_BODY = {
+   15 | 	data: {
+   16 | 		loggedOut: true,
+   17 | 	},
+   18 | };
+   19 | 
+   20 | export const COMMUNITY_PACKAGE_VERSION = {
+   21 | 	CURRENT: '0.1.0',
+   22 | 	UPDATED: '0.2.0',
+   23 | };
+   24 | 
+   25 | export const COMMUNITY_NODE_VERSION = {
+   26 | 	CURRENT: 1,
+   27 | 	UPDATED: 2,
+   28 | };
+```
+
+### Related File: `packages/cli/test/integration/shared/db/credentials.ts` (at f523897785e1)
+```
+    1 | import type { CredentialPayload } from '@n8n/backend-test-utils';
+    2 | import type { Project, User, ICredentialsDb } from '@n8n/db';
+    3 | import {
+    4 | 	CredentialsEntity,
+    5 | 	CredentialsRepository,
+    6 | 	ProjectRepository,
+    7 | 	SharedCredentialsRepository,
+    8 | } from '@n8n/db';
+    9 | import { Container } from '@n8n/di';
+   10 | import type { CredentialSharingRole } from '@n8n/permissions';
+   11 | 
+   12 | export async function encryptCredentialData(
+   13 | 	credential: CredentialsEntity,
+   14 | ): Promise<ICredentialsDb> {
+   15 | 	const { createCredentialsFromCredentialsEntity } = await import('@/credentials-helper');
+   16 | 	const coreCredential = createCredentialsFromCredentialsEntity(credential, true);
+   17 | 
+   18 | 	// @ts-ignore
+   19 | 	coreCredential.setData(credential.data);
+   20 | 
+   21 | 	return Object.assign(credential, coreCredential.getDataToSave());
+   22 | }
+   23 | 
+   24 | export async function decryptCredentialData(credential: ICredentialsDb): Promise<unknown> {
+   25 | 	const { createCredentialsFromCredentialsEntity } = await import('@/credentials-helper');
+   26 | 	const coreCredential = createCredentialsFromCredentialsEntity(credential);
+   27 | 
+   28 | 	return coreCredential.getData();
+   29 | }
+   30 | 
+   31 | const emptyAttributes = {
+   32 | 	name: 'test',
+   33 | 	type: 'test',
+   34 | 	data: '',
+   35 | };
+   36 | 
+   37 | export async function createManyCredentials(
+   38 | 	amount: number,
+   39 | 	attributes: Partial<CredentialsEntity> = emptyAttributes,
+   40 | ) {
+   41 | 	return await Promise.all(
+   42 | 		Array(amount)
+   43 | 			.fill(0)
+   44 | 			.map(async () => await createCredentials(attributes)),
+   45 | 	);
+   46 | }
+   47 | 
+   48 | export async function createCredentials(
+   49 | 	attributes: Partial<CredentialsEntity> = emptyAttributes,
+   50 | 	project?: Project,
+   51 | ) {
+   52 | 	const credentialsRepository = Container.get(CredentialsRepository);
+   53 | 	const credentials = await credentialsRepository.save(credentialsRepository.create(attributes));
+   54 | 
+   55 | 	if (project) {
+   56 | 		await Container.get(SharedCredentialsRepository).save(
+   57 | 			Container.get(SharedCredentialsRepository).create({
+   58 | 				project,
+   59 | 				credentials,
+   60 | 				role: 'credential:owner',
+   61 | 			}),
+   62 | 		);
+   63 | 	}
+   64 | 
+   65 | 	return credentials;
+   66 | }
+   67 | 
+   68 | /**
+   69 |  * Save a credential to the test DB, sharing it with a user.
+   70 |  */
+   71 | export async function saveCredential(
+   72 | 	credentialPayload: CredentialPayload,
+   73 | 	options:
+   74 | 		| { user: User; role: CredentialSharingRole }
+   75 | 		| {
+   76 | 				project: Project;
+   77 | 				role: CredentialSharingRole;
+   78 | 		  },
+   79 | ) {
+   80 | 	const role = options.role;
+   81 | 	const newCredential = new CredentialsEntity();
+   82 | 
+   83 | 	Object.assign(newCredential, credentialPayload);
+   84 | 
+   85 | 	await encryptCredentialData(newCredential);
+   86 | 
+   87 | 	const savedCredential = await Container.get(CredentialsRepository).save(newCredential);
+   88 | 
+   89 | 	savedCredential.data = newCredential.data;
+   90 | 
+   91 | 	if ('user' in options) {
+   92 | 		const user = options.user;
+   93 | 		const personalProject = await Container.get(ProjectRepository).getPersonalProjectForUserOrFail(
+   94 | 			user.id,
+   95 | 		);
+   96 | 
+   97 | 		await Container.get(SharedCredentialsRepository).save({
+   98 | 			user,
+   99 | 			credentials: savedCredential,
+  100 | 			role,
+  101 | 			project: personalProject,
+  102 | 		});
+  103 | 	} else {
+  104 | 		const project = options.project;
+  105 | 
+  106 | 		await Container.get(SharedCredentialsRepository).save({
+  107 | 			credentials: savedCredential,
+  108 | 			role,
+  109 | 			project,
+  110 | 		});
+  111 | 	}
+  112 | 
+  113 | 	return savedCredential;
+  114 | }
+  115 | 
+  116 | export async function shareCredentialWithUsers(credential: CredentialsEntity, users: User[]) {
+  117 | 	const newSharedCredentials = await Promise.all(
+  118 | 		users.map(async (user) => {
+  119 | 			const personalProject = await Container.get(
+  120 | 				ProjectRepository,
+  121 | 			).getPersonalProjectForUserOrFail(user.id);
+  122 | 
+  123 | 			return Container.get(SharedCredentialsRepository).create({
+  124 | 				credentialsId: credential.id,
+  125 | 				role: 'credential:user',
+  126 | 				projectId: personalProject.id,
+  127 | 			});
+  128 | 		}),
+  129 | 	);
+  130 | 
+  131 | 	return await Container.get(SharedCredentialsRepository).save(newSharedCredentials);
+  132 | }
+  133 | 
+  134 | export async function shareCredentialWithProjects(
+  135 | 	credential: CredentialsEntity,
+  136 | 	projects: Project[],
+  137 | ) {
+  138 | 	const newSharedCredentials = await Promise.all(
+  139 | 		projects.map(async (project) => {
+  140 | 			return Container.get(SharedCredentialsRepository).create({
+  141 | 				credentialsId: credential.id,
+  142 | 				role: 'credential:user',
+  143 | 				projectId: project.id,
+  144 | 			});
+  145 | 		}),
+  146 | 	);
+  147 | 
+  148 | 	return await Container.get(SharedCredentialsRepository).save(newSharedCredentials);
+  149 | }
+  150 | 
+  151 | export function affixRoleToSaveCredential(role: CredentialSharingRole) {
+  152 | 	return async (
+  153 | 		credentialPayload: CredentialPayload,
+  154 | 		options: { user: User } | { project: Project },
+  155 | 	) => await saveCredential(credentialPayload, { ...options, role });
+  156 | }
+  157 | 
+  158 | export async function getAllCredentials() {
+  159 | 	return await Container.get(CredentialsRepository).find();
+  160 | }
+  161 | 
+  162 | export const getCredentialById = async (id: string) =>
+  163 | 	await Container.get(CredentialsRepository).findOneBy({ id });
+  164 | 
+  165 | export async function getAllSharedCredentials() {
+  166 | 	return await Container.get(SharedCredentialsRepository).find();
+  167 | }
+  168 | 
+  169 | export async function getCredentialSharings(credential: CredentialsEntity) {
+  170 | 	return await Container.get(SharedCredentialsRepository).findBy({
+  171 | 		credentialsId: credential.id,
+  172 | 	});
+  173 | }
+```
+
+### Related File: `packages/cli/test/integration/shared/db/users.ts` (at f523897785e1)
+```
+    1 | import { randomEmail, randomName, randomValidPassword } from '@n8n/backend-test-utils';
+    2 | import {
+    3 | 	AuthIdentity,
+    4 | 	AuthIdentityRepository,
+    5 | 	GLOBAL_ADMIN_ROLE,
+    6 | 	GLOBAL_MEMBER_ROLE,
+    7 | 	GLOBAL_OWNER_ROLE,
+    8 | 	type Role,
+    9 | 	UserRepository,
+   10 | } from '@n8n/db';
+   11 | import { type User } from '@n8n/db';
+   12 | import { Container } from '@n8n/di';
+   13 | import type { ApiKeyScope } from '@n8n/permissions';
+   14 | import { getApiKeyScopesForRole } from '@n8n/permissions';
+   15 | import { hash } from 'bcryptjs';
+   16 | 
+   17 | import { MfaService } from '@/mfa/mfa.service';
+   18 | import { TOTPService } from '@/mfa/totp.service';
+   19 | import { PublicApiKeyService } from '@/services/public-api-key.service';
+   20 | import type { DeepPartial } from '@n8n/typeorm';
+   21 | 
+   22 | type ApiKeyOptions = {
+   23 | 	expiresAt?: number | null;
+   24 | 	scopes?: ApiKeyScope[];
+   25 | };
+   26 | 
+   27 | // pre-computed bcrypt hash for the string 'password', using `await hash('password', 10)`
+   28 | const passwordHash = '$2a$10$njedH7S6V5898mj6p0Jr..IGY9Ms.qNwR7RbSzzX9yubJocKfvGGK';
+   29 | 
+   30 | // A null password value means that no password will be set in the database
+   31 | // rendering the user as pending, an undefined value means we default
+   32 | // to 'password' as password.
+   33 | // Also we are hashing the plaintext password here if necessary
+   34 | async function handlePasswordSetup(password: string | null | undefined): Promise<string | null> {
+   35 | 	if (password === undefined) {
+   36 | 		return passwordHash;
+   37 | 	} else if (password === null) {
+   38 | 		return null;
+   39 | 	}
+   40 | 	return await hash(password, 1);
+   41 | }
+   42 | 
+   43 | /** Store a new user object, defaulting to a `member` */
+   44 | export async function newUser(attributes: DeepPartial<User> = {}): Promise<User> {
+   45 | 	const { email, password, firstName, lastName, role, ...rest } = attributes;
+   46 | 	return Container.get(UserRepository).create({
+   47 | 		email: email ?? randomEmail(),
+   48 | 		password: await handlePasswordSetup(password),
+   49 | 		firstName: firstName ?? randomName(),
+   50 | 		lastName: lastName ?? randomName(),
+   51 | 		role: role ?? GLOBAL_MEMBER_ROLE,
+   52 | 		...rest,
+   53 | 	});
+   54 | }
+   55 | 
+   56 | /** Store a user object in the DB */
+   57 | export async function createUser(attributes: DeepPartial<User> = {}): Promise<User> {
+   58 | 	const userInstance = await newUser(attributes);
+   59 | 	const { user } = await Container.get(UserRepository).createUserWithProject(userInstance);
+   60 | 	return user;
+   61 | }
+   62 | 
+   63 | export async function createLdapUser(attributes: DeepPartial<User>, ldapId: string): Promise<User> {
+   64 | 	const user = await createUser(attributes);
+   65 | 	await Container.get(AuthIdentityRepository).save(AuthIdentity.create(user, ldapId, 'ldap'));
+   66 | 	return user;
+   67 | }
+   68 | 
+   69 | export async function createUserWithMfaEnabled(
+   70 | 	data: { numberOfRecoveryCodes: number } = { numberOfRecoveryCodes: 10 },
+   71 | ) {
+   72 | 	const email = randomEmail();
+   73 | 	const password = randomValidPassword();
+   74 | 
+   75 | 	const toptService = new TOTPService();
+   76 | 
+   77 | 	const secret = toptService.generateSecret();
+   78 | 
+   79 | 	const mfaService = Container.get(MfaService);
+   80 | 
+   81 | 	const recoveryCodes = mfaService.generateRecoveryCodes(data.numberOfRecoveryCodes);
+   82 | 
+   83 | 	const { encryptedSecret, encryptedRecoveryCodes } = mfaService.encryptSecretAndRecoveryCodes(
+   84 | 		secret,
+   85 | 		recoveryCodes,
+   86 | 	);
+   87 | 
+   88 | 	const user = await createUser({
+   89 | 		mfaEnabled: true,
+   90 | 		password,
+   91 | 		email,
+   92 | 	});
+   93 | 
+   94 | 	await Container.get(UserRepository).update(user.id, {
+   95 | 		mfaSecret: encryptedSecret,
+   96 | 		mfaRecoveryCodes: encryptedRecoveryCodes,
+   97 | 	});
+   98 | 
+   99 | 	user.mfaSecret = encryptedSecret;
+  100 | 	user.mfaRecoveryCodes = encryptedRecoveryCodes;
+  101 | 
+  102 | 	return {
+  103 | 		user,
+  104 | 		rawPassword: password,
+  105 | 		rawSecret: secret,
+  106 | 		rawRecoveryCodes: recoveryCodes,
+  107 | 	};
+  108 | }
+  109 | 
+  110 | export const addApiKey = async (
+  111 | 	user: User,
+  112 | 	{ expiresAt = null, scopes = [] }: { expiresAt?: number | null; scopes?: ApiKeyScope[] } = {},
+  113 | ) => {
+  114 | 	return await Container.get(PublicApiKeyService).createPublicApiKeyForUser(user, {
+  115 | 		label: randomName(),
+  116 | 		expiresAt,
+  117 | 		scopes: scopes.length ? scopes : getApiKeyScopesForRole(user),
+  118 | 	});
+  119 | };
+  120 | 
+  121 | export async function createOwnerWithApiKey({ expiresAt = null, scopes = [] }: ApiKeyOptions = {}) {
+  122 | 	const owner = await createOwner();
+  123 | 	const apiKey = await addApiKey(owner, { expiresAt, scopes });
+  124 | 	owner.apiKeys = [apiKey];
+  125 | 	return owner;
+  126 | }
+  127 | 
+  128 | export async function createMemberWithApiKey({
+  129 | 	expiresAt = null,
+  130 | 	scopes = [],
+  131 | }: ApiKeyOptions = {}) {
+  132 | 	const member = await createMember();
+  133 | 	const apiKey = await addApiKey(member, { expiresAt, scopes });
+  134 | 	member.apiKeys = [apiKey];
+  135 | 	return member;
+  136 | }
+  137 | 
+  138 | export async function createAdminWithApiKey({ expiresAt = null, scopes = [] }: ApiKeyOptions = {}) {
+  139 | 	const member = await createAdmin();
+  140 | 	const apiKey = await addApiKey(member, { expiresAt, scopes });
+  141 | 	member.apiKeys = [apiKey];
+  142 | 	return member;
+  143 | }
+  144 | 
+  145 | export async function createOwner() {
+  146 | 	return await createUser({ role: GLOBAL_OWNER_ROLE });
+  147 | }
+  148 | 
+  149 | export async function createMember() {
+  150 | 	return await createUser({ role: GLOBAL_MEMBER_ROLE });
+  151 | }
+  152 | 
+  153 | export async function createAdmin() {
+  154 | 	return await createUser({ role: GLOBAL_ADMIN_ROLE });
+  155 | }
+  156 | 
+  157 | export async function createUserShell(role: Role): Promise<User> {
+  158 | 	const shell: DeepPartial<User> = { role };
+  159 | 
+  160 | 	if (role.slug !== GLOBAL_OWNER_ROLE.slug) {
+  161 | 		shell.email = randomEmail();
+  162 | 	}
+  163 | 
+  164 | 	const { user } = await Container.get(UserRepository).createUserWithProject(shell);
+  165 | 	return user;
+  166 | }
+  167 | 
+  168 | /**
+  169 |  * Create many users in the DB, defaulting to a `member`.
+  170 |  */
+  171 | export async function createManyUsers(
+  172 | 	amount: number,
+  173 | 	attributes: DeepPartial<User> = {},
+  174 | ): Promise<User[]> {
+  175 | 	const result = await Promise.all(
+  176 | 		Array(amount)
+  177 | 			.fill(0)
+  178 | 			.map(async () => {
+  179 | 				const userInstance = await newUser(attributes);
+  180 | 				return await Container.get(UserRepository).createUserWithProject(userInstance);
+  181 | 			}),
+  182 | 	);
+  183 | 	return result.map((result) => result.user);
+  184 | }
+  185 | 
+  186 | export const getAllUsers = async () =>
+  187 | 	await Container.get(UserRepository).find({
+  188 | 		relations: ['authIdentities', 'role'],
+  189 | 	});
+  190 | 
+  191 | export const getUserById = async (id: string) =>
+  192 | 	await Container.get(UserRepository).findOneOrFail({
+  193 | 		where: { id },
+  194 | 		relations: ['authIdentities', 'role'],
+  195 | 	});
+  196 | 
+  197 | export const getLdapIdentities = async () =>
+  198 | 	await Container.get(AuthIdentityRepository).find({
+  199 | 		where: { providerType: 'ldap' },
+  200 | 		relations: { user: true },
+  201 | 	});
+  202 | 
+  203 | export async function getGlobalOwner() {
+  204 | 	return await Container.get(UserRepository).findOneOrFail({
+  205 | 		where: { role: { slug: GLOBAL_OWNER_ROLE.slug } },
+  206 | 		relations: ['role'],
+  207 | 	});
+  208 | }
+```
+
+### Related File: `packages/cli/test/integration/shared/types.ts` (at f523897785e1)
+```
+    1 | import type { CredentialPayload } from '@n8n/backend-test-utils';
+    2 | import type { BooleanLicenseFeature, NumericLicenseFeature } from '@n8n/constants';
+    3 | import type { CredentialsEntity, Project, User, ICredentialsDb } from '@n8n/db';
+    4 | import type { Application } from 'express';
+    5 | import type { Server } from 'http';
+    6 | import type TestAgent from 'supertest/lib/agent';
+    7 | 
+    8 | import type { LicenseMocker } from './license';
+    9 | 
+   10 | type EndpointGroup =
+   11 | 	| 'health'
+   12 | 	| 'me'
+   13 | 	| 'users'
+   14 | 	| 'auth'
+   15 | 	| 'oauth2'
+   16 | 	| 'owner'
+   17 | 	| 'passwordReset'
+   18 | 	| 'credentials'
+   19 | 	| 'workflows'
+   20 | 	| 'publicApi'
+   21 | 	| 'community-packages'
+   22 | 	| 'ldap'
+   23 | 	| 'saml'
+   24 | 	| 'sourceControl'
+   25 | 	| 'eventBus'
+   26 | 	| 'license'
+   27 | 	| 'variables'
+   28 | 	| 'annotationTags'
+   29 | 	| 'tags'
+   30 | 	| 'externalSecrets'
+   31 | 	| 'mfa'
+   32 | 	| 'metrics'
+   33 | 	| 'executions'
+   34 | 	| 'workflowHistory'
+   35 | 	| 'binaryData'
+   36 | 	| 'invitations'
+   37 | 	| 'debug'
+   38 | 	| 'project'
+   39 | 	| 'role'
+   40 | 	| 'dynamic-node-parameters'
+   41 | 	| 'apiKeys'
+   42 | 	| 'evaluation'
+   43 | 	| 'ai'
+   44 | 	| 'folder'
+   45 | 	| 'insights'
+   46 | 	| 'data-store'
+   47 | 	| 'module-settings'
+   48 | 	| 'data-table'
+   49 | 	| 'third-party-licenses';
+   50 | 
+   51 | type ModuleName = 'insights' | 'external-secrets' | 'community-packages' | 'data-table';
+   52 | 
+   53 | export interface SetupProps {
+   54 | 	endpointGroups?: EndpointGroup[];
+   55 | 	enabledFeatures?: BooleanLicenseFeature[];
+   56 | 	quotas?: Partial<{ [K in NumericLicenseFeature]: number }>;
+   57 | 	modules?: ModuleName[];
+   58 | }
+   59 | 
+   60 | export type SuperAgentTest = TestAgent;
+   61 | 
+   62 | export interface TestServer {
+   63 | 	app: Application;
+   64 | 	httpServer: Server;
+   65 | 	authAgentFor: (user: User) => TestAgent;
+   66 | 	publicApiAgentFor: (user: User) => TestAgent;
+   67 | 	publicApiAgentWithApiKey: (apiKey: string) => TestAgent;
+   68 | 	publicApiAgentWithoutApiKey: () => TestAgent;
+   69 | 	authlessAgent: TestAgent;
+   70 | 	restlessAgent: TestAgent;
+   71 | 	license: LicenseMocker;
+   72 | }
+   73 | 
+   74 | export type SaveCredentialFunction = (
+   75 | 	credentialPayload: CredentialPayload,
+   76 | 	options: { user: User } | { project: Project },
+   77 | ) => Promise<CredentialsEntity & ICredentialsDb>;
+```
+
+### Related File: `packages/cli/test/integration/shared/utils/index.ts` (at f523897785e1)
+```
+    1 | import { mockInstance } from '@n8n/backend-test-utils';
+    2 | import { SettingsRepository, WorkflowEntity } from '@n8n/db';
+    3 | import { Container } from '@n8n/di';
+    4 | import { mock } from 'jest-mock-extended';
+    5 | import {
+    6 | 	BinaryDataConfig,
+    7 | 	BinaryDataService,
+    8 | 	InstanceSettings,
+    9 | 	UnrecognizedNodeTypeError,
+   10 | 	type DirectoryLoader,
+   11 | } from 'n8n-core';
+   12 | import { Ftp } from 'n8n-nodes-base/credentials/Ftp.credentials';
+   13 | import { GithubApi } from 'n8n-nodes-base/credentials/GithubApi.credentials';
+   14 | import { Cron } from 'n8n-nodes-base/nodes/Cron/Cron.node';
+   15 | import { FormTrigger } from 'n8n-nodes-base/nodes/Form/FormTrigger.node';
+   16 | import { ScheduleTrigger } from 'n8n-nodes-base/nodes/Schedule/ScheduleTrigger.node';
+   17 | import { Set } from 'n8n-nodes-base/nodes/Set/Set.node';
+   18 | import { Start } from 'n8n-nodes-base/nodes/Start/Start.node';
+   19 | import type { INodeTypeData, INode } from 'n8n-workflow';
+   20 | import type request from 'supertest';
+   21 | import { v4 as uuid } from 'uuid';
+   22 | 
+   23 | import config from '@/config';
+   24 | import { AUTH_COOKIE_NAME } from '@/constants';
+   25 | import { ExecutionService } from '@/executions/execution.service';
+   26 | import { LoadNodesAndCredentials } from '@/load-nodes-and-credentials';
+   27 | import { Push } from '@/push';
+   28 | 
+   29 | export { setupTestServer } from './test-server';
+   30 | 
+   31 | // ----------------------------------
+   32 | //          initializers
+   33 | // ----------------------------------
+   34 | 
+   35 | /**
+   36 |  * Initialize node types.
+   37 |  */
+   38 | export async function initActiveWorkflowManager() {
+   39 | 	mockInstance(BinaryDataConfig);
+   40 | 	mockInstance(InstanceSettings, {
+   41 | 		isMultiMain: false,
+   42 | 	});
+   43 | 
+   44 | 	mockInstance(Push);
+   45 | 	mockInstance(ExecutionService);
+   46 | 	const { ActiveWorkflowManager } = await import('@/active-workflow-manager');
+   47 | 	const activeWorkflowManager = Container.get(ActiveWorkflowManager);
+   48 | 	await activeWorkflowManager.init();
+   49 | 	return activeWorkflowManager;
+   50 | }
+   51 | 
+   52 | /**
+   53 |  * Initialize node types.
+   54 |  */
+   55 | export async function initCredentialsTypes(): Promise<void> {
+   56 | 	Container.get(LoadNodesAndCredentials).loaded.credentials = {
+   57 | 		githubApi: {
+   58 | 			type: new GithubApi(),
+   59 | 			sourcePath: '',
+   60 | 		},
+   61 | 		ftp: {
+   62 | 			type: new Ftp(),
+   63 | 			sourcePath: '',
+   64 | 		},
+   65 | 	};
+   66 | }
+   67 | 
+   68 | /**
+   69 |  * Initialize node types.
+   70 |  */
+   71 | export async function initNodeTypes(customNodes?: INodeTypeData) {
+   72 | 	const defaultNodes: INodeTypeData = {
+   73 | 		'n8n-nodes-base.start': {
+   74 | 			type: new Start(),
+   75 | 			sourcePath: '',
+   76 | 		},
+   77 | 		'n8n-nodes-base.cron': {
+   78 | 			type: new Cron(),
+   79 | 			sourcePath: '',
+   80 | 		},
+   81 | 		'n8n-nodes-base.set': {
+   82 | 			type: new Set(),
+   83 | 			sourcePath: '',
+   84 | 		},
+   85 | 		'n8n-nodes-base.scheduleTrigger': {
+   86 | 			type: new ScheduleTrigger(),
+   87 | 			sourcePath: '',
+   88 | 		},
+   89 | 		'n8n-nodes-base.formTrigger': {
+   90 | 			type: new FormTrigger(),
+   91 | 			sourcePath: '',
+   92 | 		},
+   93 | 	};
+   94 | 
+   95 | 	ScheduleTrigger.prototype.trigger = async () => ({});
+   96 | 	const nodes = customNodes ?? defaultNodes;
+   97 | 	const loader = mock<DirectoryLoader>();
+   98 | 	loader.getNode.mockImplementation((nodeType) => {
+   99 | 		const node = nodes[`n8n-nodes-base.${nodeType}`];
+  100 | 		if (!node) throw new UnrecognizedNodeTypeError('n8n-nodes-base', nodeType);
+  101 | 		return node;
+  102 | 	});
+  103 | 
+  104 | 	const loadNodesAndCredentials = Container.get(LoadNodesAndCredentials);
+  105 | 	loadNodesAndCredentials.loaders = { 'n8n-nodes-base': loader };
+  106 | 	loadNodesAndCredentials.loaded.nodes = nodes;
+  107 | }
+  108 | 
+  109 | /**
+  110 |  * Initialize a BinaryDataService for test runs.
+  111 |  */
+  112 | export async function initBinaryDataService(mode: 'default' | 'filesystem' = 'default') {
+  113 | 	const config = mock<BinaryDataConfig>({
+  114 | 		mode,
+  115 | 		availableModes: [mode],
+  116 | 		localStoragePath: '',
+  117 | 	});
+  118 | 	const binaryDataService = new BinaryDataService(config);
+  119 | 	await binaryDataService.init();
+  120 | 	Container.set(BinaryDataService, binaryDataService);
+  121 | }
+  122 | 
+  123 | /**
+  124 |  * Extract the value (token) of the auth cookie in a response.
+  125 |  */
+  126 | export function getAuthToken(response: request.Response, authCookieName = AUTH_COOKIE_NAME) {
+  127 | 	const cookiesHeader = response.headers['set-cookie'];
+  128 | 	if (!cookiesHeader) return undefined;
+  129 | 
+  130 | 	const cookies = Array.isArray(cookiesHeader) ? cookiesHeader : [cookiesHeader];
+  131 | 
+  132 | 	const authCookie = cookies.find((c) => c.startsWith(`${authCookieName}=`));
+  133 | 
+  134 | 	if (!authCookie) return undefined;
+  135 | 
+  136 | 	const match = authCookie.match(new RegExp(`(^| )${authCookieName}=(?<token>[^;]+)`));
+  137 | 
+  138 | 	if (!match?.groups) return undefined;
+  139 | 
+  140 | 	return match.groups.token;
+  141 | }
+  142 | 
+  143 | // ----------------------------------
+  144 | //            settings
+  145 | // ----------------------------------
+  146 | 
+  147 | export async function isInstanceOwnerSetUp() {
+  148 | 	const { value } = await Container.get(SettingsRepository).findOneByOrFail({
+  149 | 		key: 'userManagement.isInstanceOwnerSetUp',
+  150 | 	});
+  151 | 
+  152 | 	return Boolean(value);
+  153 | }
+  154 | 
+  155 | export const setInstanceOwnerSetUp = async (value: boolean) => {
+  156 | 	config.set('userManagement.isInstanceOwnerSetUp', value);
+  157 | 
+  158 | 	await Container.get(SettingsRepository).update(
+  159 | 		{ key: 'userManagement.isInstanceOwnerSetUp' },
+  160 | 		{ value: JSON.stringify(value) },
+  161 | 	);
+  162 | };
+  163 | 
+  164 | // ----------------------------------
+  165 | //           community nodes
+  166 | // ----------------------------------
+  167 | 
+  168 | export * from './community-nodes';
+  169 | 
+  170 | // ----------------------------------
+  171 | //           workflow
+  172 | // ----------------------------------
+  173 | 
+  174 | export function makeWorkflow(options?: {
+  175 | 	withPinData: boolean;
+  176 | 	withCredential?: { id: string; name: string };
+  177 | }) {
+  178 | 	const workflow = new WorkflowEntity();
+  179 | 
+  180 | 	const node: INode = {
+  181 | 		id: uuid(),
+  182 | 		name: 'Cron',
+  183 | 		type: 'n8n-nodes-base.cron',
+  184 | 		parameters: {},
+  185 | 		typeVersion: 1,
+  186 | 		position: [740, 240],
+  187 | 	};
+  188 | 
+  189 | 	if (options?.withCredential) {
+  190 | 		node.credentials = {
+  191 | 			spotifyApi: options.withCredential,
+  192 | 		};
+  193 | 	}
+  194 | 
+  195 | 	workflow.name = 'My Workflow';
+  196 | 	workflow.active = false;
+  197 | 	workflow.connections = {};
+  198 | 	workflow.nodes = [node];
+  199 | 
+  200 | 	if (options?.withPinData) {
+  201 | 		workflow.pinData = MOCK_PINDATA;
+  202 | 	}
+  203 | 
+  204 | 	return workflow;
+  205 | }
+  206 | 
+  207 | export const MOCK_PINDATA = { Spotify: [{ json: { myKey: 'myValue' } }] };
+```
+
+### Related File: `packages/cli/test/integration/shared/utils/users.ts` (at f523897785e1)
+```
+    1 | import type { User, PublicUser } from '@n8n/db';
+    2 | 
+    3 | export const validateUser = (user: PublicUser) => {
+    4 | 	expect(typeof user.id).toBe('string');
+    5 | 	expect(user.email).toBeDefined();
+    6 | 	expect(user.firstName).toBeDefined();
+    7 | 	expect(user.lastName).toBeDefined();
+    8 | 	expect(typeof user.isOwner).toBe('boolean');
+    9 | 	expect(user.isPending).toBe(false);
+   10 | 	expect(user.signInType).toBe('email');
+   11 | 	expect(user.settings).toBe(null);
+   12 | 	expect(user.personalizationAnswers).toBeNull();
+   13 | 	expect(user.password).toBeUndefined();
+   14 | 	expect(user.role).toBeDefined();
+   15 | 	expect(typeof (user as any).mfaEnabled).toBe('boolean');
+   16 | };
+   17 | 
+   18 | export type UserInvitationResult = {
+   19 | 	user: Pick<User, 'id' | 'email'> & { inviteAcceptUrl: string; emailSent: boolean };
+   20 | 	error?: string;
+   21 | };
+```

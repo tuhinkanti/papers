@@ -1,0 +1,193 @@
+{"c187637446e79e108": {"path": "src/metabase/analytics/stats.clj", "start_line": 621, "end_line": 621, "side": "right", "category": "Code Defect", "severity": "medium", "comment": "`data-test-metrics` is merged into every stats ping, but the OSS implementation returns zero counts and the enterprise implementation performs database counts unconditionally. This adds two queries to the stats collection path even when the data-testing feature is disabled, potentially introducing needless work on every ping. Gate collection on whether the feature is enabled, or otherwise avoid the database counts when no data-testing rows can be relevant."}}
+
+Pinned diff
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/db.clj b/enterprise/backend/src/metabase_enterprise/data_testing/db.clj
+index 88a6260e8b7b..c5bae755a945 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/db.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/db.clj
+@@ -343,6 +343,16 @@
+   "The models of the saved tests."
+   [:enum :model/TransformTest :model/CardTest :model/ActionTest :model/SegmentTest :model/MeasureTest])
+ 
++(mu/defn saved-test-count :- :int
++  "The number of saved tests of `model`."
++  [model :- saved-test-model]
++  (t2/count model))
++
++(mu/defn test-run-count-since :- :int
++  "The number of DataTestRuns started at or after `since`."
++  [since :- ms/TemporalInstant]
++  (t2/count :model/DataTestRun :start_time [:>= since]))
++
+ (mu/defn saved-test-ids-of-subjects :- [:sequential ms/PositiveInt]
+   "The ids of the tests of `model` whose `subject-column` holds one of `subject-ids`."
+   [model          :- saved-test-model
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/init.clj b/enterprise/backend/src/metabase_enterprise/data_testing/init.clj
+index 21415ac7db22..79225d097de4 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/init.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/init.clj
+@@ -19,4 +19,5 @@
+    [metabase-enterprise.data-testing.run-tracking]
+    [metabase-enterprise.data-testing.segment-api]
+    [metabase-enterprise.data-testing.settings]
++   [metabase-enterprise.data-testing.stats]
+    [metabase-enterprise.data-testing.suite-api]))
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/stats.clj b/enterprise/backend/src/metabase_enterprise/data_testing/stats.clj
+new file mode 100644
+index 000000000000..5c6862d4895e
+--- /dev/null
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/stats.clj
+@@ -0,0 +1,19 @@
++(ns metabase-enterprise.data-testing.stats
++  "Data test counts for the anonymous stats ping."
++  (:require
++   [malli.core :as mc]
++   [metabase-enterprise.data-testing.db :as data-testing.db]
++   [metabase-enterprise.data-testing.schema :as data-testing.schema]
++   [metabase-enterprise.data-testing.test-type :as data-testing.test-type]
++   [metabase.premium-features.core :refer [defenterprise]]
++   [metabase.util.malli.registry :as mr]))
++
++(defenterprise data-test-counts
++  "Returns `{:tests n :runs m}`: `n` saved data tests of every type, and `m` data test runs started at or after
++  `since`, with or without the `:transforms-testing` feature."
++  ;; Tests and runs saved while the feature was on remain after it is off.
++  :feature :none
++  [since]
++  {:tests (transduce (map #(data-testing.db/saved-test-count (:model (data-testing.test-type/spec %))))
++                     + 0 (mc/children (mr/resolve-schema ::data-testing.schema/test-type)))
++   :runs  (data-testing.db/test-run-count-since since)})
+diff --git a/enterprise/backend/test/metabase_enterprise/data_testing/stats_test.clj b/enterprise/backend/test/metabase_enterprise/data_testing/stats_test.clj
+new file mode 100644
+index 000000000000..2247b49762b6
+--- /dev/null
++++ b/enterprise/backend/test/metabase_enterprise/data_testing/stats_test.clj
+@@ -0,0 +1,77 @@
++(ns metabase-enterprise.data-testing.stats-test
++  (:require
++   [clojure.test :refer :all]
++   [java-time.api :as t]
++   [metabase-enterprise.data-testing.stats :as data-testing.stats]
++   [metabase-enterprise.data-testing.test-util :as data-testing.test-util]
++   [metabase.analytics.stats :as stats]
++   [metabase.app-db.core :as mdb]
++   [metabase.test :as mt]
++   [metabase.test.fixtures :as fixtures]))
++
++(use-fixtures :once (fixtures/initialize :db))
++
++(deftest data-test-metrics-test
++  (testing "counts saved card and segment tests, and the runs of the last 24 hours, with no premium features"
++    (mt/with-premium-features #{}
++      (let [before (#'stats/data-test-metrics)
++            run    (fn [test-type test-id hours-ago]
++                     {:test_type  test-type
++                      :test_id    test-id
++                      :start_time (t/minus (t/offset-date-time) (t/hours hours-ago))})]
++        (mt/with-temp [:model/Card        {card-id :id}         {}
++                       :model/Segment     {segment-id :id}      {}
++                       :model/CardTest    {card-test-id :id}    {:card_id card-id}
++                       :model/SegmentTest {segment-test-id :id} {:segment_id segment-id}
++                       :model/DataTestRun _                     (run :card    card-test-id    1)
++                       :model/DataTestRun _                     (run :card    card-test-id    2)
++                       :model/DataTestRun _                     (run :segment segment-test-id 23)
++                       :model/DataTestRun _                     (run :card    card-test-id    25)]
++          (is (= (merge-with + before {:data_tests 2 :data_test_runs_last_24h 3})
++                 (#'stats/data-test-metrics))))))))
++
++(deftest every-saved-test-type-is-counted-test
++  (testing "the saved tests of transforms, cards, actions, segments and measures are each counted"
++    (let [before (:tests (data-testing.stats/data-test-counts (t/offset-date-time)))]
++      (mt/with-temp [:model/Transform     {transform-id :id} {}
++                     :model/Card          {card-id :id}      {}
++                     :model/Segment       {segment-id :id}   (data-testing.test-util/from-google-segment)
++                     :model/Measure       {measure-id :id}   (data-testing.test-util/from-google-measure)
++                     :model/TransformTest _                  {:transform_id transform-id}
++                     :model/CardTest      _                  {:card_id card-id}
++                     :model/SegmentTest   _                  {:segment_id segment-id}
++                     :model/MeasureTest   _                  {:measure_id measure-id}]
++        (mt/with-actions-enabled
++          (mt/with-actions [_ {:type :model :dataset_query (data-testing.test-util/table-query :categories)}
++                            {:keys [action-id]} {}]
++            (mt/with-temp [:model/ActionTest _ {:action_id action-id}]
++              (is (= (+ before 5)
++                     (:tests (data-testing.stats/data-test-counts (t/offset-date-time))))))))))))
++
++(deftest run-started-at-the-cutoff-is-counted-test
++  (testing "a run that started exactly at `since` is counted, and one that started a second earlier is not"
++    (let [since  (t/truncate-to (t/minus (t/offset-date-time) (t/hours 1)) :seconds)
++          before (:runs (data-testing.stats/data-test-counts since))]
++      (mt/with-temp [:model/Card        {card-id :id}      {}
++                     :model/CardTest    {card-test-id :id} {:card_id card-id}
++                     :model/DataTestRun _                  {:test_type :card :test_id card-test-id :start_time since}
++                     :model/DataTestRun _                  {:test_type :card :test_id card-test-id
++                                                            :start_time (t/minus since (t/seconds 1))}]
++        (is (= (inc before)
++               (:runs (data-testing.stats/data-test-counts since))))))))
++
++(deftest rows-of-other-worktrees-are-left-out-test
++  (testing "tests and runs saved in a branch worktree are not counted in the main app"
++    (let [before (#'stats/data-test-metrics)]
++      (mt/with-temp [:model/RemoteSyncWorktree {worktree-id :id} {:branch (mt/random-name)}]
++        (mdb/with-worktree-scope worktree-id
++          (mt/with-temp [:model/Card        {card-id :id}      {}
++                         :model/CardTest    {card-test-id :id} {:card_id card-id}
++                         :model/DataTestRun _                  {:test_type :card :test_id card-test-id
++                                                                :start_time (t/offset-date-time)}]
++            (testing "premise: the branch worktree counts them"
++              (is (= {:data_tests 1 :data_test_runs_last_24h 1}
++                     (merge-with - (#'stats/data-test-metrics)
++                                 (mdb/with-default-worktree-scope (#'stats/data-test-metrics))))))
++            (testing "the main app does not"
++              (is (= before (mdb/with-default-worktree-scope (#'stats/data-test-metrics)))))))))))
+diff --git a/src/metabase/analytics/stats.clj b/src/metabase/analytics/stats.clj
+index 418489044840..606111e9a14a 100644
+--- a/src/metabase/analytics/stats.clj
++++ b/src/metabase/analytics/stats.clj
+@@ -583,6 +583,20 @@
+     {:transforms               (analytics.db/transform-count)
+      :transform_runs_last_24h  (analytics.db/transform-run-count-since one-day-ago)}))
+ 
++(defenterprise data-test-counts
++  "Returns `{:tests n :runs m}`: `n` saved data tests, and `m` data test runs started at or after `since`. Zeros in
++  OSS."
++  metabase-enterprise.data-testing.stats
++  [_since]
++  {:tests 0 :runs 0})
++
++(defn- data-test-metrics
++  "Returns data test usage metrics for the Snowplow stats ping."
++  []
++  (let [{:keys [tests runs]} (data-test-counts (->one-day-ago))]
++    {:data_tests              tests
++     :data_test_runs_last_24h runs}))
++
+ (defenterprise remote-sync-stats
+   "Counts of the content a full Git sync export serializes, by model and in total, empty without Git sync."
+   metabase-enterprise.remote-sync.stats
+@@ -607,6 +621,7 @@
+       :query_executions_last_24h       (analytics.db/query-execution-count-since one-day-ago)
+       :entity_id_translations_last_24h total-translation-count}
+      (transform-metrics)
++     (data-test-metrics)
+      (remote-sync-metrics))))
+ 
+ (def ^:private string-keyed-int-histogram
+@@ -763,6 +778,8 @@
+                    [:entity_id_translations_last_24h :int]
+                    [:transforms :int]
+                    [:transform_runs_last_24h :int]
++                   [:data_tests :int]
++                   [:data_test_runs_last_24h :int]
+                    [:remote_sync_action_count {:optional true} :int]
+                    [:remote_sync_card_count {:optional true} :int]
+                    [:remote_sync_content_count {:optional true} :int]
+@@ -797,6 +814,8 @@
+     [:collections                     (get-in stats [:stats :collection :collections] 0)              #{"collections"}]
+     [:connected_databases             (get-in stats [:stats :database :databases :total] 0)           #{"databases"}]
+     [:dashboards_with_params          (get-in stats [:stats :dashboard :with_params] 0)               #{"dashboards"}]
++    [:data_test_runs_last_24h         (:data_test_runs_last_24h metric-info 0)                        #{"data_tests"}]
++    [:data_tests                      (:data_tests metric-info 0)                                     #{"data_tests"}]
+     [:embedded_dashboards             (get-in stats [:stats :dashboard :embedded :total] 0)           #{"dashboards" "embedding"}]
+     [:embedded_questions              (get-in stats [:stats :question :embedded :total] 0)            #{"questions" "embedding"}]
+     [:entity_id_translations_last_24h (:entity_id_translations_last_24h metric-info 0)                #{"embedding"}]

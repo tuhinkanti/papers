@@ -1,0 +1,32 @@
+{
+ "model": "claude-haiku-5-5",
+ "instance_id": "vllm-project__vllm#pr41046",
+ "effort": "low",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "vllm/model_executor/layers/fused_moe/expert_map_manager.py",
+   "start_line": 486,
+   "end_line": 516,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "`_init_round_robin_expert_routing_tables` creates all tensors (`torch.arange`, `torch.remainder`, `torch.tensor`, `torch.empty_like`) without a device argument, so they are allocated on CPU. The original `ensure_round_robin_expert_routing_tables` took `device=self._expert_map.device` and placed them on the layer's device. `__init__` calls `_init_routing_tables()` with no device context, so on GPU deployments the routing tables are CPU tensors. They are then registered as layer buffers and passed to the DeepEP/NIXL prepare-finalize path, which can cause device-mismatch errors or forced host-device copies. Only `update()` wraps the call in `with device:`, so the initial path is inconsistent with the original behavior."
+  },
+  {
+   "path": "vllm/model_executor/layers/fused_moe/layer.py",
+   "start_line": 524,
+   "end_line": 534,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`update_expert_map_info()` registers the routing-table buffers only when `routing_tables is not None` and never clears them otherwise. If a reconfiguration via `update_expert_map()` makes the manager return `None` (for example, the placement falls back from round_robin to linear, or `needs_round_robin_routing_tables` no longer holds), the previously registered `expert_global_to_physical`, `expert_physical_to_global`, and `expert_local_to_global` buffers remain. `_expert_routing_tables()` then keeps returning the stale tables via its `hasattr` check, so kernels can route with mappings that no longer match the current EP topology."
+  }
+ ],
+ "comments": 2,
+ "attempts": 1,
+ "input_tokens": 29681,
+ "output_tokens": 2246,
+ "cost_usd_reported": 0.00149295,
+ "seconds": 11.0
+}

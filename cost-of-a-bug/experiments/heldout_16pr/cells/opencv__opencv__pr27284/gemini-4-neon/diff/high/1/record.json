@@ -1,0 +1,113 @@
+{
+ "context": "diff",
+ "effort": "high",
+ "model": "gemini-4-neon",
+ "pr": "opencv__opencv#pr27284",
+ "rep": 1,
+ "status": "DELIVERED",
+ "reported_model": "gemini-4-neon-high",
+ "steps": [
+  "agent_response",
+  "user_input"
+ ],
+ "num_turns": 1,
+ "advertised_tools": 60,
+ "text": "{\"findings\": [{\"path\": \"modules/java/generator/gen_java.py\", \"start_line\": 93, \"end_line\": 99, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"The \\\"byte[]\\\" type_dict entry acquires a native pointer via env->GetByteArrayElements(%(n)s, NULL) in jni_var, but defines no corresponding env->ReleaseByteArrayElements(...) cleanup. Every JNI call using this mapping leaks the pinned/copied array buffer, and whenever the JVM returns a copy instead of pinning, mutations written by the native function (such as IStreamReader::read) are never copied back into the Java byte[]. It also invokes GetByteArrayElements without checking for a null jbyteArray or a null return value.\"}, {\"path\": \"modules/videoio/misc/java/gen_dict.json\", \"start_line\": 11, \"end_line\": 11, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"The jni_var template for Ptr_IStreamReader hardcodes the parameter name 'source' (\\\"auto n_%(n)s = makePtr<JavaStreamReader>(env, source)\\\") instead of using the placeholder %(n)s. Any wrapped function taking a Ptr<IStreamReader> parameter with a name other than 'source' will generate uncompilable C++ code referencing an undeclared identifier.\"}, {\"path\": \"modules/videoio/misc/java/src/cpp/videoio_converters.cpp\", \"start_line\": 3, \"end_line\": 34, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"JavaStreamReader caches the thread-local JNIEnv* passed to its constructor and reuses it in read(), seek(), and ~JavaStreamReader(). In JNI, a JNIEnv* is only valid on the thread that obtained it; if VideoCapture invokes read()/seek() from a different thread (e.g., an internal backend worker thread) or destroys the reader on another thread (such as the JVM GC/finalizer thread), reusing the cached JNIEnv* causes undefined behavior and JVM crashes. Store JavaVM* (via GetJavaVM) and obtain or attach the current thread's JNIEnv* on each call.\"}, {\"path\": \"modules/videoio/misc/java/src/cpp/videoio_converters.cpp\", \"start_line\": 3, \"end_line\": 9, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"JavaStreamReader::JavaStreamReader does not check whether _obj (or the resulting global ref obj) is NULL before calling env->GetObjectClass(obj). If Java passes null for IStreamReader, GetObjectClass(NULL) triggers a fatal JNI error/JVM crash. In addition, the local jclass reference 'cls' is never freed with env->DeleteLocalRef(cls), and failed GetMethodID calls leave a pending NoSuchMethodError exception on env.\"}, {\"path\": \"modules/videoio/misc/java/src/cpp/videoio_converters.cpp\", \"start_line\": 16, \"end_line\": 34, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"JavaStreamReader::read (and seek) has multiple JNI and bounds defects: (1) 'size' (long long) is cast directly to 32-bit jsize without checking buffer == nullptr, size <= 0, or size > INT_MAX, risking negative sizes or integer truncation; (2) neither read() nor seek() checks env->ExceptionCheck() after CallLongMethod (or NewByteArray), so if Java throws an exception, GetByteArrayRegion or subsequent JNI calls execute with a pending exception (violating JNI rules and aborting under CheckJNI); and (3) GetByteArrayRegion unconditionally copies all 'size' bytes even on partial reads (res < size), EOF (res == 0), or errors (res < 0), and 'res' is returned without validating res <= size.\"}, {\"path\": \"modules/videoio/misc/java/src/cpp/videoio_converters.cpp\", \"start_line\": 39, \"end_line\": 44, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"vector_VideoCaptureAPIs_to_List stores the return value of env->FindClass(\\\"java/lang/Integer\\\") in a static jclass variable (and similarly juArrayList if ARRAYLIST(env) returns a local ref). FindClass returns a JNI local reference that becomes invalid as soon as the native call returns to Java, so reusing static jInteger on any subsequent call or from another thread uses a dangling local reference and causes undefined behavior or a JVM crash. Promote cached jclass references with env->NewGlobalRef(...) (with null checks) or resolve them per call.\"}, {\"path\": \"modules/videoio/misc/java/src/cpp/videoio_converters.cpp\", \"start_line\": 46, \"end_line\": 49, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"env->NewObject(juArrayList, m_create, vs.size()) passes size_t to a C variadic JNI function whose Java ArrayList constructor expects a 32-bit jint. On 64-bit platforms where sizeof(size_t) != sizeof(jint), this variadic type mismatch is undefined behavior and can pass a corrupted capacity; cast explicitly with static_cast<jint>(vs.size()) (and static_cast<jint>(vs[i]) on line 49).\"}, {\"path\": \"modules/videoio/misc/java/src/cpp/videoio_converters.hpp\", \"start_line\": 9, \"end_line\": 21, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"low\", \"comment\": \"JavaStreamReader owns a raw JNI global reference (obj) freed in ~JavaStreamReader() but does not delete or implement copy/move constructors and assignment operators. Copying an instance would cause env->DeleteGlobalRef(obj) to be invoked multiple times on the same global reference.\"}, {\"path\": \"modules/videoio/misc/java/test/VideoCaptureTest.java\", \"start_line\": 100, \"end_line\": 142, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"low\", \"comment\": \"testConstructorStream opens a RandomAccessFile and a VideoCapture without releasing capture or closing f in a finally/try-with-resources block, leaking the file descriptor and native reader resources. Additionally, the test's seek() implementation (lines 123-125) only handles origin == 0 (SEEK_SET) and silently ignores SEEK_CUR (1) and SEEK_END (2), returning the current file pointer instead of seeking relative to the current offset or end of file.\"}]}\n",
+ "input_tokens": 7195,
+ "reasoning_tokens": 18185,
+ "output_tokens": 19745,
+ "usage_raw": {
+  "input_tokens": 7195,
+  "output_tokens": 19745,
+  "thinking_tokens": 18185,
+  "cache_read_tokens": 8263,
+  "total_tokens": 26940
+ },
+ "reason": null,
+ "findings": [
+  {
+   "path": "modules/java/generator/gen_java.py",
+   "start_line": 93,
+   "end_line": 99,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The \"byte[]\" type_dict entry acquires a native pointer via env->GetByteArrayElements(%(n)s, NULL) in jni_var, but defines no corresponding env->ReleaseByteArrayElements(...) cleanup. Every JNI call using this mapping leaks the pinned/copied array buffer, and whenever the JVM returns a copy instead of pinning, mutations written by the native function (such as IStreamReader::read) are never copied back into the Java byte[]. It also invokes GetByteArrayElements without checking for a null jbyteArray or a null return value."
+  },
+  {
+   "path": "modules/videoio/misc/java/gen_dict.json",
+   "start_line": 11,
+   "end_line": 11,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The jni_var template for Ptr_IStreamReader hardcodes the parameter name 'source' (\"auto n_%(n)s = makePtr<JavaStreamReader>(env, source)\") instead of using the placeholder %(n)s. Any wrapped function taking a Ptr<IStreamReader> parameter with a name other than 'source' will generate uncompilable C++ code referencing an undeclared identifier."
+  },
+  {
+   "path": "modules/videoio/misc/java/src/cpp/videoio_converters.cpp",
+   "start_line": 3,
+   "end_line": 34,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "JavaStreamReader caches the thread-local JNIEnv* passed to its constructor and reuses it in read(), seek(), and ~JavaStreamReader(). In JNI, a JNIEnv* is only valid on the thread that obtained it; if VideoCapture invokes read()/seek() from a different thread (e.g., an internal backend worker thread) or destroys the reader on another thread (such as the JVM GC/finalizer thread), reusing the cached JNIEnv* causes undefined behavior and JVM crashes. Store JavaVM* (via GetJavaVM) and obtain or attach the current thread's JNIEnv* on each call."
+  },
+  {
+   "path": "modules/videoio/misc/java/src/cpp/videoio_converters.cpp",
+   "start_line": 3,
+   "end_line": 9,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "JavaStreamReader::JavaStreamReader does not check whether _obj (or the resulting global ref obj) is NULL before calling env->GetObjectClass(obj). If Java passes null for IStreamReader, GetObjectClass(NULL) triggers a fatal JNI error/JVM crash. In addition, the local jclass reference 'cls' is never freed with env->DeleteLocalRef(cls), and failed GetMethodID calls leave a pending NoSuchMethodError exception on env."
+  },
+  {
+   "path": "modules/videoio/misc/java/src/cpp/videoio_converters.cpp",
+   "start_line": 16,
+   "end_line": 34,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "JavaStreamReader::read (and seek) has multiple JNI and bounds defects: (1) 'size' (long long) is cast directly to 32-bit jsize without checking buffer == nullptr, size <= 0, or size > INT_MAX, risking negative sizes or integer truncation; (2) neither read() nor seek() checks env->ExceptionCheck() after CallLongMethod (or NewByteArray), so if Java throws an exception, GetByteArrayRegion or subsequent JNI calls execute with a pending exception (violating JNI rules and aborting under CheckJNI); and (3) GetByteArrayRegion unconditionally copies all 'size' bytes even on partial reads (res < size), EOF (res == 0), or errors (res < 0), and 'res' is returned without validating res <= size."
+  },
+  {
+   "path": "modules/videoio/misc/java/src/cpp/videoio_converters.cpp",
+   "start_line": 39,
+   "end_line": 44,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "vector_VideoCaptureAPIs_to_List stores the return value of env->FindClass(\"java/lang/Integer\") in a static jclass variable (and similarly juArrayList if ARRAYLIST(env) returns a local ref). FindClass returns a JNI local reference that becomes invalid as soon as the native call returns to Java, so reusing static jInteger on any subsequent call or from another thread uses a dangling local reference and causes undefined behavior or a JVM crash. Promote cached jclass references with env->NewGlobalRef(...) (with null checks) or resolve them per call."
+  },
+  {
+   "path": "modules/videoio/misc/java/src/cpp/videoio_converters.cpp",
+   "start_line": 46,
+   "end_line": 49,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "env->NewObject(juArrayList, m_create, vs.size()) passes size_t to a C variadic JNI function whose Java ArrayList constructor expects a 32-bit jint. On 64-bit platforms where sizeof(size_t) != sizeof(jint), this variadic type mismatch is undefined behavior and can pass a corrupted capacity; cast explicitly with static_cast<jint>(vs.size()) (and static_cast<jint>(vs[i]) on line 49)."
+  },
+  {
+   "path": "modules/videoio/misc/java/src/cpp/videoio_converters.hpp",
+   "start_line": 9,
+   "end_line": 21,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "low",
+   "comment": "JavaStreamReader owns a raw JNI global reference (obj) freed in ~JavaStreamReader() but does not delete or implement copy/move constructors and assignment operators. Copying an instance would cause env->DeleteGlobalRef(obj) to be invoked multiple times on the same global reference."
+  },
+  {
+   "path": "modules/videoio/misc/java/test/VideoCaptureTest.java",
+   "start_line": 100,
+   "end_line": 142,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "low",
+   "comment": "testConstructorStream opens a RandomAccessFile and a VideoCapture without releasing capture or closing f in a finally/try-with-resources block, leaking the file descriptor and native reader resources. Additionally, the test's seek() implementation (lines 123-125) only handles origin == 0 (SEEK_SET) and silently ignores SEEK_CUR (1) and SEEK_END (2), returning the current file pointer instead of seeking relative to the current offset or end of file."
+  }
+ ],
+ "parse_error": null,
+ "wall_seconds": 154.14182305335999,
+ "packet_sha256": "58088e953248c56f9ebe56d8cc41c9436cfe0d29471c0297772411c3c7c8087c"
+}

@@ -1,0 +1,62 @@
+{
+ "one_low": [
+  {
+   "path": "pkg/wshutil/wshproxy.go",
+   "start_line": 181,
+   "end_line": 207,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "HandleClientProxyAuth (used by the connserver router for domain-socket clients) now has an empty `if origMsg.Command == wshrpc.Command_AuthenticateToken {}` block. After it, the code falls through and returns a 'connection not authenticated' error. A `wsh token` swap-token request that arrives through a remote connserver router is therefore always rejected. Remote shells that use a swap token over the connserver socket can't authenticate, so they get no env vars or init script, and `wsh` can't connect. Either implement the token-forwarding path or don't advertise it."
+  },
+  {
+   "path": "pkg/util/shellutil/tokenswap.go",
+   "start_line": 96,
+   "end_line": 107,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "Swap tokens are redeemed through GetAndRemoveTokenSwapEntry, which uses an in-memory map. `shellexec.StartRemoteShellProc` and `StartLocalShellProc` call `shellutil.AddTokenSwapEntry` and ignore its returned error. When the shell's `wsh token` runs on a remote host, the swap-token lookup is done by the connserver process. That process has a separate map, so the entry added in the main Wave process is never found. Only the main process stores the entry. Also, `handleAuthenticateTokenCommand` logs the raw message data, which contains the token, and `setupRpcClientWithToken` logs the token too. Both write a live credential to logs. Remove these logs and handle the `AddTokenSwapEntry` error."
+  }
+ ],
+ "one_high": [
+  {
+   "path": "pkg/wshutil/wshproxy.go",
+   "start_line": 202,
+   "end_line": 207,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "HandleClientProxyAuth handles `authenticatetoken` with an empty `if` block. The command falls through to the 'connection not authenticated' error. This is the path the connserver router uses for remote SSH connections. Remote shells now get only `WAVETERM_SWAPTOKEN`, because StartRemoteShellProc no longer passes `WAVETERM_JWT` on the command line. The rc scripts run `wsh token ...`, which connects to the remote domain socket and sends `authenticatetoken`. The router rejects that request, and the scripts hide the error with `2>/dev/null`. As a result, remote shells never get their `WAVETERM_*` env vars or init script. `wsh` inside them also has no JWT, so it falls back to terminal-RPC mode. The token entry also lives only in the Wave host's in-memory map, and nothing forwards the request upstream. Implement the token exchange here (forward it upstream or resolve it locally), or keep passing the JWT for remote shells until that exists."
+  },
+  {
+   "path": "cmd/wsh/cmd/wshcmd-root.go",
+   "start_line": 156,
+   "end_line": 156,
+   "side": "right",
+   "category": "Security Vulnerability",
+   "severity": "medium",
+   "comment": "The swap token is a bearer credential. It is single-use and valid for 5 minutes, and it carries the sockname and RpcContext. The code logs it in several places: this `log.Printf` in `wsh token`, `blocklogger.Infof(... created swaptoken ...)` in blockcontroller, and `conn.Infof(... swaptoken ...)` and `conn.Debugf(... packed swaptoken ...)` in shellexec. The block and connection logs are user-visible and persisted, and `wsh token` stderr can end up in terminal output. Anyone who can read those logs can redeem a token that hasn't been used yet and authenticate as that block. Remove the token values from log output, or redact them."
+  }
+ ],
+ "two_low": [
+  {
+   "path": "pkg/wshutil/wshproxy.go",
+   "start_line": 181,
+   "end_line": 207,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "HandleClientProxyAuth (used by the connserver router for domain-socket clients) now has an empty `if origMsg.Command == wshrpc.Command_AuthenticateToken {}` block. After it, the code falls through and returns a 'connection not authenticated' error. A `wsh token` swap-token request that arrives through a remote connserver router is therefore always rejected. Remote shells that use a swap token over the connserver socket can't authenticate, so they get no env vars or init script, and `wsh` can't connect. Either implement the token-forwarding path or don't advertise it."
+  },
+  {
+   "path": "pkg/wshutil/wshproxy.go",
+   "start_line": 143,
+   "end_line": 146,
+   "side": "right",
+   "category": "Security Vulnerability",
+   "severity": "medium",
+   "comment": "`handleAuthenticateTokenCommand` logs the whole message payload with `log.Printf(\"got AUTHENTICATETOKEN command %v\", msg.Data)`. That payload includes the one-time swap token. `setupRpcClientWithToken` in wshcmd-root.go also logs the token with `log.Printf(\"# sending authenticate token command, token: %s\")`. `wsh token` is also run from shell rc files, where log output goes to stderr. The rc files redirect stderr to /dev/null, but other callers may not. The `[conndebug]` block logs also write the swap token and the packed token, which contains the sockname and RPC context, to block logs. Credentials should not be logged. Remove these log lines, or redact the token."
+  }
+ ]
+}

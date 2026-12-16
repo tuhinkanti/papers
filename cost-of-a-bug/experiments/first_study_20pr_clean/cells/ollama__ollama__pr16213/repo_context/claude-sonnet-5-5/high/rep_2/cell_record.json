@@ -1,0 +1,86 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.0667871,
+  "effort": "high",
+  "elapsed_seconds": 33.466,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "When `pi` is already on PATH and resolves to the legacy package, the migration runs on every launch, and any failure aborts the launch with `return \"\", err`. A common failure is an npm global prefix that needs root (for example `/usr/local/lib/node_modules`), where npm fails with EACCES. A network failure or a registry outage also breaks the migration. In those cases a user whose Pi worked before this PR can no longer start Pi through `ollama launch`. The probe-failure path a few lines above only warns and still launches. A failed migration should do the same: warn, give the manual steps, and launch the existing binary.",
+      "end_line": 83,
+      "path": "cmd/launch/pi.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 75
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The legacy uninstall can remove the shared `pi` bin link, and the follow-up `installPiPackageWithPrefix` puts it back. If that reinstall fails (network, permissions), the user is left with no working `pi` binary: legacy has been removed and the official package's bin link may be gone. The error says only \"failed to install pi\", with no hint that the legacy package was already uninstalled or how to recover.",
+      "end_line": 168,
+      "path": "cmd/launch/pi.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 165
+    },
+    {
+      "category": "Code Defect",
+      "comment": "If `pi` is not on PATH but `npm ls -g` reports the official package installed, the code reinstalls it with `npm install -g` without asking the user. The usual cause of this state is that npm's global bin directory is missing from PATH. A reinstall does not fix that, so `requirePiOnPath` still fails after a slow, pointless network install that changes global packages without consent.",
+      "end_line": 111,
+      "path": "cmd/launch/pi.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 102
+    },
+    {
+      "category": "Performance",
+      "comment": "Every launch now calls `installedPiPackageInfo`. When the binary cannot be traced back to a package.json, this runs up to two `npm ls -g` subprocesses, each often taking a second or more. That happens on Windows, where `pi` is a `.cmd` shim that `EvalSymlinks` does not resolve into node_modules, and for non-npm installs. The result is a delay on every launch, not just a one-time migration check.",
+      "end_line": 232,
+      "path": "cmd/launch/pi.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 203
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The web-search update check now depends on `pi list` printing an absolute install path on the line right after the source entry. If that line is missing, relative, or formatted differently, `installedPath` is empty and `piWebSearchUpdateAvailable` returns false, so the package silently stops updating. Before this PR it updated on every launch. Any error from the version check is also swallowed with no warning.",
+      "end_line": 453,
+      "path": "cmd/launch/pi.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 438
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Versions are compared with plain string inequality (`latestVersion != installedVersion`). An installed version newer than the registry's `latest` tag (a prerelease, or a local or beta install) counts as needing an update, so `pi update` runs on every launch and may downgrade the package. Use a semver comparison.",
+      "end_line": 470,
+      "path": "cmd/launch/pi.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 465
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`npmLatestPackageVersion` always queries the hardcoded `https://registry.npmjs.org` and ignores the user's npm `registry` setting (.npmrc mirrors or corporate proxies). Where the public registry is blocked, every launch can stall for up to the 10s timeout and the update check never succeeds, even though npm and `pi update` would work through the configured registry.",
+      "end_line": 496,
+      "path": "cmd/launch/pi.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 493
+    }
+  ],
+  "input_tokens": 137843,
+  "instance_id": "ollama__ollama#pr16213",
+  "language": "Go",
+  "model": "claude-sonnet-5-5",
+  "n_findings": 7,
+  "output_tokens": 4282,
+  "pack_sha256": "a57280cc0dc1d7b48bb67f653e68159d67f2f9fa12a2155f953bc4abd7bef88c",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 2896,
+  "recorded_at": "2026-12-01T07:08:57.865725Z",
+  "replicate": 2,
+  "status": "DELIVERED"
+}

@@ -1,0 +1,257 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.0232515,
+  "effort": "none",
+  "elapsed_seconds": 48.01,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "Put creates a checkWriter per chunk that folds the trailing-byte check on chunk.Size(). Because each chunk's checkWriter tracks bytes relative to the chunk only and the underlying writer is an OffsetWriter, the digest is only verified for the chunk content, not the whole blob; but more importantly, when the layer is over the chunking threshold, the individual chunksums are per-chunk digests, so this may be intentional. However, for the under-threshold single-chunk case the digest is the layer digest and works. The critical defect is that Chunked() returns an empty &Chunker{} when the file already exists with matching size, and Close() unconditionally calls c.f.Close(), which will nil-pointer panic when f is nil (the 'pre-validated' case). Put checks c.f == nil, but Close does not.",
+      "end_line": 61,
+      "path": "server/internal/cache/blob/chunked.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 43
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Chunker.Close always dereferences c.f, but Chunked returns &Chunker{} with f == nil when the blob already exists with the correct size. Callers (e.g. Registry.Pull via `defer chunked.Close()`) will panic on a nil *os.File.",
+      "end_line": 65,
+      "path": "server/internal/cache/blob/chunked.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 63
+    },
+    {
+      "category": "Code Defect",
+      "comment": "io.CopyN returns io.EOF (not io.ErrUnexpectedEOF) when the reader has fewer than chunk.Size() bytes, so the errors.Is(err, io.EOF) -> io.ErrUnexpectedEOF conversion is correct, but the checkWriter itself never enforces that a full chunk was received when the underlying file already contained data at those offsets; writing a short chunk into a pre-existing file leaves stale trailing bytes from a previous partial download, since the file is opened without O_TRUNC. A subsequent verified write of the whole blob is not performed, so a corrupted/partial blob of the right size could be left on disk.",
+      "end_line": 59,
+      "path": "server/internal/cache/blob/chunked.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 56
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Chunked opens the file with O_CREATE|O_WRONLY but does not truncate it. If a previous partial download left a file of a different size, writes via OffsetWriter leave any bytes beyond the final chunk range (or between chunks) intact, so the resulting file can have the right size but wrong contents while Put's per-chunk digest checks pass. The existing copyNamedFile handles this by truncating.",
+      "end_line": 37,
+      "path": "server/internal/cache/blob/chunked.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 26
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The g.Go closures capture the loop variables l and cs. `l` is captured by reference from the `for i, l := range layers` loop (Go <1.22), so after the loop all goroutines see the last layer, causing chunk writes and progress traces to be attributed to the wrong layer. Similarly, `cs` from `for cs, err := range ...` is captured and may be reused; each goroutine's backoff retry loop could read a cs value from a later iteration.",
+      "end_line": 541,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 472
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Chunksum errors (network failure, bad response) are reported via t.update and then `break`, but Pull continues and only returns g.Wait() error; the error is dropped. Worse, the goroutines already scheduled for other chunks still run against a chunker for a layer whose download failed, and Pull may still link the manifest, leaving a partially populated/incorrect blob in the cache while reporting success.",
+      "end_line": 489,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 485
+    },
+    {
+      "category": "Code Defect",
+      "comment": "In the backoff retry loop, after a retryable error the code returns nil at the end of the loop if the loop exhausts without a non-retryable error, silently treating an exhausted retry sequence as success. It should return the last error when retries are exhausted. This can cause Pull to link a manifest while chunks were never successfully written.",
+      "end_line": 538,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 534
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The code uses sendRequest, which returns an error for any non-2xx status. On a retryable 5xx the response body is left unread/backoff retried, but on a 206/200 it proceeds. More concretely, sendRequest only accepts status 2xx on the whole response, so a server returning 200 with a full body for a Range request (ignoring Range) would write the entire body at the chunk offset via the OffsetWriter, corrupting the blob \u2014 there is no verification that the returned Content-Range matches the requested chunk.",
+      "end_line": 528,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 504
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Removing the '@' guard from nameToPath means names containing '@' now flow through names.Parse/to filepath.Join. This changes behavior in a package meant to validate names; combined with the changed Resolve documentation adding <name>@<digest>, callers that pass a digest-bearing name into Link/Unlink may now produce an unexpected path rather than errInvalidName. Verify names.Parse rejects '@' to avoid path confusion.",
+      "end_line": 536,
+      "path": "server/internal/cache/blob/cache.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 530
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The ticker t is created with a 1-hour period and never stopped; start() resets it, but there is no defer t.Stop(). Additionally, pushUpdate is called with the mutex held indirectly? No \u2014 but pushUpdate reads p.model() and encodes; more importantly the progress map is keyed by *ollama.Layer and never cleaned, and pushUpdate is only invoked on ticker or done, so when a pull downloads slowly and completes within the first 100ms window after start, completed bytes reported are progress.Load() from trace which tracks bytes read but the final pushUpdate on done uses progress map values set via trace updates \u2014 if the trace update for the final bytes has not fired before the ticker fires, the last update may report less than 100%, but that's cosmetic. The ticker leak persists per request (until GC), since it is never stopped.",
+      "end_line": 301,
+      "path": "server/internal/registry/server.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 284
+    },
+    {
+      "category": "Code Defect",
+      "comment": "In handlePull's streaming path, when the pull errors (e.g. ErrModelNotFound, invalid name), the handler encodes an error status line and `return nil`, so ServeHTTP reports HTTP 200 even for a model-not-found. That matches existing streaming behavior, but for the non-streaming path it returns errModelNotFound. However, the streaming error branch calls pushUpdate() before encoding the error, which writes a progress JSON line (status empty, digest model name) before the error line; this now emits an extra bogus progress object that clients may misinterpret as a layer update with an empty status.",
+      "end_line": 331,
+      "path": "server/internal/registry/server.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 318
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The select loop returns nil after encoding the error, but the `done` channel goroutine could still be blocked sending (it has buffer 1, fine). More significant: when p.stream() is false and err is not ErrModelNotFound, the handler returns the raw error which may leak internal details; also for a stream=false pull on a valid model, `enc.Encode(progressUpdateJSON{Status: \"success\"})` writes without setting Content-Type.",
+      "end_line": 331,
+      "path": "server/internal/registry/server.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 313
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The bar key is resp.Digest, but the new server emits digest equal to the model name (pushUpdate sets Digest: p.model()) and Total/Completed are aggregated across all layers. The client no longer shows per-digest values but labels the bar \"pulling <digest>...\" using the model name, and initializes with resp.Total and completed 0. If anoher update arrives with a different Digest (model name), a new bar is created for each status change. Also strings.TrimPrefix only strips \"sha256:\", so a bare model name is used verbatim, which is fine, but the previous code assumed resp.Digest length >= 19 and sliced it; this fix avoids the panic. No material defect beyond cosmetic.",
+      "end_line": 803,
+      "path": "cmd/cmd.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 798
+    },
+    {
+      "category": "Code Defect",
+      "comment": "chunksums calls r.parseNameExtended(name) for every layer. When a layer is under threshold the single chunksum uses Chunk{Start:0, End:l.Size-1}; for l.Size == 0 this yields End=-1 and Size()==0, then Put does io.CopyN with 0 and the checkWriter never verifies the digest. Zero-size layers would be recorded as valid without hash verification. Also for the under-threshold case the digest is the layer digest, which is correct, but no Content-Length/Range response validation occurs.",
+      "end_line": 731,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 707
+    },
+    {
+      "category": "Code Defect",
+      "comment": "blobURL is read from the response Content-Location header and later used with http.NewRequestWithContext directly (not r.newRequest), so the auth token and User-Agent are not attached to chunk requests. If the chunksums endpoint points to an authenticated blob URL, the download will fail with 401/403, and it also bypasses the https+insecure scheme handling in sendRequest (a Content-Location of https+insecure would not be converted).",
+      "end_line": 804,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 772
+    },
+    {
+      "category": "Code Defect",
+      "comment": "bufio.Scanner with ScanWords has a default 64KB max token size. A single huge whitespace-delimited token (malformed server response) will return ErrTooLong; that is yielded as error, but the buffer is shared with s.Bytes() used in later error messages after Scan, which may be overwritten. More relevant: the parsing assumes alternating digest/range tokens; the parser does not validate that chunk ranges are within the layer size (blob.Chunk.End could exceed l.Size), so a malicious/buggy registry can direct writes beyond the intended blob size. The checkWriter guards this per-chunk via size=chunk.Size() but OffsetWriter at a large Start will extend the file far beyond l.Size, and the final file is not re-verified against l.Digest, so the cache can end up with a corrupt blob at digest l.Digest.",
+      "end_line": 811,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 774
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Manifest.MarshalJSON now uses `Config Layer` (non-pointer) instead of `*Layer`. The embedded M already has a Config field (m.Config) with json tag \"config\"; the outer struct field Config with the same json tag at a shallower depth wins, so it serializes the zero Layer. Previously it serialized &Layer{Digest: emptyDigest}. A zero Layer is {digest:\"\",mediaType:\"\",size:0}; if the registry validates the config object's presence but also expects a non-empty digest, pushes may fail. The note says the registry only requires presence, but this changes the wire format (previously a valid sha256 zero digest, now an empty digest string).",
+      "end_line": 611,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 596
+    },
+    {
+      "category": "Code Defect",
+      "comment": "checkWriter verifies the digest only when the cumulative written bytes equal w.size. In Chunker.Put, io.CopyN(cw, r, chunk.Size()) will copy chunk.Size() bytes; if r returns exactly that and then EOF, CopyN returns the count and nil, so Write is called once (or more) totaling chunk.Size(), and the last Write triggers digest verification. But if the final Write is exactly the last byte and the request body happens to be truncated while reporting success, the checkWriter returns an error. That's fine. However when io.CopyN reads chunk.Size() bytes but the reader provides more (malicious server sends extra bytes), CopyN limits to chunk.Size(); fine. No finding.",
+      "end_line": 56,
+      "path": "server/internal/cache/blob/chunked.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 43
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "params.Stream changed from bool to *bool, altering JSON unmarshalling for the API. Old clients that send `\"stream\": true` work; clients that omit it default to streaming true. But other code in the same registry package (e.g. push handlers) may still reference p.ProgressStream; the diff removes ProgressStream without showing all its usages, which could break compilation if push handlers used it.",
+      "end_line": 239,
+      "path": "server/internal/registry/server.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 220
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "MaxChunkSize field is left in Registry (and documented as used for MaxChunkingThreshold which no longer exists) but maxChunkSize()/DefaultMaxChunkSize were removed. The field is now dead config that silently does nothing; its doc comment references nonexistent identifiers [DefaultMaxChunkSize] and [MaxChunkingThreshold].",
+      "end_line": 220,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 216
+    },
+    {
+      "category": "Code Defect",
+      "comment": "maxStreams no longer enforces a minimum of 2 and the doc says negative means no limit, but the implementation returns the negative value directly and g.SetLimit(negative) causes errgroup.SetLimit to... actually SetLimit(negative) sets a semaphore of negative capacity, which blocks forever (semaphore with negative size). errgroup's SetLimit with n<=0 is documented as no limit? In x/sync/errgroup, SetLimit(n int) with n<=0 sets no limit (sem = nil) \u2014 check: implementation is `if n > 0 { g.sem = make(chan token, n) } else { g.sem = nil }`, so negative is unlimited. So this is okay. However removing min 2 was intended because chunked writes no longer deadlock, fine.",
+      "end_line": 280,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 278
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "Digest.Sum exposes the internal sum array; this is fine, but it returns a copy and may encourage comparing raw sums or constructing digests. No defect.",
+      "end_line": 68,
+      "path": "server/internal/cache/blob/digest.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 66
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "TestRegistryPullChunking is skipped with a 'TODO: BRING BACK BEFORE LANDING' note. The new chunksums-based concurrent download path is the core of this PR and is now untested; the pull tests only exercise layers under the threshold, so regressions in offset writing, retries, Content-Location handling, and chunk digest verification would not be caught.",
+      "end_line": 536,
+      "path": "server/internal/client/ollama/registry_test.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 535
+    },
+    {
+      "category": "Code Defect",
+      "comment": "pushUpdate sets `p := progressUpdateJSON{Digest: p.model()}` and sums all layers. This changes the API shape: progress updates are now aggregate rather than per-layer, and digest is a model name, not a sha256. Existing CLI code elsewhere (e.g. other consumers, PushHandler or other response handlers not updated in this PR) that slices digest[7:19] or keys bars by digest will misbehave. The CLI PullHandler was adjusted, but other consumers of ProgressResponse.Digest are not shown to be updated.",
+      "end_line": 330,
+      "path": "server/internal/registry/server.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 296
+    },
+    {
+      "category": "Code Defect",
+      "comment": "When the blob already exists at the correct size, Chunker.Put returns nil without verifying the chunk digest or that the content matches the expected digest. Chunked() already short-circuits on size match, so `skip[i]` in Pull handles most of this; but Pull still schedules chunks for a layer if c.Get failed while c.Chunked found a matching size (race), resulting in downloads that are silently discarded and success reported without verification.",
+      "end_line": 46,
+      "path": "server/internal/cache/blob/chunked.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 44
+    },
+    {
+      "category": "Code Defect",
+      "comment": "req uses http.NewRequestWithContext instead of r.newRequest, dropping Authorization/User-Agent, and the code does not check the response status beyond sendRequest (2xx). A Range response is followed by chunked.Put(cs.Chunk, cs.Digest, body) which reads exactly chunk.Size() bytes. If the server responds 200 (full body) instead of 206, OffsetWriter will write the first chunk.Size() bytes of the full body at chunk.Start \u2014 for Start=0 this is correct for the first chunk but subsequent chunks write the wrong data. The resulting file size equals l.Size and is never re-hashed against l.Digest, so the cache silently stores corrupt blobs.",
+      "end_line": 508,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 499
+    }
+  ],
+  "input_tokens": 61513,
+  "instance_id": "ollama__ollama#pr9746",
+  "language": "Go",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 26,
+  "output_tokens": 3998,
+  "pack_sha256": "485585af04f16d32fecaf832d66aa97c2b588348f5b125cf022a1edefc8f5acc",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-11-30T03:00:06.947609Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

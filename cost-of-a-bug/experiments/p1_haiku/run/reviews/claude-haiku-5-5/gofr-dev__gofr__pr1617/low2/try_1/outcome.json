@@ -1,0 +1,45 @@
+{
+ "status": "DELIVERED",
+ "text": "{\"findings\": [{\"path\": \"pkg/gofr/datasource/pubsub/nats/client.go\", \"start_line\": 71, \"end_line\": 99, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"`retryConnect` runs in a background goroutine and writes `c.connManager`, `c.streamManager`, and `c.subManager` without synchronization. Concurrent callers of `Publish`, `Subscribe`, `CreateTopic`, and the other methods read these same fields through `checkClient` and directly, with no mutex or atomic guard. This is a data race under the Go memory model, so callers can observe partially initialized state, and `-race` will flag it. The existing `subMutex` only guards subscriptions and does not protect these fields. Publishing these fields via a mutex or atomic.Pointer would fix it.\"}, {\"path\": \"pkg/gofr/datasource/pubsub/nats/client.go\", \"start_line\": 285, \"end_line\": 293, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"`Close` calls `c.subManager.Close()` unconditionally. After this change, `Connect` can fail and start `retryConnect` while `subManager` is still nil, since it is only assigned on successful retry. Calling `Close` in that state dereferences a nil interface and panics during shutdown. In addition, the retry goroutine has no cancellation path, so after `Close` it keeps retrying forever and may install a new connection and subscription manager on a client that has been closed. A nil check on `subManager` and a stop signal (e.g., a context or done channel) checked by `retryConnect` would address both problems.\"}]}",
+ "seconds": 10.7,
+ "stop": "end_turn",
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 698,
+  "cache_read_input_tokens": 22567,
+  "output_tokens": 1566,
+  "output_tokens_details": {
+   "thinking_tokens": 1009
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 698,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 1566,
+    "cache_read_input_tokens": 22567,
+    "cache_creation_input_tokens": 698,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 698
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "input_tokens": 23267,
+ "output_tokens": 1566,
+ "models": [
+  "claude-haiku-5-5"
+ ]
+}

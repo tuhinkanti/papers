@@ -1,0 +1,29 @@
+Pull Request: cline__cline#pr1808
+
+=== REFERENCE COMMENTS (5) ===
+[REF 0] path=src/api/providers/openai.ts lines=17-17 cat=Code Defect note=The condition for Azure API shape detection was incorrectly modified to check the base URL for 'deepseek'; it should verify 'azure.com' in the base URL while excluding DeepSeek models via the model ID to prevent duplicated logic.
+[REF 1] path=src/api/providers/openai.ts lines=39-39 cat=Maintainability and Readability note=**Duplicate code**: The condition `modelId.includes("deepseek-reasoner") || modelId.includes("deepseek-r1")` is duplicated across multiple provider files (openai.ts, deepseek.ts, qwen.ts, together.ts, requesty.ts). Consider extracting this into a shared utility function to improve maintainability.
+
+Example:
+```typescript
+// In a shared utils file
+export const isDeepSeekReasonerModel = (modelId: string): boolean => {
+  return modelId.includes("deepseek-reasoner") || modelId.includes("deepseek-r1");
+};
+```
+
+[REF 2] path=src/api/providers/openai.ts lines=39-39 cat=Code Defect note=Model checks using substring `includes` can create false positives (e.g., custom model names that contain these tokens). If model IDs are known, prefer exact match or a small set/regex anchored to expected patterns. Also consider normalizing case once (model IDs can sometimes be mixed-case).
+
+```suggestion
+		const normalizedModelId = modelId.toLowerCase()
+		const isDeepseekReasoner =
+			normalizedModelId === "deepseek-reasoner" || normalizedModelId === "deepseek-r1"
+```
+[REF 3] path=src/api/providers/deepseek.ts lines=26-26 cat=Code Defect note=The change adding "deepseek-r1" to the model ID check is unnecessary for Azure support and should be reverted.
+[REF 4] path=src/api/providers/deepseek.ts lines=26-26 cat=Maintainability and Readability note=The model detection logic is now hard-coded to match multiple substrings ("deepseek-reasoner" or "deepseek-r1"). This can become brittle as model naming evolves and duplicates similar logic across providers. Consider centralizing model family detection (e.g., in getModel()/a helper like isReasonerModel(model.id)) or using an explicit model capability flag in the model config, so adding new aliases doesn’t require code changes in multiple places.
+
+=== CANDIDATE FINDINGS (2) ===
+[FINDING 0] path=src/api/providers/openai.ts lines=17-22 cat=Code Defect comment=Detecting DeepSeek by checking whether the base URL contains the substring "deepseek" is unreliable and takes precedence over the Azure branch. Any Azure endpoint whose resource or deployment path contains "deepseek" will bypass AzureOpenAI and use the standard OpenAI client, losing Azure-specific request handling such as api-version and api-key authentication, which can break existing Azure resources. Conversely, an Azure DeepSeek endpoint whose URL does not contain "deepseek" will not enter this new branch at all, so the intended support is inconsistent. The decision should be based on an explicit provider/model setting rather than a URL substring.
+[FINDING 1] path=src/api/providers/openai.ts lines=39-39 cat=Code Defect comment=The new `modelId.includes("deepseek-r1")` check is case-sensitive. Azure model/deployment IDs such as "DeepSeek-R1" or mixed-case deployment names will not be recognized as reasoner models, so the reasoning-content handling will not be applied. Normalize the model ID to lowercase before checking.
+
+Return ONLY the JSON object with semantic matches.

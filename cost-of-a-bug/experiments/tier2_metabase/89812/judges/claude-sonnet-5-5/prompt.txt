@@ -1,0 +1,298 @@
+{"c7466f608bb76de07": {"path": "frontend/src/metabase/visualizations/lib/data_grid.ts", "start_line": 180, "end_line": 180, "side": "right", "category": "Code Defect", "severity": "medium", "comment": "This collects paths from every pivot-detail row, including rows belonging to other pivot-column groups, but the previous `rowIndex` contained only paths represented in the current grid. When expanding a collapsed row, paths that exist only under a different pivot-column group are now added to the collapsed setting; if that group is later displayed, those rows can unexpectedly remain collapsed."}}
+
+Pinned diff
+diff --git a/frontend/src/metabase/visualizations/lib/data_grid.ts b/frontend/src/metabase/visualizations/lib/data_grid.ts
+index 26e2ec945d00..29a95d957366 100644
+--- a/frontend/src/metabase/visualizations/lib/data_grid.ts
++++ b/frontend/src/metabase/visualizations/lib/data_grid.ts
+@@ -51,6 +51,7 @@ export type MultiLevelPivotData = {
+   rowCount: number;
+   columnCount: number;
+   rowIndex: RowValue[][];
++  getRowPathsForDepth: (depth: number) => RowValue[][];
+   getRowSection: (columnIndex: number, rowIndex: number) => BodyItem[];
+   rowIndexes: number[];
+   columnIndexes: number[];
+@@ -153,12 +154,52 @@ export function multiLevelPivot(
+       return null;
+     }
+ 
++    const pivotGroupingIndex = data.cols.findIndex(isPivotGroupColumn);
++    const nonPivotGroupColIndexes = data.cols.reduce<number[]>(
++      (acc, col, idx) => {
++        if (!isPivotGroupColumn(col)) {
++          acc.push(idx);
++        }
++        return acc;
++      },
++      [],
++    );
++
++    const getRowPathsForDepth = (depth: number): RowValue[][] => {
++      if (depth < 1 || depth > rowIndexes.length) {
++        return [];
++      }
++      const rawRowIndexes = rowIndexes
++        .slice(0, depth)
++        .map((idx) => nonPivotGroupColIndexes[idx]);
++      const seen = new Set<string>();
++      const paths: RowValue[][] = [];
++
++      for (const row of data.rows) {
++        if (
++          pivotGroupingIndex !== -1 &&
++          !isPivotDetailRow(row, pivotGroupingIndex)
++        ) {
++          continue;
++        }
++        const path = rawRowIndexes.map((colIdx) => row[colIdx]);
++        const key = JSON.stringify(path);
++        if (!seen.has(key)) {
++          seen.add(key);
++          paths.push(path);
++        }
++      }
++
++      return paths;
++    };
++
+     return {
+       leftHeaderItems,
+       topHeaderItems,
+       rowCount: rowIndex.length,
+       columnCount: columnIndex.length,
+       rowIndex,
++      getRowPathsForDepth,
+       getRowSection,
+       rowIndexes: rowIndexes,
+       columnIndexes: columnIndexes,
+diff --git a/frontend/src/metabase/visualizations/lib/data_grid.unit.spec.ts b/frontend/src/metabase/visualizations/lib/data_grid.unit.spec.ts
+index fded2721798d..a2934a581c71 100644
+--- a/frontend/src/metabase/visualizations/lib/data_grid.unit.spec.ts
++++ b/frontend/src/metabase/visualizations/lib/data_grid.unit.spec.ts
+@@ -1082,5 +1082,48 @@ describe("data_grid", () => {
+         ]);
+       });
+     });
++
++    describe("getRowPathsForDepth", () => {
++      it("returns all unique paths at a depth even when ancestor levels are collapsed (#89783)", () => {
++        const baseData = makePivotData(
++          [
++            ["Doohickey", "Affiliate", "2020", "East", 1],
++            ["Doohickey", "Affiliate", "2020", "West", 2],
++            ["Doohickey", "Affiliate", "2021", "East", 3],
++            ["Doohickey", "Facebook", "2020", "East", 4],
++            ["Gadget", "Affiliate", "2022", "East", 5],
++            ["Gadget", null, "2023", "West", 6],
++          ],
++          [D1, D2, D3, D4, M],
++        );
++        const threeLevelData = {
++          ...baseData,
++          rows: [
++            ...baseData.rows,
++            ["Doohickey", "Affiliate", null, null, 6, 12],
++            [null, null, null, null, 21, 15],
++          ],
++        };
++
++        const { rowIndex, getRowPathsForDepth } = multiLevelPivotForIndexes(
++          threeLevelData,
++          [3],
++          [0, 1, 2],
++          [4],
++          { collapsedRows: ["1", "2"] },
++        );
++
++        expect(rowIndex).toEqual([["Doohickey"], ["Gadget"], []]);
++        expect(getRowPathsForDepth(1)).toEqual([["Doohickey"], ["Gadget"]]);
++        expect(getRowPathsForDepth(2)).toEqual([
++          ["Doohickey", "Affiliate"],
++          ["Doohickey", "Facebook"],
++          ["Gadget", "Affiliate"],
++          ["Gadget", null],
++        ]);
++        expect(getRowPathsForDepth(0)).toEqual([]);
++        expect(getRowPathsForDepth(4)).toEqual([]);
++      });
++    });
+   });
+ });
+diff --git a/frontend/src/metabase/visualizations/visualizations/PivotTable/PivotTable.unit.spec.tsx b/frontend/src/metabase/visualizations/visualizations/PivotTable/PivotTable.unit.spec.tsx
+index cecb8458f930..bc454b9b5483 100644
+--- a/frontend/src/metabase/visualizations/visualizations/PivotTable/PivotTable.unit.spec.tsx
++++ b/frontend/src/metabase/visualizations/visualizations/PivotTable/PivotTable.unit.spec.tsx
+@@ -292,6 +292,65 @@ describe("Visualizations > PivotTable > PivotTable", () => {
+           ).toBeInTheDocument();
+         });
+       });
++
++      it("keeps hidden rows at a collapsed level collapsed after expanding a visible row at that level (#89783)", async () => {
++        const multiLevelRows = [
++          ["Doohickey", "Affiliate", "2020", 0, 10, 20],
++          ["Doohickey", "Affiliate", "2021", 0, 15, 25],
++          ["Doohickey", "Facebook", "2020", 0, 12, 22],
++          ["Gadget", "Affiliate", "2022", 0, 30, 40],
++          ["Gadget", "Affiliate", "2023", 0, 35, 45],
++          ["Gadget", "Facebook", "2024", 0, 50, 60],
++          ["Doohickey", "Affiliate", null, 4, 25, 45],
++          ["Doohickey", "Facebook", null, 4, 12, 22],
++          ["Gadget", "Affiliate", null, 4, 65, 85],
++          ["Gadget", "Facebook", null, 4, 50, 60],
++          ["Doohickey", null, null, 6, 37, 67],
++          ["Gadget", null, null, 6, 115, 145],
++          [null, null, null, 7, 152, 212],
++        ];
++
++        const collapsedTwoLevelsSettings = createMockVisualizationSettings({
++          ...settings,
++          "pivot_table.collapsed_rows": {
++            rows: [cols[0].name, cols[1].name, cols[2].name],
++            value: ["1", "2"],
++          },
++        });
++
++        setupPivotTable({
++          data: { rows: multiLevelRows, cols },
++          initialSettings: collapsedTwoLevelsSettings,
++          isDashboard: testCase.isDashboard,
++        });
++
++        expect(screen.getByText("Totals for Doohickey")).toBeInTheDocument();
++        expect(screen.getByText("Totals for Gadget")).toBeInTheDocument();
++        expect(screen.queryByText("2020")).not.toBeInTheDocument();
++        expect(screen.queryByText("2022")).not.toBeInTheDocument();
++
++        await userEvent.click(screen.getByTestId("Doohickey-toggle-button"));
++        expect(screen.getByText("Totals for Affiliate")).toBeInTheDocument();
++        expect(screen.getByText("Totals for Facebook")).toBeInTheDocument();
++        expect(screen.queryByText("2020")).not.toBeInTheDocument();
++
++        await userEvent.click(screen.getByTestId("Affiliate-toggle-button"));
++        expect(screen.getByText("2020")).toBeInTheDocument();
++        expect(screen.getByText("2021")).toBeInTheDocument();
++        expect(screen.getByText("Totals for Facebook")).toBeInTheDocument();
++
++        await userEvent.click(screen.getByTestId("Gadget-toggle-button"));
++        expect(screen.queryByText("2022")).not.toBeInTheDocument();
++        expect(screen.queryByText("2023")).not.toBeInTheDocument();
++        expect(screen.queryByText("2024")).not.toBeInTheDocument();
++
++        const gadgetAffiliateToggles = screen.getAllByTestId(
++          "Affiliate-toggle-button",
++        );
++        expect(
++          within(gadgetAffiliateToggles[1]).getByRole("img", { name: /add/i }),
++        ).toBeInTheDocument();
++      });
+     });
+   });
+ 
+diff --git a/frontend/src/metabase/visualizations/visualizations/PivotTable/PivotTableCell.tsx b/frontend/src/metabase/visualizations/visualizations/PivotTable/PivotTableCell.tsx
+index d351bdafd138..77655b596445 100644
+--- a/frontend/src/metabase/visualizations/visualizations/PivotTable/PivotTableCell.tsx
++++ b/frontend/src/metabase/visualizations/visualizations/PivotTable/PivotTableCell.tsx
+@@ -236,7 +236,7 @@ export const TopHeaderCell = ({
+ };
+ 
+ type LeftHeaderCellProps = TopHeaderCellProps & {
+-  rowIndex: RowValue[][];
++  getRowPathsForDepth: (depth: number) => RowValue[][];
+   settings: VisualizationSettings;
+   onUpdateVisualizationSettings: (settings: VisualizationSettings) => void;
+ };
+@@ -245,7 +245,7 @@ export const LeftHeaderCell = ({
+   item,
+   style,
+   getCellClickHandler,
+-  rowIndex,
++  getRowPathsForDepth,
+   settings,
+   onUpdateVisualizationSettings,
+   onResize,
+@@ -271,7 +271,7 @@ export const LeftHeaderCell = ({
+             settings={settings}
+             updateSettings={onUpdateVisualizationSettings}
+             hideUnlessCollapsed={isSubtotal}
+-            rowIndex={rowIndex} // used to get a list of "other" paths when open one item in a collapsed column
++            getRowPathsForDepth={getRowPathsForDepth}
+           />
+         )
+       }
+diff --git a/frontend/src/metabase/visualizations/visualizations/PivotTable/PivotTableInner.tsx b/frontend/src/metabase/visualizations/visualizations/PivotTable/PivotTableInner.tsx
+index 7c3e125ef650..3dec3b476cee 100644
+--- a/frontend/src/metabase/visualizations/visualizations/PivotTable/PivotTableInner.tsx
++++ b/frontend/src/metabase/visualizations/visualizations/PivotTable/PivotTableInner.tsx
+@@ -326,7 +326,7 @@ const PivotTableInner = forwardRef<HTMLDivElement, VisualizationProps>(
+       topHeaderItems,
+       rowCount,
+       columnCount,
+-      rowIndex,
++      getRowPathsForDepth,
+       getRowSection,
+       rowIndexes,
+       columnIndexes,
+@@ -514,7 +514,7 @@ const PivotTableInner = forwardRef<HTMLDivElement, VisualizationProps>(
+                               key={key}
+                               style={style}
+                               item={leftHeaderItems[index]}
+-                              rowIndex={rowIndex}
++                              getRowPathsForDepth={getRowPathsForDepth}
+                               onUpdateVisualizationSettings={
+                                 onUpdateVisualizationSettings
+                               }
+diff --git a/frontend/src/metabase/visualizations/visualizations/PivotTable/RowToggleIcon.tsx b/frontend/src/metabase/visualizations/visualizations/PivotTable/RowToggleIcon.tsx
+index 1042d0a8cc6b..1884868b62dd 100644
+--- a/frontend/src/metabase/visualizations/visualizations/PivotTable/RowToggleIcon.tsx
++++ b/frontend/src/metabase/visualizations/visualizations/PivotTable/RowToggleIcon.tsx
+@@ -18,7 +18,7 @@ interface RowToggleIconProps {
+   settings: VisualizationSettings;
+   updateSettings: (settings: VisualizationSettings) => void;
+   hideUnlessCollapsed?: boolean;
+-  rowIndex?: RowValue[][];
++  getRowPathsForDepth?: (depth: number) => RowValue[][];
+   "data-testid"?: string;
+ }
+ 
+@@ -27,7 +27,7 @@ export function RowToggleIcon({
+   settings,
+   updateSettings,
+   hideUnlessCollapsed,
+-  rowIndex = [],
++  getRowPathsForDepth = () => [],
+   "data-testid": testId,
+ }: RowToggleIconProps) {
+   const theme = useMantineTheme();
+@@ -66,22 +66,15 @@ export function RowToggleIcon({
+             }) // remove any already collapsed items in this column
+             .concat(ref) // add column to list
+       : !isColumn && isColumnCollapsed // single row in collapsed column
+-        ? (settingValue: PivotTableCollapsedRowsSetting["value"]) =>
+-            settingValue
+-              .filter((v) => v !== columnRef) // remove column from list
+-              .concat(
+-                // add other rows in this columns so they stay closed
+-                rowIndex
+-                  .filter(
+-                    (item) =>
+-                      // equal length means they're in the same column
+-                      item.length === value.length &&
+-                      // but not exactly this item
+-                      !_.isEqual(item, value),
+-                  )
+-                  // serialize those paths
+-                  .map((item) => JSON.stringify(item)),
+-              )
++        ? (settingValue: PivotTableCollapsedRowsSetting["value"]) => {
++            const remaining = settingValue.filter((v) => v !== columnRef);
++            const existing = new Set(remaining);
++            const otherPaths = getRowPathsForDepth(value.length)
++              .filter((item) => !_.isEqual(item, value))
++              .map((item) => JSON.stringify(item))
++              .filter((serialized) => !existing.has(serialized));
++            return remaining.concat(otherPaths);
++          }
+         : isCollapsed // closed row or column
+           ? (settingValue: PivotTableCollapsedRowsSetting["value"]) =>
+               settingValue.filter((v) => v !== ref)

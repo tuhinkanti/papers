@@ -1,0 +1,62 @@
+{
+ "one_low": [
+  {
+   "path": "src/Common/JemallocNodumpSTLAllocator.h",
+   "start_line": 84,
+   "end_line": 89,
+   "side": "right",
+   "category": "Security Vulnerability",
+   "severity": "high",
+   "comment": "A custom allocator does not disable `std::basic_string`'s small-string optimization. On 64-bit libc++, a 16-byte AES-128 key fits inline, so `NoDumpString` stores it in the containing object without calling the no-dump allocator. The key can therefore still appear in a core dump, including in `DiskEncryptedSettings` and `Encryptor`. Use a buffer type that keeps nonempty secrets in protected allocations, and test that a 16-byte key's storage is in a no-dump mapping."
+  },
+  {
+   "path": "src/Common/JemallocNodumpAllocatorImpl.cpp",
+   "start_line": 35,
+   "end_line": 42,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "If `madvise` fails after the original extent hook succeeds, this hook throws through jemalloc instead of returning the null pointer its allocation API uses to signal failure. That skips jemalloc's normal failure handling and leaves the acquired extent unreleased. Capture `errno` (the return value is `-1`, not the error code), release the extent, and return `nullptr` rather than handing out unprotected memory or throwing from the hook."
+  }
+ ],
+ "one_high": [
+  {
+   "path": "src/Common/JemallocNodumpSTLAllocator.h",
+   "start_line": 86,
+   "end_line": 91,
+   "side": "right",
+   "category": "Security Vulnerability",
+   "severity": "medium",
+   "comment": "A custom allocator does not disable `std::basic_string`'s small-string optimization. On implementations where a 16-byte string fits inline, AES-128 keys stored in `NoDumpString` never reach the no-dump arena; their bytes remain in the containing object and can appear in a core dump. Use key storage that always keeps secret bytes in the protected allocation, including when copied."
+  },
+  {
+   "path": "src/Common/JemallocNodumpSTLAllocator.h",
+   "start_line": 93,
+   "end_line": 98,
+   "side": "right",
+   "category": "Security Vulnerability",
+   "severity": "medium",
+   "comment": "The disk key-loading paths pass the ordinary `std::string` returned by `config.getString()` into this helper. Copying it into protected storage does not erase the original bytes: the temporary is destroyed without being wiped, so raw or hex-encoded key material can remain in dumpable memory after loading. Read into protected storage where possible, or securely wipe the temporary before releasing it."
+  }
+ ],
+ "two_low": [
+  {
+   "path": "src/Common/JemallocNodumpSTLAllocator.h",
+   "start_line": 84,
+   "end_line": 89,
+   "side": "right",
+   "category": "Security Vulnerability",
+   "severity": "high",
+   "comment": "A custom allocator does not disable `std::basic_string`'s small-string optimization. On 64-bit libc++, a 16-byte AES-128 key fits inline, so `NoDumpString` stores it in the containing object without calling the no-dump allocator. The key can therefore still appear in a core dump, including in `DiskEncryptedSettings` and `Encryptor`. Use a buffer type that keeps nonempty secrets in protected allocations, and test that a 16-byte key's storage is in a no-dump mapping."
+  },
+  {
+   "path": "src/Common/JemallocNodumpAllocatorImpl.cpp",
+   "start_line": 34,
+   "end_line": 36,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "If madvise fails, the extent hook throws after jemalloc's original hook has already allocated the extent. Jemalloc expects the hook to return nullptr on failure; unwinding through its C allocator frames can bypass cleanup and leave allocator locks held. Handle the failure without throwing from the hook, release the rejected extent, and report the captured errno rather than madvise's -1 return value. The MADV_NOCORE branch has the same issue."
+  }
+ ]
+}

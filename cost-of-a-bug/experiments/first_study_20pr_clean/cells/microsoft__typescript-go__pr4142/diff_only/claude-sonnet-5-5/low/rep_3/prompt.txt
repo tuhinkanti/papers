@@ -1,0 +1,165 @@
+# Pull Request Under Review
+- Repository: microsoft/typescript-go
+- Language: Go
+- PR Number: #4142
+- Title: Stabilize hoisted export specifier order after top-level using
+- Base Commit: 73868c8588924d4d972782c9ea102b322d7f3212
+- Review Commit: 5b653702d0bec0bebdadabfcaa6028d068490b6e
+
+## Unified Diff
+```diff
+diff --git a/internal/transformers/estransforms/using.go b/internal/transformers/estransforms/using.go
+index 1b364609e..8b7d769c4 100644
+--- a/internal/transformers/estransforms/using.go
++++ b/internal/transformers/estransforms/using.go
+@@ -1,11 +1,9 @@
+ package estransforms
+ 
+ import (
+-	"maps"
+-	"slices"
+-
+ 	"github.com/microsoft/typescript-go/internal/ast"
+ 	"github.com/microsoft/typescript-go/internal/core"
++	"github.com/microsoft/typescript-go/internal/debug"
+ 	"github.com/microsoft/typescript-go/internal/printer"
+ 	"github.com/microsoft/typescript-go/internal/transformers"
+ )
+@@ -14,6 +12,7 @@ type usingDeclarationTransformer struct {
+ 	transformers.Transformer
+ 
+ 	exportBindings       map[string]*ast.ExportSpecifierNode
++	exportBindingNames   []string
+ 	exportVars           []*ast.VariableDeclarationNode
+ 	defaultExportBinding *ast.IdentifierNode
+ 	exportEqualsBinding  *ast.IdentifierNode
+@@ -132,6 +131,12 @@ func (tx *usingDeclarationTransformer) visitSourceFile(node *ast.SourceFile) *as
+ 
+ 		// add `export {}` declarations for any hoisted bindings.
+ 		if len(tx.exportBindings) > 0 {
++			exportSpecifiers := make([]*ast.ExportSpecifierNode, 0, len(tx.exportBindingNames))
++			for _, name := range tx.exportBindingNames {
++				specifier := tx.exportBindings[name]
++				debug.Assert(specifier != nil, "Missing export binding for hoisted export name")
++				exportSpecifiers = append(exportSpecifiers, specifier)
++			}
+ 			topLevelStatements = append(
+ 				topLevelStatements,
+ 				tx.Factory().NewExportDeclaration(
+@@ -139,7 +144,7 @@ func (tx *usingDeclarationTransformer) visitSourceFile(node *ast.SourceFile) *as
+ 					false, /*isTypeOnly*/
+ 					tx.Factory().NewNamedExports(
+ 						tx.Factory().NewNodeList(
+-							slices.Collect(maps.Values(tx.exportBindings)),
++							exportSpecifiers,
+ 						),
+ 					),
+ 					nil, /*moduleSpecifier*/
+@@ -178,6 +183,7 @@ func (tx *usingDeclarationTransformer) visitSourceFile(node *ast.SourceFile) *as
+ 	tx.EmitContext().AddEmitHelper(visited, tx.EmitContext().ReadEmitHelpers()...)
+ 	tx.exportVars = nil
+ 	tx.exportBindings = nil
++	tx.exportBindingNames = nil
+ 	tx.defaultExportBinding = nil
+ 	tx.exportEqualsBinding = nil
+ 	return visited
+@@ -637,6 +643,9 @@ func (tx *usingDeclarationTransformer) hoistBindingIdentifier(node *ast.Identifi
+ 		if tx.exportBindings == nil {
+ 			tx.exportBindings = make(map[string]*ast.ExportSpecifierNode)
+ 		}
++		if _, ok := tx.exportBindings[name.Text()]; !ok {
++			tx.exportBindingNames = append(tx.exportBindingNames, name.Text())
++		}
+ 		tx.exportBindings[name.Text()] = specifier
+ 	}
+ 	tx.EmitContext().AddVariableDeclaration(name)
+diff --git a/testdata/baselines/reference/compiler/usingDeclarationsHoistedExportOrder.js b/testdata/baselines/reference/compiler/usingDeclarationsHoistedExportOrder.js
+new file mode 100644
+index 000000000..a369d23c3
+--- /dev/null
++++ b/testdata/baselines/reference/compiler/usingDeclarationsHoistedExportOrder.js
+@@ -0,0 +1,56 @@
++//// [tests/cases/compiler/usingDeclarationsHoistedExportOrder.ts] ////
++
++//// [usingDeclarationsHoistedExportOrder.ts]
++using x = null;
++export class C01 {}
++export class C02 {}
++export class C03 {}
++export class C04 {}
++export class C05 {}
++export class C06 {}
++export class C07 {}
++export class C08 {}
++export class C09 {}
++export class C10 {}
++export class C11 {}
++export class C12 {}
++
++
++//// [usingDeclarationsHoistedExportOrder.js]
++export { C01, C02, C03, C04, C05, C06, C07, C08, C09, C10, C11, C12 };
++var x, C01, C02, C03, C04, C05, C06, C07, C08, C09, C10, C11, C12;
++const env_1 = { stack: [], error: void 0, hasError: false };
++try {
++    x = __addDisposableResource(env_1, null, false);
++    C01 = class C01 {
++    };
++    C02 = class C02 {
++    };
++    C03 = class C03 {
++    };
++    C04 = class C04 {
++    };
++    C05 = class C05 {
++    };
++    C06 = class C06 {
++    };
++    C07 = class C07 {
++    };
++    C08 = class C08 {
++    };
++    C09 = class C09 {
++    };
++    C10 = class C10 {
++    };
++    C11 = class C11 {
++    };
++    C12 = class C12 {
++    };
++}
++catch (e_1) {
++    env_1.error = e_1;
++    env_1.hasError = true;
++}
++finally {
++    __disposeResources(env_1);
++}
+diff --git a/testdata/tests/cases/compiler/usingDeclarationsHoistedExportOrder.ts b/testdata/tests/cases/compiler/usingDeclarationsHoistedExportOrder.ts
+new file mode 100644
+index 000000000..370d6cd08
+--- /dev/null
++++ b/testdata/tests/cases/compiler/usingDeclarationsHoistedExportOrder.ts
+@@ -0,0 +1,17 @@
++// @lib: esnext
++// @noEmitHelpers: true
++// @noTypesAndSymbols: true
++
++using x = null;
++export class C01 {}
++export class C02 {}
++export class C03 {}
++export class C04 {}
++export class C05 {}
++export class C06 {}
++export class C07 {}
++export class C08 {}
++export class C09 {}
++export class C10 {}
++export class C11 {}
++export class C12 {}
+
+```
+
+
+Review the Pull Request above and return ONLY the JSON object with your findings.

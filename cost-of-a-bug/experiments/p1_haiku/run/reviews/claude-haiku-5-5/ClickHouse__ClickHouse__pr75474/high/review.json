@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "src/Interpreters/ThreadStatusExt.cpp",
+   "start_line": 190,
+   "end_line": 210,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "When allow_existing_group is false and the pool thread is already attached to a different ThreadGroup, the constructor throws LOGICAL_ERROR at line 191. The catch(...) at lines 205-210 only logs and then sets thread_group and prev_thread_group to nullptr, so the task runs anyway. The thread stays attached to the stale group, and the destructor does nothing because thread_group is null. Memory tracking and ProfileEvents for the task are then attributed to an unrelated query, which can cause spurious MEMORY_LIMIT_EXCEEDED errors or wrong accounting. The header comment says this case 'asserts', but in release builds it silently continues. The same swallow-and-continue path also applies to failures inside attachToGroup, which can leave the thread in an inconsistent group state. The failure should propagate for the non-allow_existing_group case, or the task should be skipped."
+  },
+  {
+   "path": "src/Dictionaries/PolygonDictionaryUtils.h",
+   "start_line": 261,
+   "end_line": 262,
+   "side": "right",
+   "category": "Performance",
+   "severity": "medium",
+   "comment": "A new local ThreadPool with up to 128 threads is constructed on every invocation of this subdivision routine, and it is destroyed (threads joined) when the function returns. Each cell division therefore pays full thread creation and teardown costs, and the thread count is not bounded by any shared limit. The packet does not show whether handle_row recurses back into this routine, but if it does, each nested level creates another 128-thread pool and the total thread count multiplies with depth. A shared or long-lived pool with bounded concurrency would avoid both the per-call cost and the unbounded growth."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 27801,
+ "output_tokens": 6954
+}

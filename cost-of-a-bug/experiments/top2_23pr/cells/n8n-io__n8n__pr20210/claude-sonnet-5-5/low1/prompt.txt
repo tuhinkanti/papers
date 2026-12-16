@@ -1,0 +1,1505 @@
+# Pull Request Under Review
+- Repository: n8n-io/n8n
+- Language: TypeScript
+- PR Number: #20210
+- Title: (unavailable)
+- Base Commit: 291a39c87eb2bc228816d02c55a1f6857822006f
+- Review Commit: ebe680fbcacd9210aa219ab01d98012ac1d6faae
+
+## Unified Diff
+```diff
+diff --git a/cypress/e2e/group2/18-user-management.cy.ts b/cypress/e2e/group2/18-user-management.cy.ts
+deleted file mode 100644
+index 971dcf41..00000000
+--- a/cypress/e2e/group2/18-user-management.cy.ts
++++ /dev/null
+@@ -1,251 +0,0 @@
+-import { expandSidebar } from '../../composables/sidebar';
+-import { INSTANCE_MEMBERS, INSTANCE_OWNER, INSTANCE_ADMIN } from '../../constants';
+-import { MainSidebar, SettingsSidebar, SettingsUsersPage } from '../../pages';
+-import { errorToast, successToast } from '../../pages/notifications';
+-import { PersonalSettingsPage } from '../../pages/settings-personal';
+-import { getVisiblePopper } from '../../utils';
+-
+-/**
+- * User A - Instance owner
+- * User B - User, owns C1, W1, W2
+- * User C - User, owns C2
+- *
+- * W1 - Workflow owned by User B, shared with User C
+- * W2 - Workflow owned by User B
+- *
+- * C1 - Credential owned by User B
+- * C2 - Credential owned by User C, shared with User A and User B
+- */
+-
+-const updatedPersonalData = {
+-	newFirstName: 'Something',
+-	newLastName: 'Else',
+-	newEmail: 'something_else@acme.corp',
+-	newPassword: 'Keybo4rd',
+-	invalidPasswords: ['abc', 'longEnough', 'longenough123'],
+-};
+-
+-const usersSettingsPage = new SettingsUsersPage();
+-const personalSettingsPage = new PersonalSettingsPage();
+-const settingsSidebar = new SettingsSidebar();
+-const mainSidebar = new MainSidebar();
+-
+-describe('User Management', { disableAutoLogin: true }, () => {
+-	before(() => {
+-		cy.enableFeature('sharing');
+-	});
+-
+-	it('should login and logout', () => {
+-		cy.visit('/');
+-		cy.get('input[name="emailOrLdapLoginId"]').type(INSTANCE_OWNER.email);
+-		cy.get('input[name="password"]').type(INSTANCE_OWNER.password);
+-		cy.getByTestId('form-submit-button').click();
+-		mainSidebar.getters.logo().should('be.visible');
+-		expandSidebar();
+-		mainSidebar.actions.goToSettings();
+-		settingsSidebar.getters.users().should('be.visible');
+-
+-		mainSidebar.actions.closeSettings();
+-		mainSidebar.actions.openUserMenu();
+-		cy.getByTestId('user-menu-item-logout').click();
+-
+-		cy.get('input[name="emailOrLdapLoginId"]').type(INSTANCE_MEMBERS[0].email);
+-		cy.get('input[name="password"]').type(INSTANCE_MEMBERS[0].password);
+-		cy.getByTestId('form-submit-button').click();
+-		mainSidebar.getters.logo().should('be.visible');
+-		mainSidebar.actions.goToSettings();
+-		cy.getByTestId('menu-item').filter('#settings-users').should('not.exist');
+-	});
+-
+-	it('should prevent non-owners to access UM settings', () => {
+-		usersSettingsPage.actions.loginAndVisit(
+-			INSTANCE_MEMBERS[0].email,
+-			INSTANCE_MEMBERS[0].password,
+-			false,
+-		);
+-	});
+-
+-	it('should allow instance owner to access UM settings', () => {
+-		usersSettingsPage.actions.loginAndVisit(INSTANCE_OWNER.email, INSTANCE_OWNER.password, true);
+-	});
+-
+-	it('should properly render UM settings page for instance owners', () => {
+-		usersSettingsPage.actions.loginAndVisit(INSTANCE_OWNER.email, INSTANCE_OWNER.password, true);
+-		// All items in user list should be there
+-		usersSettingsPage.getters.userListItems().should('have.length', 4);
+-		// List item for current user should have the `Owner` badge
+-		usersSettingsPage.getters
+-			.userItem(INSTANCE_OWNER.email)
+-			.find('td:contains("Owner")')
+-			.should('be.visible');
+-		// Other users list items should contain action pop-up list
+-		usersSettingsPage.getters.userActionsToggle(INSTANCE_MEMBERS[0].email).should('exist');
+-		usersSettingsPage.getters.userActionsToggle(INSTANCE_MEMBERS[1].email).should('exist');
+-		usersSettingsPage.getters.userActionsToggle(INSTANCE_ADMIN.email).should('exist');
+-	});
+-
+-	it('should be able to change user role to Admin and back', () => {
+-		cy.enableFeature('advancedPermissions');
+-
+-		usersSettingsPage.actions.loginAndVisit(INSTANCE_OWNER.email, INSTANCE_OWNER.password, true);
+-
+-		// Change role from Member to Admin
+-		usersSettingsPage.getters
+-			.userRoleSelect(INSTANCE_MEMBERS[0].email)
+-			.find('button:contains("Member")')
+-			.should('be.visible')
+-			.click();
+-		getVisiblePopper().find('label').contains('Admin').click();
+-		usersSettingsPage.getters
+-			.userRoleSelect(INSTANCE_MEMBERS[0].email)
+-			.find('button:contains("Admin")')
+-			.should('be.visible');
+-
+-		usersSettingsPage.actions.loginAndVisit(
+-			INSTANCE_MEMBERS[0].email,
+-			INSTANCE_MEMBERS[0].password,
+-			true,
+-		);
+-
+-		// Change role from Admin to Member, then back to Admin
+-		usersSettingsPage.getters
+-			.userRoleSelect(INSTANCE_ADMIN.email)
+-			.find('button:contains("Admin")')
+-			.should('be.visible')
+-			.click();
+-		getVisiblePopper().find('label').contains('Member').click();
+-		usersSettingsPage.getters
+-			.userRoleSelect(INSTANCE_ADMIN.email)
+-			.find('button:contains("Member")')
+-			.should('be.visible');
+-
+-		usersSettingsPage.actions.loginAndVisit(INSTANCE_ADMIN.email, INSTANCE_ADMIN.password, false);
+-		usersSettingsPage.actions.loginAndVisit(
+-			INSTANCE_MEMBERS[0].email,
+-			INSTANCE_MEMBERS[0].password,
+-			true,
+-		);
+-
+-		usersSettingsPage.getters
+-			.userRoleSelect(INSTANCE_ADMIN.email)
+-			.find('button:contains("Member")')
+-			.should('be.visible')
+-			.click();
+-		getVisiblePopper().find('label').contains('Admin').click();
+-		usersSettingsPage.getters
+-			.userRoleSelect(INSTANCE_ADMIN.email)
+-			.find('button:contains("Admin")')
+-			.should('be.visible');
+-
+-		usersSettingsPage.actions.loginAndVisit(INSTANCE_ADMIN.email, INSTANCE_ADMIN.password, true);
+-		usersSettingsPage.getters
+-			.userRoleSelect(INSTANCE_MEMBERS[0].email)
+-			.find('button:contains("Admin")')
+-			.should('be.visible')
+-			.click();
+-		getVisiblePopper().find('label').contains('Member').click();
+-		usersSettingsPage.getters
+-			.userRoleSelect(INSTANCE_MEMBERS[0].email)
+-			.find('button:contains("Member")')
+-			.should('be.visible');
+-
+-		cy.disableFeature('advancedPermissions');
+-	});
+-
+-	it('should be able to change theme', () => {
+-		personalSettingsPage.actions.loginAndVisit(INSTANCE_OWNER.email, INSTANCE_OWNER.password);
+-
+-		personalSettingsPage.actions.changeTheme('Dark');
+-		cy.get('body').should('have.attr', 'data-theme', 'dark');
+-
+-		personalSettingsPage.actions.changeTheme('Light');
+-		cy.get('body').should('have.attr', 'data-theme', 'light');
+-	});
+-
+-	it('should delete user and their data', () => {
+-		usersSettingsPage.actions.loginAndVisit(INSTANCE_OWNER.email, INSTANCE_OWNER.password, true);
+-		usersSettingsPage.actions.opedDeleteDialog(INSTANCE_MEMBERS[0].email);
+-		usersSettingsPage.getters.deleteDataRadioButton().click();
+-		usersSettingsPage.getters.deleteDataInput().type('delete all data');
+-		usersSettingsPage.getters.deleteUserButton().click();
+-		successToast().should('contain', 'User deleted');
+-	});
+-
+-	it('should delete user and transfer their data', () => {
+-		usersSettingsPage.actions.loginAndVisit(INSTANCE_OWNER.email, INSTANCE_OWNER.password, true);
+-		usersSettingsPage.actions.opedDeleteDialog(INSTANCE_MEMBERS[1].email);
+-		usersSettingsPage.getters.transferDataRadioButton().click();
+-		usersSettingsPage.getters.userSelectDropDown().click();
+-		usersSettingsPage.getters.userSelectOptions().first().click();
+-		usersSettingsPage.getters.deleteUserButton().click();
+-		successToast().should('contain', 'User deleted');
+-	});
+-
+-	it('should allow user to change their personal data', () => {
+-		personalSettingsPage.actions.loginAndVisit(INSTANCE_OWNER.email, INSTANCE_OWNER.password);
+-		personalSettingsPage.actions.updateFirstAndLastName(
+-			updatedPersonalData.newFirstName,
+-			updatedPersonalData.newLastName,
+-		);
+-		personalSettingsPage.getters
+-			.currentUserName()
+-			.should('contain', `${updatedPersonalData.newFirstName} ${updatedPersonalData.newLastName}`);
+-		successToast().should('contain', 'Personal details updated');
+-	});
+-
+-	it("shouldn't allow user to set weak password", () => {
+-		personalSettingsPage.actions.loginAndVisit(INSTANCE_OWNER.email, INSTANCE_OWNER.password);
+-		personalSettingsPage.getters.changePasswordLink().click();
+-		for (const weakPass of updatedPersonalData.invalidPasswords) {
+-			personalSettingsPage.actions.tryToSetWeakPassword(INSTANCE_OWNER.password, weakPass);
+-		}
+-	});
+-
+-	it("shouldn't allow user to change password if old password is wrong", () => {
+-		personalSettingsPage.actions.loginAndVisit(INSTANCE_OWNER.email, INSTANCE_OWNER.password);
+-		personalSettingsPage.getters.changePasswordLink().click();
+-		personalSettingsPage.actions.updatePassword('iCannotRemember', updatedPersonalData.newPassword);
+-		errorToast().closest('div').should('contain', 'Provided current password is incorrect.');
+-	});
+-
+-	it('should change current user password', () => {
+-		personalSettingsPage.actions.loginAndVisit(INSTANCE_OWNER.email, INSTANCE_OWNER.password);
+-		personalSettingsPage.getters.changePasswordLink().click();
+-		personalSettingsPage.actions.updatePassword(
+-			INSTANCE_OWNER.password,
+-			updatedPersonalData.newPassword,
+-		);
+-		successToast().should('contain', 'Password updated');
+-		personalSettingsPage.actions.loginWithNewData(
+-			INSTANCE_OWNER.email,
+-			updatedPersonalData.newPassword,
+-		);
+-	});
+-
+-	it("shouldn't allow users to set invalid email", () => {
+-		personalSettingsPage.actions.loginAndVisit(
+-			INSTANCE_OWNER.email,
+-			updatedPersonalData.newPassword,
+-		);
+-		// try without @ part
+-		personalSettingsPage.actions.tryToSetInvalidEmail(updatedPersonalData.newEmail.split('@')[0]);
+-		// try without domain
+-		personalSettingsPage.actions.tryToSetInvalidEmail(updatedPersonalData.newEmail.split('.')[0]);
+-	});
+-
+-	it('should change user email', () => {
+-		personalSettingsPage.actions.loginAndVisit(
+-			INSTANCE_OWNER.email,
+-			updatedPersonalData.newPassword,
+-		);
+-		personalSettingsPage.actions.updateEmail(
+-			updatedPersonalData.newEmail,
+-			updatedPersonalData.newPassword,
+-		);
+-		successToast().should('contain', 'Personal details updated');
+-		personalSettingsPage.actions.loginWithNewData(
+-			updatedPersonalData.newEmail,
+-			updatedPersonalData.newPassword,
+-		);
+-	});
+-});
+diff --git a/packages/testing/playwright/composables/MfaComposer.ts b/packages/testing/playwright/composables/MfaComposer.ts
+index 45e84a6b..66e005d4 100644
+--- a/packages/testing/playwright/composables/MfaComposer.ts
++++ b/packages/testing/playwright/composables/MfaComposer.ts
+@@ -14,9 +14,9 @@ export class MfaComposer {
+ 	 */
+ 	async enableMfa(email: string, password: string, mfaSecret: string): Promise<void> {
+ 		await this.n8n.signIn.loginWithEmailAndPassword(email, password, true);
+-		await this.n8n.settings.goToPersonalSettings();
++		await this.n8n.settingsPersonal.goToPersonalSettings();
+ 
+-		await this.n8n.settings.clickEnableMfa();
++		await this.n8n.settingsPersonal.clickEnableMfa();
+ 
+ 		await this.n8n.mfaSetupModal.getModalContainer().waitFor({ state: 'visible' });
+ 
+diff --git a/packages/testing/playwright/composables/TestEntryComposer.ts b/packages/testing/playwright/composables/TestEntryComposer.ts
+index 35b54a85..3366a245 100644
+--- a/packages/testing/playwright/composables/TestEntryComposer.ts
++++ b/packages/testing/playwright/composables/TestEntryComposer.ts
+@@ -1,6 +1,7 @@
+ import type { Page } from '@playwright/test';
+ 
+ import type { n8nPage } from '../pages/n8nPage';
++import type { TestUser } from '../services/user-api-helper';
+ 
+ /**
+  * Composer for UI test entry points. All methods in this class navigate to or verify UI state.
+@@ -89,4 +90,18 @@ export class TestEntryComposer {
+ 		await this.n8n.api.enableFeature('projectRole:editor');
+ 		await this.n8n.api.setMaxTeamProjectsQuota(-1);
+ 	}
++
++	/**
++	 * Create a new isolated user context with fresh page and authentication
++	 * @param user - User with email and password
++	 * @returns Fresh n8nPage instance with user authentication
++	 */
++	async withUser(user: Pick<TestUser, 'email' | 'password'>): Promise<n8nPage> {
++		const browser = this.n8n.page.context().browser()!;
++		const context = await browser.newContext();
++		const page = await context.newPage();
++		const newN8n = new (this.n8n.constructor as new (page: Page) => n8nPage)(page);
++		await newN8n.api.login({ email: user.email, password: user.password });
++		return newN8n;
++	}
+ }
+diff --git a/packages/testing/playwright/pages/SettingsPage.ts b/packages/testing/playwright/pages/SettingsPersonalPage.ts
+similarity index 76%
+rename from packages/testing/playwright/pages/SettingsPage.ts
+rename to packages/testing/playwright/pages/SettingsPersonalPage.ts
+index da03b9cf..4592e52c 100644
+--- a/packages/testing/playwright/pages/SettingsPage.ts
++++ b/packages/testing/playwright/pages/SettingsPersonalPage.ts
+@@ -5,7 +5,11 @@ import { BasePage } from './BasePage';
+ /**
+  * Page object for Settings including Personal Settings where users can update their profile and manage MFA.
+  */
+-export class SettingsPage extends BasePage {
++export class SettingsPersonalPage extends BasePage {
++	getChangePasswordLink(): Locator {
++		return this.page.getByTestId('change-password-link');
++	}
++
+ 	getMenuItems() {
+ 		return this.page.getByTestId('menu-item');
+ 	}
+@@ -22,6 +26,10 @@ export class SettingsPage extends BasePage {
+ 		await this.page.goto('/settings');
+ 	}
+ 
++	getUserRole(): Locator {
++		return this.page.getByTestId('current-user-role');
++	}
++
+ 	async goToPersonalSettings(): Promise<void> {
+ 		await this.page.goto('/settings/personal');
+ 	}
+@@ -128,4 +136,34 @@ export class SettingsPage extends BasePage {
+ 	getUpgradeCta(): Locator {
+ 		return this.page.getByTestId('public-api-upgrade-cta');
+ 	}
++
++	async changeTheme(theme: 'System default' | 'Light theme' | 'Dark theme') {
++		await this.page.getByTestId('theme-select').click();
++		await this.page.getByRole('option', { name: theme }).click();
++		await this.getSaveSettingsButton().click();
++	}
++
++	currentPassword(): Locator {
++		return this.page.locator('input[name="currentPassword"]');
++	}
++
++	newPassword(): Locator {
++		return this.page.locator('input[name="password"]');
++	}
++
++	repeatPassword(): Locator {
++		return this.page.locator('input[name="password2"]');
++	}
++
++	changePasswordModal(): Locator {
++		return this.page.getByTestId('changePassword-modal');
++	}
++
++	changePasswordButton(): Locator {
++		return this.changePasswordModal().getByRole('button', { name: 'Change password' });
++	}
++
++	emailBox(): Locator {
++		return this.page.getByTestId('email');
++	}
+ }
+diff --git a/packages/testing/playwright/pages/SettingsUsersPage.ts b/packages/testing/playwright/pages/SettingsUsersPage.ts
+new file mode 100644
+index 00000000..590e1eec
+--- /dev/null
++++ b/packages/testing/playwright/pages/SettingsUsersPage.ts
+@@ -0,0 +1,72 @@
++import type { Locator } from '@playwright/test';
++
++import { BasePage } from './BasePage';
++
++export class SettingsUsersPage extends BasePage {
++	getSearchInput(): Locator {
++		return this.page.getByTestId('users-list-search');
++	}
++
++	getRow(email: string): Locator {
++		return this.page.getByRole('row', { name: email });
++	}
++
++	getAccountType(email: string) {
++		return this.getRow(email).getByTestId('user-role-dropdown');
++	}
++
++	clickAccountType(email: string) {
++		return this.getRow(email).getByTestId('user-role-dropdown').getByRole('button').click();
++	}
++
++	async search(email: string) {
++		const searchInput = this.getSearchInput();
++		await searchInput.click();
++		await searchInput.fill(email);
++	}
++
++	async clickTransferUser(email: string) {
++		await this.openActions(email);
++		await this.page.getByTestId('action-transfer').click();
++	}
++
++	async transferData(email: string) {
++		await this.page
++			.getByRole('radio', {
++				name: 'Transfer their workflows and credentials to another user or project',
++			})
++			// This doesn't work without force: true
++			// eslint-disable-next-line playwright/no-force-option
++			.click({ force: true });
++
++		await this.page.getByPlaceholder('Select project or user').click();
++		await this.page.getByTestId('project-sharing-info').filter({ hasText: email }).click();
++		await this.page.getByRole('button', { name: 'Delete' }).click();
++	}
++
++	async deleteData() {
++		await this.page
++			.getByRole('radio', {
++				name: 'Delete their workflows and credentials',
++			})
++			// This doesn't work without force: true
++			// eslint-disable-next-line playwright/no-force-option
++			.check({ force: true });
++		await this.page.getByPlaceholder('delete all data').fill('delete all data');
++		await this.page.getByRole('button', { name: 'Delete' }).click();
++	}
++
++	async selectAccountType(email: string, type: 'Admin' | 'Member') {
++		await this.clickAccountType(email);
++		await this.page.getByRole('menuitem', { name: type }).click();
++	}
++
++	async openActions(email: string) {
++		await this.getRow(email).getByTestId('action-toggle').click();
++	}
++
++	async clickDeleteUser(email: string) {
++		await this.openActions(email);
++		await this.page.getByTestId('action-delete').filter({ visible: true }).click();
++	}
++}
+diff --git a/packages/testing/playwright/pages/n8nPage.ts b/packages/testing/playwright/pages/n8nPage.ts
+index 7e08ce7a..60c6ae81 100644
+--- a/packages/testing/playwright/pages/n8nPage.ts
++++ b/packages/testing/playwright/pages/n8nPage.ts
+@@ -16,7 +16,7 @@ import { NotificationsPage } from './NotificationsPage';
+ import { NpsSurveyPage } from './NpsSurveyPage';
+ import { ProjectSettingsPage } from './ProjectSettingsPage';
+ import { SettingsLogStreamingPage } from './SettingsLogStreamingPage';
+-import { SettingsPage } from './SettingsPage';
++import { SettingsPersonalPage } from './SettingsPersonalPage';
+ import { SidebarPage } from './SidebarPage';
+ import { SignInPage } from './SignInPage';
+ import { VariablesPage } from './VariablesPage';
+@@ -38,6 +38,7 @@ import { NavigationHelper } from '../helpers/NavigationHelper';
+ import { ApiHelpers } from '../services/api-helper';
+ import { BaseModal } from './components/BaseModal';
+ import { Breadcrumbs } from './components/Breadcrumbs';
++import { SettingsUsersPage } from './SettingsUsersPage';
+ 
+ // eslint-disable-next-line @typescript-eslint/naming-convention
+ export class n8nPage {
+@@ -56,7 +57,7 @@ export class n8nPage {
+ 	readonly ndv: NodeDetailsViewPage;
+ 	readonly npsSurvey: NpsSurveyPage;
+ 	readonly projectSettings: ProjectSettingsPage;
+-	readonly settings: SettingsPage;
++	readonly settingsPersonal: SettingsPersonalPage;
+ 	readonly settingsLogStreaming: SettingsLogStreamingPage;
+ 	readonly variables: VariablesPage;
+ 	readonly versions: VersionsPage;
+@@ -67,7 +68,7 @@ export class n8nPage {
+ 	readonly executions: ExecutionsPage;
+ 	readonly sideBar: SidebarPage;
+ 	readonly signIn: SignInPage;
+-
++	readonly settingsUsers: SettingsUsersPage;
+ 	// Modals
+ 	readonly workflowActivationModal: WorkflowActivationModal;
+ 	readonly workflowSettingsModal: WorkflowSettingsModal;
+@@ -105,7 +106,7 @@ export class n8nPage {
+ 		this.ndv = new NodeDetailsViewPage(page);
+ 		this.npsSurvey = new NpsSurveyPage(page);
+ 		this.projectSettings = new ProjectSettingsPage(page);
+-		this.settings = new SettingsPage(page);
++		this.settingsPersonal = new SettingsPersonalPage(page);
+ 		this.settingsLogStreaming = new SettingsLogStreamingPage(page);
+ 		this.variables = new VariablesPage(page);
+ 		this.versions = new VersionsPage(page);
+@@ -117,6 +118,7 @@ export class n8nPage {
+ 		this.sideBar = new SidebarPage(page);
+ 		this.signIn = new SignInPage(page);
+ 		this.workflowSharingModal = new WorkflowSharingModal(page);
++		this.settingsUsers = new SettingsUsersPage(page);
+ 		// Modals
+ 		this.workflowActivationModal = new WorkflowActivationModal(page);
+ 		this.workflowSettingsModal = new WorkflowSettingsModal(page);
+diff --git a/packages/testing/playwright/services/api-helper.ts b/packages/testing/playwright/services/api-helper.ts
+index 390f583f..0221586e 100644
+--- a/packages/testing/playwright/services/api-helper.ts
++++ b/packages/testing/playwright/services/api-helper.ts
+@@ -11,6 +11,7 @@ import {
+ import { TestError } from '../Types';
+ import { CredentialApiHelper } from './credential-api-helper';
+ import { ProjectApiHelper } from './project-api-helper';
++import { UserApiHelper } from './user-api-helper';
+ import { VariablesApiHelper } from './variables-api-helper';
+ import { WorkflowApiHelper } from './workflow-api-helper';
+ 
+@@ -39,6 +40,7 @@ export class ApiHelpers {
+ 	projects: ProjectApiHelper;
+ 	credentials: CredentialApiHelper;
+ 	variables: VariablesApiHelper;
++	users: UserApiHelper;
+ 
+ 	constructor(requestContext: APIRequestContext) {
+ 		this.request = requestContext;
+@@ -46,6 +48,7 @@ export class ApiHelpers {
+ 		this.projects = new ProjectApiHelper(this);
+ 		this.credentials = new CredentialApiHelper(this);
+ 		this.variables = new VariablesApiHelper(this);
++		this.users = new UserApiHelper(this);
+ 	}
+ 
+ 	// ===== MAIN SETUP METHODS =====
+@@ -136,6 +139,10 @@ export class ApiHelpers {
+ 		return await this.loginAndSetCookies(credentials);
+ 	}
+ 
++	async login(credentials: { email: string; password: string }): Promise<LoginResponseData> {
++		return await this.loginAndSetCookies(credentials);
++	}
++
+ 	// ===== CONFIGURATION METHODS =====
+ 
+ 	async setFeature(feature: string, enabled: boolean): Promise<void> {
+diff --git a/packages/testing/playwright/services/user-api-helper.ts b/packages/testing/playwright/services/user-api-helper.ts
+new file mode 100644
+index 00000000..432780bf
+--- /dev/null
++++ b/packages/testing/playwright/services/user-api-helper.ts
+@@ -0,0 +1,71 @@
++import { customAlphabet } from 'nanoid';
++
++import type { ApiHelpers } from './api-helper';
++
++const nanoid = customAlphabet('abcdefghijklmnopqrstuvwxyz0123456789', 8);
++
++export interface TestUser {
++	id: string;
++	email: string;
++	password: string;
++	firstName: string;
++	lastName: string;
++	role: 'global:owner' | 'global:admin' | 'global:member';
++}
++
++/**
++ * Creates test users via n8n's invitation API.
++ * Note: Using this with n8n.api will affect browser cookies. Use with the isolated api fixture instead unless you want to overwrite the existing user
++ */
++export class UserApiHelper {
++	constructor(private api: ApiHelpers) {}
++
++	/**
++	 * Create and activate a test user
++	 */
++	async create(options: Partial<TestUser> = {}): Promise<TestUser> {
++		const user = {
++			email: options.email?.toLowerCase() ?? `testuser${nanoid()}@test.com`,
++			password: options.password ?? 'PlaywrightTest123',
++			firstName: options.firstName ?? 'Test',
++			lastName: options.lastName ?? `User${nanoid()}`,
++			role: options.role ?? 'global:member',
++		};
++
++		// Invite user
++		const inviteResponse = await this.api.request.post('/rest/invitations', {
++			data: [{ email: user.email, role: user.role }],
++		});
++		if (!inviteResponse.ok()) {
++			throw new Error(`Failed to invite user: ${inviteResponse.status()}`);
++		}
++		const inviteData = await inviteResponse.json();
++		const { id, inviteAcceptUrl } = inviteData.data[0].user;
++
++		// Accept invitation
++		const url = new URL(inviteAcceptUrl);
++		const inviterId = url.searchParams.get('inviterId');
++		const inviteeId = url.searchParams.get('inviteeId');
++
++		const acceptResponse = await this.api.request.post(`/rest/invitations/${inviteeId}/accept`, {
++			data: {
++				inviterId,
++				firstName: user.firstName,
++				lastName: user.lastName,
++				password: user.password,
++			},
++		});
++		if (!acceptResponse.ok()) {
++			throw new Error(`Failed to accept invitation: ${acceptResponse.status()}`);
++		}
++
++		return { id, ...user };
++	}
++
++	/**
++	 * Delete a user
++	 */
++	async delete(userId: string): Promise<void> {
++		await this.api.request.delete(`/rest/users/${userId}`);
++	}
++}
+diff --git a/packages/testing/playwright/tests/ui/18-user-management.spec.ts b/packages/testing/playwright/tests/ui/18-user-management.spec.ts
+new file mode 100644
+index 00000000..e3f00aa2
+--- /dev/null
++++ b/packages/testing/playwright/tests/ui/18-user-management.spec.ts
+@@ -0,0 +1,158 @@
++import { customAlphabet } from 'nanoid';
++
++import { INSTANCE_OWNER_CREDENTIALS } from '../../config/test-users';
++import { test, expect } from '../../fixtures/base';
++
++test.describe('User Management', () => {
++	test('should login and logout @auth:none', async ({ n8n }) => {
++		await n8n.goHome();
++		await n8n.signIn.goToSignIn();
++		await n8n.signIn.loginWithEmailAndPassword(
++			INSTANCE_OWNER_CREDENTIALS.email,
++			INSTANCE_OWNER_CREDENTIALS.password,
++		);
++		await expect(n8n.workflows.getProjectName()).toBeVisible();
++	});
++
++	test('should prevent non-owners to access UM settings', async ({ n8n }) => {
++		// This creates a new user in the same context, so the cookies are refreshed and owner is no longer logged in
++		await n8n.api.users.create();
++		await n8n.navigate.toUsers();
++		await expect(n8n.workflows.getProjectName()).toBeVisible();
++	});
++
++	test('should allow instance owner to access UM settings', async ({ n8n }) => {
++		await n8n.navigate.toUsers();
++		expect(n8n.page.url()).toContain('/settings/users');
++	});
++
++	test('should be able to change user role to Admin and back', async ({ n8n, api }) => {
++		const user = await api.users.create();
++		await n8n.navigate.toUsers();
++		await n8n.settingsUsers.search(user.email);
++		await n8n.settingsUsers.selectAccountType(user.email, 'Admin');
++		await expect(n8n.settingsUsers.getAccountType(user.email)).toHaveText('Admin');
++		await n8n.settingsUsers.selectAccountType(user.email, 'Member');
++		await expect(n8n.settingsUsers.getAccountType(user.email)).toHaveText('Member');
++	});
++
++	test('should be able to change theme', async ({ n8n }) => {
++		await n8n.navigate.toPersonalSettings();
++		await n8n.settingsPersonal.changeTheme('Dark theme');
++		await expect(
++			n8n.notifications.getNotificationByTitleOrContent('Personal details updated'),
++		).toBeVisible();
++		await expect(n8n.page.locator('body')).toHaveAttribute('data-theme', 'dark');
++	});
++
++	test('should delete user and their data', async ({ n8n, api }) => {
++		const user = await api.users.create();
++		await n8n.navigate.toUsers();
++		await n8n.page.reload();
++
++		await n8n.settingsUsers.search(user.email);
++		await n8n.settingsUsers.getRow(user.email).isVisible();
++
++		await n8n.settingsUsers.clickDeleteUser(user.email);
++		await n8n.settingsUsers.deleteData();
++		await expect(n8n.notifications.getNotificationByTitleOrContent('User deleted')).toBeVisible();
++	});
++
++	test('should delete user and transfer their data', async ({ n8n, api }) => {
++		const ownerEmail = INSTANCE_OWNER_CREDENTIALS.email;
++		const user = await api.users.create();
++		await n8n.navigate.toUsers();
++		await n8n.page.reload();
++
++		await n8n.settingsUsers.search(user.email);
++		await n8n.settingsUsers.getRow(user.email).isVisible();
++
++		await n8n.settingsUsers.clickDeleteUser(user.email);
++		await n8n.settingsUsers.transferData(ownerEmail);
++		await expect(n8n.notifications.getNotificationByTitleOrContent('User deleted')).toBeVisible();
++	});
++
++	test('should allow user to change their personal data', async ({ n8n }) => {
++		await n8n.api.users.create();
++		await n8n.navigate.toPersonalSettings();
++
++		await n8n.settingsPersonal.fillPersonalData('Something', 'Else');
++		await n8n.settingsPersonal.saveSettings();
++		await expect(
++			n8n.notifications.getNotificationByTitleOrContent('Personal details updated'),
++		).toBeVisible();
++
++		await n8n.page.reload();
++		await expect(n8n.settingsPersonal.getFirstNameField()).toHaveValue('Something');
++		await expect(n8n.settingsPersonal.getLastNameField()).toHaveValue('Else');
++	});
++
++	test("shouldn't allow user to set weak password", async ({ n8n }) => {
++		const user = await n8n.api.users.create();
++		await n8n.navigate.toPersonalSettings();
++		await n8n.settingsPersonal.getChangePasswordLink().click();
++
++		await n8n.settingsPersonal.currentPassword().fill(user.password);
++		await n8n.settingsPersonal.newPassword().fill('abc');
++		await n8n.settingsPersonal.repeatPassword().fill('abc');
++		await expect(
++			n8n.settingsPersonal
++				.changePasswordModal()
++				.getByText('8+ characters, at least 1 number and 1 capital letter'),
++		).toBeVisible();
++	});
++
++	test("shouldn't allow user to change password if old password is wrong", async ({ n8n }) => {
++		await n8n.navigate.toPersonalSettings();
++		await n8n.settingsPersonal.getChangePasswordLink().click();
++		await n8n.settingsPersonal.currentPassword().fill('wrong');
++		await n8n.settingsPersonal.newPassword().fill('Keybo4rd');
++		await n8n.settingsPersonal.repeatPassword().fill('Keybo4rd');
++		await n8n.settingsPersonal.changePasswordButton().click();
++		await expect(
++			n8n.notifications.getNotificationByTitleOrContent('Provided current password is incorrect.'),
++		).toBeVisible();
++	});
++
++	test('should change current user password', async ({ n8n }) => {
++		const user = await n8n.api.users.create();
++		await n8n.navigate.toPersonalSettings();
++		await n8n.settingsPersonal.getChangePasswordLink().click();
++		await n8n.settingsPersonal.currentPassword().fill(user.password);
++		await n8n.settingsPersonal.newPassword().fill('Keybo4rd');
++		await n8n.settingsPersonal.repeatPassword().fill('Keybo4rd');
++		await n8n.settingsPersonal.changePasswordButton().click();
++		await expect(
++			n8n.notifications.getNotificationByTitleOrContent('Password updated'),
++		).toBeVisible();
++	});
++
++	test("shouldn't allow users to set invalid email", async ({ n8n }) => {
++		await n8n.api.users.create();
++		await n8n.navigate.toPersonalSettings();
++		await n8n.settingsPersonal.fillEmail('something_else');
++		await expect(n8n.settingsPersonal.getSaveSettingsButton()).toBeDisabled();
++	});
++
++	test('should change user email', async ({ n8n }) => {
++		const user = await n8n.api.users.create();
++		const nanoid = customAlphabet('abcdefghijklmnopqrstuvwxyz0123456789', 8);
++		const newEmail = `something${nanoid()}@acme.corp`;
++		await n8n.navigate.toPersonalSettings();
++		await n8n.settingsPersonal.fillEmail(newEmail);
++		await n8n.settingsPersonal.saveSettings();
++		await n8n.settingsPersonal.currentPassword().fill(user.password);
++		await n8n.modal.clickButton('Confirm');
++		await expect(
++			n8n.notifications.getNotificationByTitleOrContent('Personal details updated'),
++		).toBeVisible();
++
++		const newTestUser = {
++			email: newEmail,
++			password: user.password,
++		};
++		const secondBrowser = await n8n.start.withUser(newTestUser);
++		await secondBrowser.navigate.toPersonalSettings();
++		await expect(secondBrowser.settingsPersonal.getEmailField()).toHaveValue(newEmail);
++	});
++});
+diff --git a/packages/testing/playwright/tests/ui/27-cloud.spec.ts b/packages/testing/playwright/tests/ui/27-cloud.spec.ts
+index e87fa606..cad6d6e7 100644
+--- a/packages/testing/playwright/tests/ui/27-cloud.spec.ts
++++ b/packages/testing/playwright/tests/ui/27-cloud.spec.ts
+@@ -89,7 +89,7 @@ test.describe('Cloud @db:reset @auth:owner', () => {
+ 
+ 			await n8n.page.waitForLoadState();
+ 
+-			await expect(n8n.settings.getUpgradeCta()).toBeVisible();
++			await expect(n8n.settingsPersonal.getUpgradeCta()).toBeVisible();
+ 		});
+ 	});
+ 
+diff --git a/packages/testing/playwright/tests/ui/27-two-factor-authentication.spec.ts b/packages/testing/playwright/tests/ui/27-two-factor-authentication.spec.ts
+index c470918a..e5aecf31 100644
+--- a/packages/testing/playwright/tests/ui/27-two-factor-authentication.spec.ts
++++ b/packages/testing/playwright/tests/ui/27-two-factor-authentication.spec.ts
+@@ -42,21 +42,21 @@ test.describe('Two-factor authentication @auth:none @db:reset', () => {
+ 		await n8n.mfaComposer.loginWithMfaCode(email, password, mfaSecret!);
+ 
+ 		const disableToken = authenticator.generate(mfaSecret!);
+-		await n8n.settings.triggerDisableMfa();
+-		await n8n.settings.fillMfaCodeAndSave(disableToken);
++		await n8n.settingsPersonal.triggerDisableMfa();
++		await n8n.settingsPersonal.fillMfaCodeAndSave(disableToken);
+ 
+-		await expect(n8n.settings.getEnableMfaButton()).toBeVisible();
++		await expect(n8n.settingsPersonal.getEnableMfaButton()).toBeVisible();
+ 	});
+ 
+ 	test('Should prompt for MFA code when email changes', async ({ n8n }) => {
+ 		await n8n.mfaComposer.enableMfa(email, password, mfaSecret!);
+ 
+-		await n8n.settings.goToPersonalSettings();
+-		await n8n.settings.fillEmail(TEST_DATA.NEW_EMAIL);
+-		await n8n.settings.pressEnterOnEmail();
++		await n8n.settingsPersonal.goToPersonalSettings();
++		await n8n.settingsPersonal.fillEmail(TEST_DATA.NEW_EMAIL);
++		await n8n.settingsPersonal.pressEnterOnEmail();
+ 
+ 		const mfaCode = authenticator.generate(mfaSecret!);
+-		await n8n.settings.fillMfaCodeAndSave(mfaCode);
++		await n8n.settingsPersonal.fillMfaCodeAndSave(mfaCode);
+ 
+ 		await expect(
+ 			n8n.notifications.getNotificationByTitleOrContent(NOTIFICATIONS.PERSONAL_DETAILS_UPDATED),
+@@ -66,11 +66,11 @@ test.describe('Two-factor authentication @auth:none @db:reset', () => {
+ 	test('Should prompt for MFA recovery code when email changes', async ({ n8n }) => {
+ 		await n8n.mfaComposer.enableMfa(email, password, mfaSecret!);
+ 
+-		await n8n.settings.goToPersonalSettings();
+-		await n8n.settings.fillEmail(TEST_DATA.NEW_EMAIL);
+-		await n8n.settings.pressEnterOnEmail();
++		await n8n.settingsPersonal.goToPersonalSettings();
++		await n8n.settingsPersonal.fillEmail(TEST_DATA.NEW_EMAIL);
++		await n8n.settingsPersonal.pressEnterOnEmail();
+ 
+-		await expect(n8n.settings.getMfaCodeOrRecoveryCodeInput()).toBeVisible();
++		await expect(n8n.settingsPersonal.getMfaCodeOrRecoveryCodeInput()).toBeVisible();
+ 	});
+ 
+ 	test('Should not prompt for MFA code or recovery code when first name or last name changes', async ({
+@@ -78,7 +78,10 @@ test.describe('Two-factor authentication @auth:none @db:reset', () => {
+ 	}) => {
+ 		await n8n.mfaComposer.enableMfa(email, password, mfaSecret!);
+ 
+-		await n8n.settings.updateFirstAndLastName(TEST_DATA.NEW_FIRST_NAME, TEST_DATA.NEW_LAST_NAME);
++		await n8n.settingsPersonal.updateFirstAndLastName(
++			TEST_DATA.NEW_FIRST_NAME,
++			TEST_DATA.NEW_LAST_NAME,
++		);
+ 
+ 		await expect(
+ 			n8n.notifications.getNotificationByTitleOrContent(NOTIFICATIONS.PERSONAL_DETAILS_UPDATED),
+@@ -91,9 +94,9 @@ test.describe('Two-factor authentication @auth:none @db:reset', () => {
+ 
+ 		await n8n.mfaComposer.loginWithMfaCode(email, password, mfaSecret!);
+ 
+-		await n8n.settings.triggerDisableMfa();
+-		await n8n.settings.fillMfaCodeAndSave(RECOVERY_CODE);
++		await n8n.settingsPersonal.triggerDisableMfa();
++		await n8n.settingsPersonal.fillMfaCodeAndSave(RECOVERY_CODE);
+ 
+-		await expect(n8n.settings.getEnableMfaButton()).toBeVisible();
++		await expect(n8n.settingsPersonal.getEnableMfaButton()).toBeVisible();
+ 	});
+ });
+diff --git a/packages/testing/playwright/tests/ui/33-settings-personal.spec.ts b/packages/testing/playwright/tests/ui/33-settings-personal.spec.ts
+index 26831b89..e51ab7b6 100644
+--- a/packages/testing/playwright/tests/ui/33-settings-personal.spec.ts
++++ b/packages/testing/playwright/tests/ui/33-settings-personal.spec.ts
+@@ -26,11 +26,11 @@ const VALID_NAMES = [
+ 
+ test.describe('Personal Settings', () => {
+ 	test('should allow to change first and last name', async ({ n8n }) => {
+-		await n8n.settings.goToPersonalSettings();
++		await n8n.settingsPersonal.goToPersonalSettings();
+ 
+ 		for (const name of VALID_NAMES) {
+-			await n8n.settings.fillPersonalData(name[0], name[1]);
+-			await n8n.settings.saveSettings();
++			await n8n.settingsPersonal.fillPersonalData(name[0], name[1]);
++			await n8n.settingsPersonal.saveSettings();
+ 
+ 			await expect(
+ 				n8n.notifications.getNotificationByTitleOrContent('Personal details updated'),
+@@ -40,11 +40,11 @@ test.describe('Personal Settings', () => {
+ 	});
+ 
+ 	test('should not allow malicious values for personal data', async ({ n8n }) => {
+-		await n8n.settings.goToPersonalSettings();
++		await n8n.settingsPersonal.goToPersonalSettings();
+ 
+ 		for (const name of INVALID_NAMES) {
+-			await n8n.settings.fillPersonalData(name, name);
+-			await n8n.settings.saveSettings();
++			await n8n.settingsPersonal.fillPersonalData(name, name);
++			await n8n.settingsPersonal.saveSettings();
+ 
+ 			await expect(
+ 				n8n.notifications.getNotificationByTitleOrContent('Problem updating your details'),
+diff --git a/packages/testing/playwright/tests/ui/35-admin-user-smoke-test.spec.ts b/packages/testing/playwright/tests/ui/35-admin-user-smoke-test.spec.ts
+index 59970d23..f01dea18 100644
+--- a/packages/testing/playwright/tests/ui/35-admin-user-smoke-test.spec.ts
++++ b/packages/testing/playwright/tests/ui/35-admin-user-smoke-test.spec.ts
+@@ -3,13 +3,13 @@ import { test, expect } from '../../fixtures/base';
+ test.describe('Admin user', () => {
+ 	test('should see same Settings sub menu items as instance owner', async ({ n8n }) => {
+ 		await n8n.api.setupTest('signin-only', 'owner');
+-		await n8n.settings.goToSettings();
++		await n8n.settingsPersonal.goToSettings();
+ 
+-		const ownerMenuItems = await n8n.settings.getMenuItems().count();
++		const ownerMenuItems = await n8n.settingsPersonal.getMenuItems().count();
+ 
+ 		await n8n.api.setupTest('signin-only', 'admin');
+-		await n8n.settings.goToSettings();
++		await n8n.settingsPersonal.goToSettings();
+ 
+-		await expect(n8n.settings.getMenuItems()).toHaveCount(ownerMenuItems);
++		await expect(n8n.settingsPersonal.getMenuItems()).toHaveCount(ownerMenuItems);
+ 	});
+ });
+diff --git a/packages/testing/playwright/tests/ui/39-projects.spec.ts b/packages/testing/playwright/tests/ui/39-projects.spec.ts
+index 1280af84..ff90e684 100644
+--- a/packages/testing/playwright/tests/ui/39-projects.spec.ts
++++ b/packages/testing/playwright/tests/ui/39-projects.spec.ts
+@@ -116,8 +116,8 @@ test.describe('Projects', () => {
+ 			await n8n.projectSettings.expectTableHasMemberCount(1);
+ 
+ 			// Verify save/cancel buttons are not visible initially (no changes)
+-			await expect(n8n.page.getByTestId('project-settings-save-button')).not.toBeVisible();
+-			await expect(n8n.page.getByTestId('project-settings-cancel-button')).not.toBeVisible();
++			await expect(n8n.page.getByTestId('project-settings-save-button')).toBeHidden();
++			await expect(n8n.page.getByTestId('project-settings-cancel-button')).toBeHidden();
+ 
+ 			// Delete button should always be visible
+ 			await expect(n8n.page.getByTestId('project-settings-delete-button')).toBeVisible();
+@@ -249,8 +249,8 @@ test.describe('Projects', () => {
+ 			await expect(n8n.projectSettings.getTitle()).toHaveText('Unsaved Changes Test');
+ 
+ 			// Initially, save and cancel buttons should not be visible (no changes)
+-			await expect(n8n.page.getByTestId('project-settings-save-button')).not.toBeVisible();
+-			await expect(n8n.page.getByTestId('project-settings-cancel-button')).not.toBeVisible();
++			await expect(n8n.page.getByTestId('project-settings-save-button')).toBeHidden();
++			await expect(n8n.page.getByTestId('project-settings-cancel-button')).toBeHidden();
+ 
+ 			// Make a change to the project name
+ 			await n8n.projectSettings.fillProjectName('Modified Name');
+@@ -266,8 +266,8 @@ test.describe('Projects', () => {
+ 			await n8n.projectSettings.clickCancelButton();
+ 
+ 			// Buttons should not be visible again (no changes)
+-			await expect(n8n.page.getByTestId('project-settings-save-button')).not.toBeVisible();
+-			await expect(n8n.page.getByTestId('project-settings-cancel-button')).not.toBeVisible();
++			await expect(n8n.page.getByTestId('project-settings-save-button')).toBeHidden();
++			await expect(n8n.page.getByTestId('project-settings-cancel-button')).toBeHidden();
+ 		});
+ 
+ 		test('should display delete project section with warning @auth:owner', async ({ n8n }) => {
+diff --git a/packages/testing/playwright/tests/ui/user-service.spec.ts b/packages/testing/playwright/tests/ui/user-service.spec.ts
+new file mode 100644
+index 00000000..ac1ce0aa
+--- /dev/null
++++ b/packages/testing/playwright/tests/ui/user-service.spec.ts
+@@ -0,0 +1,60 @@
++import { expect, test } from '../../fixtures/base';
++
++test.describe('User API Service', () => {
++	test('should create a user with default values', async ({ api }) => {
++		const user = await api.users.create();
++
++		expect(user.email).toContain('testuser');
++		expect(user.email).toContain('@test.com');
++		expect(user.firstName).toBe('Test');
++		expect(user.lastName).toBe('User');
++		expect(user.role).toContain('member');
++	});
++
++	test('should create a user with custom values', async ({ api }) => {
++		const customEmail = `custom-${Date.now()}@test.com`;
++		const customPassword = 'CustomPass123!';
++
++		const user = await api.users.create({
++			email: customEmail,
++			password: customPassword,
++			firstName: 'John',
++			lastName: 'Doe',
++			role: 'global:member',
++		});
++
++		expect(user.email.toLowerCase()).toBe(customEmail.toLowerCase());
++		expect(user.firstName).toBe('John');
++		expect(user.lastName).toBe('Doe');
++		expect(user.role).toContain('member');
++	});
++
++	test('should create a member user by default', async ({ api }) => {
++		const user = await api.users.create();
++
++		expect(user.role).toContain('member');
++		expect(user.role).toBe('global:member');
++	});
++
++	test('should maintain separate sessions for multiple users', async ({ n8n, api }) => {
++		await n8n.navigate.toPersonalSettings();
++		const user = await api.users.create();
++
++		await n8n.page.reload();
++		await expect(n8n.settingsPersonal.getUserRole()).toHaveText('Owner');
++
++		// New user page should have test name
++		const memberN8n = await n8n.start.withUser(user);
++
++		await memberN8n.navigate.toPersonalSettings();
++		await expect(memberN8n.settingsPersonal.getUserRole()).toHaveText('Member');
++
++		// n8n main should still have owner context
++		await n8n.page.reload();
++		await expect(n8n.settingsPersonal.getUserRole()).toHaveText('Owner');
++
++		// user page should still have member role
++		await memberN8n.page.reload();
++		await expect(memberN8n.settingsPersonal.getUserRole()).toHaveText('Member');
++	});
++});
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `packages/testing/playwright/composables/MfaComposer.ts` (at ebe680fbcacd)
+```
+    1 | import { expect } from '@playwright/test';
+    2 | import { authenticator } from 'otplib';
+    3 | 
+    4 | import type { n8nPage } from '../pages/n8nPage';
+    5 | 
+    6 | export class MfaComposer {
+    7 | 	constructor(private readonly n8n: n8nPage) {}
+    8 | 
+    9 | 	/**
+   10 | 	 * Enable MFA for a user using predefined secret
+   11 | 	 * @param email - User email
+   12 | 	 * @param password - User password
+   13 | 	 * @param mfaSecret - Known MFA secret to use for token generation
+   14 | 	 */
+   15 | 	async enableMfa(email: string, password: string, mfaSecret: string): Promise<void> {
+   16 | 		await this.n8n.signIn.loginWithEmailAndPassword(email, password, true);
+   17 | 		await this.n8n.settingsPersonal.goToPersonalSettings();
+   18 | 
+   19 | 		await this.n8n.settingsPersonal.clickEnableMfa();
+   20 | 
+   21 | 		await this.n8n.mfaSetupModal.getModalContainer().waitFor({ state: 'visible' });
+   22 | 
+   23 | 		await this.n8n.mfaSetupModal.clickCopySecretToClipboard();
+   24 | 
+   25 | 		const token = authenticator.generate(mfaSecret);
+   26 | 		await this.n8n.mfaSetupModal.fillToken(token);
+   27 | 		await expect(this.n8n.mfaSetupModal.getDownloadRecoveryCodesButton()).toBeVisible();
+   28 | 		await this.n8n.mfaSetupModal.clickDownloadRecoveryCodes();
+   29 | 		await this.n8n.mfaSetupModal.clickSave();
+   30 | 		await this.n8n.mfaSetupModal.waitForHidden();
+   31 | 	}
+   32 | 
+   33 | 	/**
+   34 | 	 * Login with MFA code
+   35 | 	 * @param email - User email
+   36 | 	 * @param password - User password
+   37 | 	 * @param mfaSecret - Known MFA secret for token generation
+   38 | 	 */
+   39 | 	async loginWithMfaCode(email: string, password: string, mfaSecret: string): Promise<void> {
+   40 | 		await this.n8n.signIn.fillEmail(email);
+   41 | 		await this.n8n.signIn.fillPassword(password);
+   42 | 		await this.n8n.signIn.clickSubmit();
+   43 | 
+   44 | 		await expect(this.n8n.mfaLogin.getForm()).toBeVisible();
+   45 | 		const loginMfaCode = authenticator.generate(mfaSecret);
+   46 | 		await this.n8n.mfaLogin.submitMfaCode(loginMfaCode);
+   47 | 		await expect(this.n8n.page).toHaveURL(/workflows/);
+   48 | 	}
+   49 | 
+   50 | 	/**
+   51 | 	 * Login with MFA recovery code
+   52 | 	 * @param email - User email
+   53 | 	 * @param password - User password
+   54 | 	 * @param recoveryCode - Known recovery code
+   55 | 	 */
+   56 | 	async loginWithMfaRecoveryCode(
+   57 | 		email: string,
+   58 | 		password: string,
+   59 | 		recoveryCode: string,
+   60 | 	): Promise<void> {
+   61 | 		await this.n8n.signIn.fillEmail(email);
+   62 | 		await this.n8n.signIn.fillPassword(password);
+   63 | 		await this.n8n.signIn.clickSubmit();
+   64 | 
+   65 | 		await expect(this.n8n.mfaLogin.getForm()).toBeVisible();
+   66 | 		await this.n8n.mfaLogin.submitMfaRecoveryCode(recoveryCode);
+   67 | 		await expect(this.n8n.page).toHaveURL(/workflows/);
+   68 | 	}
+   69 | }
+```
+
+### File: `packages/testing/playwright/composables/TestEntryComposer.ts` (at ebe680fbcacd)
+```
+    1 | import type { Page } from '@playwright/test';
+    2 | 
+    3 | import type { n8nPage } from '../pages/n8nPage';
+    4 | import type { TestUser } from '../services/user-api-helper';
+    5 | 
+    6 | /**
+    7 |  * Composer for UI test entry points. All methods in this class navigate to or verify UI state.
+    8 |  * For API-only testing, use the standalone `api` fixture directly instead.
+    9 |  */
+   10 | export class TestEntryComposer {
+   11 | 	constructor(private readonly n8n: n8nPage) {}
+   12 | 
+   13 | 	/**
+   14 | 	 * Start UI test from the home page and navigate to canvas
+   15 | 	 */
+   16 | 	async fromHome() {
+   17 | 		await this.n8n.goHome();
+   18 | 		await this.n8n.page.waitForURL('/home/workflows');
+   19 | 	}
+   20 | 
+   21 | 	/**
+   22 | 	 * Start UI test from a blank canvas (assumes already on canvas)
+   23 | 	 */
+   24 | 	async fromBlankCanvas() {
+   25 | 		await this.n8n.goHome();
+   26 | 		await this.n8n.workflows.addResource.workflow();
+   27 | 		// Verify we're on canvas
+   28 | 		await this.n8n.canvas.canvasPane().isVisible();
+   29 | 	}
+   30 | 
+   31 | 	/**
+   32 | 	 * Start UI test from a workflow in a new project on a new canvas
+   33 | 	 */
+   34 | 	async fromNewProjectBlankCanvas() {
+   35 | 		// Enable features to allow us to create a new project
+   36 | 		await this.n8n.api.enableFeature('projectRole:admin');
+   37 | 		await this.n8n.api.enableFeature('projectRole:editor');
+   38 | 		await this.n8n.api.setMaxTeamProjectsQuota(-1);
+   39 | 
+   40 | 		// Create a project using the API
+   41 | 		const response = await this.n8n.api.projects.createProject();
+   42 | 
+   43 | 		const projectId = response.id;
+   44 | 		await this.n8n.page.goto(`workflow/new?projectId=${projectId}`);
+   45 | 		await this.n8n.canvas.canvasPane().isVisible();
+   46 | 		return projectId;
+   47 | 	}
+   48 | 
+   49 | 	async fromNewProject() {
+   50 | 		const response = await this.n8n.api.projects.createProject();
+   51 | 		const projectId = response.id;
+   52 | 		await this.n8n.navigate.toProject(projectId);
+   53 | 		return projectId;
+   54 | 	}
+   55 | 
+   56 | 	/**
+   57 | 	 * Start UI test from the canvas of an imported workflow
+   58 | 	 * Returns the workflow import result for use in the test
+   59 | 	 */
+   60 | 	async fromImportedWorkflow(workflowFile: string) {
+   61 | 		const workflowImportResult = await this.n8n.api.workflows.importWorkflow(workflowFile);
+   62 | 		await this.n8n.page.goto(`workflow/${workflowImportResult.workflowId}`);
+   63 | 		return workflowImportResult;
+   64 | 	}
+   65 | 
+   66 | 	/**
+   67 | 	 * Start UI test on a new page created by an action
+   68 | 	 * @param action - The action that will create a new page
+   69 | 	 * @returns n8nPage instance for the new page
+   70 | 	 */
+   71 | 	async fromNewPage(action: () => Promise<void>): Promise<n8nPage> {
+   72 | 		const newPagePromise = this.n8n.page.waitForEvent('popup');
+   73 | 		await action();
+   74 | 		const newPage = await newPagePromise;
+   75 | 		await newPage.waitForLoadState('domcontentloaded');
+   76 | 		// Use the constructor from the current instance to avoid circular dependency
+   77 | 		const n8nPageConstructor = this.n8n.constructor as new (page: Page) => n8nPage;
+   78 | 		return new n8nPageConstructor(newPage);
+   79 | 	}
+   80 | 
+   81 | 	/**
+   82 | 	 * Enable project feature set
+   83 | 	 * Allow project creation, sharing, and folder creation
+   84 | 	 */
+   85 | 	async withProjectFeatures() {
+   86 | 		await this.n8n.api.enableFeature('sharing');
+   87 | 		await this.n8n.api.enableFeature('folders');
+   88 | 		await this.n8n.api.enableFeature('advancedPermissions');
+   89 | 		await this.n8n.api.enableFeature('projectRole:admin');
+   90 | 		await this.n8n.api.enableFeature('projectRole:editor');
+   91 | 		await this.n8n.api.setMaxTeamProjectsQuota(-1);
+   92 | 	}
+   93 | 
+   94 | 	/**
+   95 | 	 * Create a new isolated user context with fresh page and authentication
+   96 | 	 * @param user - User with email and password
+   97 | 	 * @returns Fresh n8nPage instance with user authentication
+   98 | 	 */
+   99 | 	async withUser(user: Pick<TestUser, 'email' | 'password'>): Promise<n8nPage> {
+  100 | 		const browser = this.n8n.page.context().browser()!;
+  101 | 		const context = await browser.newContext();
+  102 | 		const page = await context.newPage();
+  103 | 		const newN8n = new (this.n8n.constructor as new (page: Page) => n8nPage)(page);
+  104 | 		await newN8n.api.login({ email: user.email, password: user.password });
+  105 | 		return newN8n;
+  106 | 	}
+  107 | }
+```
+
+### File: `packages/testing/playwright/pages/SettingsPersonalPage.ts` (at ebe680fbcacd)
+```
+    1 | import type { Locator } from '@playwright/test';
+    2 | 
+    3 | import { BasePage } from './BasePage';
+    4 | 
+    5 | /**
+    6 |  * Page object for Settings including Personal Settings where users can update their profile and manage MFA.
+    7 |  */
+    8 | export class SettingsPersonalPage extends BasePage {
+    9 | 	getChangePasswordLink(): Locator {
+   10 | 		return this.page.getByTestId('change-password-link');
+   11 | 	}
+   12 | 
+   13 | 	getMenuItems() {
+   14 | 		return this.page.getByTestId('menu-item');
+   15 | 	}
+   16 | 
+   17 | 	getMenuItem(id: string) {
+   18 | 		return this.page.getByTestId('menu-item').getByTestId(id);
+   19 | 	}
+   20 | 
+   21 | 	getMenuItemByText(text: string) {
+   22 | 		return this.page.getByTestId('menu-item').getByText(text, { exact: true });
+   23 | 	}
+   24 | 
+   25 | 	async goToSettings() {
+   26 | 		await this.page.goto('/settings');
+   27 | 	}
+   28 | 
+   29 | 	getUserRole(): Locator {
+   30 | 		return this.page.getByTestId('current-user-role');
+   31 | 	}
+   32 | 
+   33 | 	async goToPersonalSettings(): Promise<void> {
+   34 | 		await this.page.goto('/settings/personal');
+   35 | 	}
+   36 | 
+   37 | 	getPersonalDataForm(): Locator {
+   38 | 		return this.page.getByTestId('personal-data-form');
+   39 | 	}
+   40 | 
+   41 | 	getFirstNameField(): Locator {
+   42 | 		return this.getPersonalDataForm().locator('input[name="firstName"]');
+   43 | 	}
+   44 | 
+   45 | 	getLastNameField(): Locator {
+   46 | 		return this.getPersonalDataForm().locator('input[name="lastName"]');
+   47 | 	}
+   48 | 
+   49 | 	getEmailField(): Locator {
+   50 | 		return this.getPersonalDataForm().locator('input[name="email"]');
+   51 | 	}
+   52 | 
+   53 | 	getSaveSettingsButton(): Locator {
+   54 | 		return this.page.getByTestId('save-settings-button');
+   55 | 	}
+   56 | 
+   57 | 	async fillPersonalData(firstName: string, lastName: string): Promise<void> {
+   58 | 		await this.getFirstNameField().fill(firstName);
+   59 | 		await this.getLastNameField().fill(lastName);
+   60 | 	}
+   61 | 
+   62 | 	async fillEmail(email: string): Promise<void> {
+   63 | 		await this.getEmailField().fill(email);
+   64 | 	}
+   65 | 
+   66 | 	async pressEnterOnEmail(): Promise<void> {
+   67 | 		await this.getEmailField().press('Enter');
+   68 | 	}
+   69 | 
+   70 | 	async saveSettings(): Promise<void> {
+   71 | 		await this.getSaveSettingsButton().click();
+   72 | 	}
+   73 | 
+   74 | 	/**
+   75 | 	 * Complete workflow to update user's email address
+   76 | 	 * @param newEmail - The new email address to set
+   77 | 	 */
+   78 | 	async updateEmail(newEmail: string): Promise<void> {
+   79 | 		await this.goToPersonalSettings();
+   80 | 		await this.fillEmail(newEmail);
+   81 | 		await this.saveSettings();
+   82 | 	}
+   83 | 
+   84 | 	/**
+   85 | 	 * Complete workflow to update user's first and last name
+   86 | 	 * @param firstName - The new first name
+   87 | 	 * @param lastName - The new last name
+   88 | 	 */
+   89 | 	async updateFirstAndLastName(firstName: string, lastName: string): Promise<void> {
+   90 | 		await this.goToPersonalSettings();
+   91 | 		await this.fillPersonalData(firstName, lastName);
+   92 | 		await this.saveSettings();
+   93 | 	}
+   94 | 
+   95 | 	getEnableMfaButton(): Locator {
+   96 | 		return this.page.getByTestId('enable-mfa-button');
+   97 | 	}
+   98 | 
+   99 | 	getDisableMfaButton(): Locator {
+  100 | 		return this.page.getByTestId('disable-mfa-button');
+  101 | 	}
+  102 | 
+  103 | 	getMfaCodeOrRecoveryCodeInput(): Locator {
+  104 | 		return this.page.locator('input[name="mfaCodeOrMfaRecoveryCode"]');
+  105 | 	}
+  106 | 
+  107 | 	getMfaSaveButton(): Locator {
+  108 | 		return this.page.getByTestId('mfa-save-button');
+  109 | 	}
+  110 | 
+  111 | 	async clickEnableMfa(): Promise<void> {
+  112 | 		await this.clickByTestId('enable-mfa-button');
+  113 | 	}
+  114 | 
+  115 | 	async clickDisableMfa(): Promise<void> {
+  116 | 		await this.getDisableMfaButton().click();
+  117 | 	}
+  118 | 
+  119 | 	/**
+  120 | 	 * Navigate to personal settings and initiate MFA disable workflow
+  121 | 	 */
+  122 | 	async triggerDisableMfa(): Promise<void> {
+  123 | 		await this.goToPersonalSettings();
+  124 | 		await this.clickDisableMfa();
+  125 | 	}
+  126 | 
+  127 | 	/**
+  128 | 	 * Fill in MFA code or recovery code and save the form
+  129 | 	 * @param code - MFA token or recovery code
+  130 | 	 */
+  131 | 	async fillMfaCodeAndSave(code: string): Promise<void> {
+  132 | 		await this.getMfaCodeOrRecoveryCodeInput().fill(code);
+  133 | 		await this.getMfaSaveButton().click();
+  134 | 	}
+  135 | 
+  136 | 	getUpgradeCta(): Locator {
+  137 | 		return this.page.getByTestId('public-api-upgrade-cta');
+  138 | 	}
+  139 | 
+  140 | 	async changeTheme(theme: 'System default' | 'Light theme' | 'Dark theme') {
+  141 | 		await this.page.getByTestId('theme-select').click();
+  142 | 		await this.page.getByRole('option', { name: theme }).click();
+  143 | 		await this.getSaveSettingsButton().click();
+  144 | 	}
+  145 | 
+  146 | 	currentPassword(): Locator {
+  147 | 		return this.page.locator('input[name="currentPassword"]');
+  148 | 	}
+  149 | 
+  150 | 	newPassword(): Locator {
+  151 | 		return this.page.locator('input[name="password"]');
+  152 | 	}
+  153 | 
+  154 | 	repeatPassword(): Locator {
+  155 | 		return this.page.locator('input[name="password2"]');
+  156 | 	}
+  157 | 
+  158 | 	changePasswordModal(): Locator {
+  159 | 		return this.page.getByTestId('changePassword-modal');
+  160 | 	}
+  161 | 
+  162 | 	changePasswordButton(): Locator {
+  163 | 		return this.changePasswordModal().getByRole('button', { name: 'Change password' });
+  164 | 	}
+  165 | 
+  166 | 	emailBox(): Locator {
+  167 | 		return this.page.getByTestId('email');
+  168 | 	}
+  169 | }
+```
+
+### File: `packages/testing/playwright/pages/SettingsUsersPage.ts` (at ebe680fbcacd)
+```
+    1 | import type { Locator } from '@playwright/test';
+    2 | 
+    3 | import { BasePage } from './BasePage';
+    4 | 
+    5 | export class SettingsUsersPage extends BasePage {
+    6 | 	getSearchInput(): Locator {
+    7 | 		return this.page.getByTestId('users-list-search');
+    8 | 	}
+    9 | 
+   10 | 	getRow(email: string): Locator {
+   11 | 		return this.page.getByRole('row', { name: email });
+   12 | 	}
+   13 | 
+   14 | 	getAccountType(email: string) {
+   15 | 		return this.getRow(email).getByTestId('user-role-dropdown');
+   16 | 	}
+   17 | 
+   18 | 	clickAccountType(email: string) {
+   19 | 		return this.getRow(email).getByTestId('user-role-dropdown').getByRole('button').click();
+   20 | 	}
+   21 | 
+   22 | 	async search(email: string) {
+   23 | 		const searchInput = this.getSearchInput();
+   24 | 		await searchInput.click();
+   25 | 		await searchInput.fill(email);
+   26 | 	}
+   27 | 
+   28 | 	async clickTransferUser(email: string) {
+   29 | 		await this.openActions(email);
+   30 | 		await this.page.getByTestId('action-transfer').click();
+   31 | 	}
+   32 | 
+   33 | 	async transferData(email: string) {
+   34 | 		await this.page
+   35 | 			.getByRole('radio', {
+   36 | 				name: 'Transfer their workflows and credentials to another user or project',
+   37 | 			})
+   38 | 			// This doesn't work without force: true
+   39 | 			// eslint-disable-next-line playwright/no-force-option
+   40 | 			.click({ force: true });
+   41 | 
+   42 | 		await this.page.getByPlaceholder('Select project or user').click();
+   43 | 		await this.page.getByTestId('project-sharing-info').filter({ hasText: email }).click();
+   44 | 		await this.page.getByRole('button', { name: 'Delete' }).click();
+   45 | 	}
+   46 | 
+   47 | 	async deleteData() {
+   48 | 		await this.page
+   49 | 			.getByRole('radio', {
+   50 | 				name: 'Delete their workflows and credentials',
+   51 | 			})
+   52 | 			// This doesn't work without force: true
+   53 | 			// eslint-disable-next-line playwright/no-force-option
+   54 | 			.check({ force: true });
+   55 | 		await this.page.getByPlaceholder('delete all data').fill('delete all data');
+   56 | 		await this.page.getByRole('button', { name: 'Delete' }).click();
+   57 | 	}
+   58 | 
+   59 | 	async selectAccountType(email: string, type: 'Admin' | 'Member') {
+   60 | 		await this.clickAccountType(email);
+   61 | 		await this.page.getByRole('menuitem', { name: type }).click();
+   62 | 	}
+   63 | 
+   64 | 	async openActions(email: string) {
+   65 | 		await this.getRow(email).getByTestId('action-toggle').click();
+   66 | 	}
+   67 | 
+   68 | 	async clickDeleteUser(email: string) {
+   69 | 		await this.openActions(email);
+   70 | 		await this.page.getByTestId('action-delete').filter({ visible: true }).click();
+   71 | 	}
+   72 | }
+```
+
+### File: `packages/testing/playwright/pages/n8nPage.ts` (at ebe680fbcacd)
+```
+    1 | import type { Page } from '@playwright/test';
+    2 | 
+    3 | import { AIAssistantPage } from './AIAssistantPage';
+    4 | import { BecomeCreatorCTAPage } from './BecomeCreatorCTAPage';
+    5 | import { CanvasPage } from './CanvasPage';
+    6 | import { CommunityNodesPage } from './CommunityNodesPage';
+    7 | import { CredentialsPage } from './CredentialsPage';
+    8 | import { DemoPage } from './DemoPage';
+    9 | import { ExecutionsPage } from './ExecutionsPage';
+   10 | import { IframePage } from './IframePage';
+   11 | import { InteractionsPage } from './InteractionsPage';
+   12 | import { MfaLoginPage } from './MfaLoginPage';
+   13 | import { MfaSetupModal } from './MfaSetupModal';
+   14 | import { NodeDetailsViewPage } from './NodeDetailsViewPage';
+   15 | import { NotificationsPage } from './NotificationsPage';
+   16 | import { NpsSurveyPage } from './NpsSurveyPage';
+   17 | import { ProjectSettingsPage } from './ProjectSettingsPage';
+   18 | import { SettingsLogStreamingPage } from './SettingsLogStreamingPage';
+   19 | import { SettingsPersonalPage } from './SettingsPersonalPage';
+   20 | import { SidebarPage } from './SidebarPage';
+   21 | import { SignInPage } from './SignInPage';
+   22 | import { VariablesPage } from './VariablesPage';
+   23 | import { VersionsPage } from './VersionsPage';
+   24 | import { WorkerViewPage } from './WorkerViewPage';
+   25 | import { WorkflowActivationModal } from './WorkflowActivationModal';
+   26 | import { WorkflowSettingsModal 

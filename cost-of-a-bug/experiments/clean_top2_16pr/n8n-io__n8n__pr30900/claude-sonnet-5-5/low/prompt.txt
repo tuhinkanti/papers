@@ -1,0 +1,647 @@
+# Pull Request Under Review
+- Repository: n8n-io/n8n
+- Language: TypeScript
+- PR Number: #30900
+- Title: feat(core): Add enum check helper to migration DSL
+- Base Commit: 875a8054f6d087f91b1cde8e20a122469eca18e5
+- Review Commit: 2d0e81b3293b09a90aab80cda9f00daba3bd7ca1
+
+## Unified Diff
+```diff
+diff --git a/packages/@n8n/db/src/migrations/dsl/__tests__/enum-check.test.ts b/packages/@n8n/db/src/migrations/dsl/__tests__/enum-check.test.ts
+index 4a84babb0..6f3bbd4ff 100644
+--- a/packages/@n8n/db/src/migrations/dsl/__tests__/enum-check.test.ts
++++ b/packages/@n8n/db/src/migrations/dsl/__tests__/enum-check.test.ts
+@@ -2,7 +2,7 @@ import type { Driver, QueryRunner, Table } from '@n8n/typeorm';
+ import { mock } from 'jest-mock-extended';
+ 
+ import { Column } from '../column';
+-import { AddColumns, CreateTable, DropEnumCheck } from '../table';
++import { AddColumns, AddEnumCheck, CreateTable, DropEnumCheck } from '../table';
+ 
+ const createMocks = (escapeChar = '"') => {
+ 	const driver = mock<Driver>();
+@@ -201,3 +201,43 @@ describe('AddColumns with column-level enum checks', () => {
+ 		]);
+ 	});
+ });
++
++describe('AddEnumCheck', () => {
++	it('should create the check constraint with correct name and expression', async () => {
++		const { queryRunner } = createMocks();
++
++		await new AddEnumCheck('test_table', 'status', ['active', 'inactive'], 'n8n_', queryRunner);
++
++		expect(queryRunner.createCheckConstraints).toHaveBeenCalledWith('n8n_test_table', [
++			expect.objectContaining({
++				name: 'CHK_n8n_test_table_status',
++				expression: "\"status\" IN ('active', 'inactive')",
++			}),
++		]);
++	});
++
++	it('should work without a table prefix', async () => {
++		const { queryRunner } = createMocks();
++
++		await new AddEnumCheck('test_table', 'role', ['admin', 'user', 'guest'], '', queryRunner);
++
++		expect(queryRunner.createCheckConstraints).toHaveBeenCalledWith('test_table', [
++			expect.objectContaining({
++				name: 'CHK_test_table_role',
++				expression: "\"role\" IN ('admin', 'user', 'guest')",
++			}),
++		]);
++	});
++
++	it('should escape single quotes in enum values', async () => {
++		const { queryRunner } = createMocks();
++
++		await new AddEnumCheck('test_table', 'label', ["it's", "they're"], '', queryRunner);
++
++		expect(queryRunner.createCheckConstraints).toHaveBeenCalledWith('test_table', [
++			expect.objectContaining({
++				expression: "\"label\" IN ('it''s', 'they''re')",
++			}),
++		]);
++	});
++});
+diff --git a/packages/@n8n/db/src/migrations/dsl/index.ts b/packages/@n8n/db/src/migrations/dsl/index.ts
+index c08ad595f..1e3491721 100644
+--- a/packages/@n8n/db/src/migrations/dsl/index.ts
++++ b/packages/@n8n/db/src/migrations/dsl/index.ts
+@@ -4,6 +4,7 @@ import { Column } from './column';
+ import { CreateIndex, DropIndex } from './indices';
+ import {
+ 	AddColumns,
++	AddEnumCheck,
+ 	AddForeignKey,
+ 	AddNotNull,
+ 	CreateTable,
+@@ -95,6 +96,10 @@ export const createSchemaBuilder = (tablePrefix: string, queryRunner: QueryRunne
+ 	dropNotNull: (tableName: string, columnName: string) =>
+ 		new DropNotNull(tableName, columnName, tablePrefix, queryRunner),
+ 
++	/** WARNING: This recreates the entire table on SQLite. */
++	addEnumCheck: (tableName: string, columnName: string, values: string[]) =>
++		new AddEnumCheck(tableName, columnName, values, tablePrefix, queryRunner),
++	/** WARNING: This recreates the entire table on SQLite. */
+ 	dropEnumCheck: (tableName: string, columnName: string) =>
+ 		new DropEnumCheck(tableName, columnName, tablePrefix, queryRunner),
+ 
+diff --git a/packages/@n8n/db/src/migrations/dsl/table.ts b/packages/@n8n/db/src/migrations/dsl/table.ts
+index 0285e88dc..1ca54fc29 100644
+--- a/packages/@n8n/db/src/migrations/dsl/table.ts
++++ b/packages/@n8n/db/src/migrations/dsl/table.ts
+@@ -5,24 +5,32 @@ import LazyPromise from 'p-lazy';
+ 
+ import { Column } from './column';
+ 
++function buildEnumCheck(
++	columnName: string,
++	values: string[],
++	prefix: string,
++	tableName: string,
++	driver: Driver,
++): TableCheck {
++	const checkName = `CHK_${prefix}${tableName}_${columnName}`;
++	const escapedColumnName = driver.escape(columnName);
++	const escapedValues = values.map((v) => `'${v.replace(/'/g, "''")}'`).join(', ');
++	const expression = `${escapedColumnName} IN (${escapedValues})`;
++	return new TableCheck({ name: checkName, expression });
++}
++
+ function buildEnumChecks(
+ 	columns: Column[],
+ 	prefix: string,
+ 	tableName: string,
+ 	driver: Driver,
+ ): TableCheck[] {
+-	const checks: TableCheck[] = [];
+-	for (const column of columns) {
+-		const enumCheck = column.getEnumCheck();
+-		if (enumCheck) {
+-			const checkName = `CHK_${prefix}${tableName}_${enumCheck.columnName}`;
+-			const escapedColumnName = driver.escape(enumCheck.columnName);
+-			const escapedValues = enumCheck.values.map((v) => `'${v.replace(/'/g, "''")}'`).join(', ');
+-			const expression = `${escapedColumnName} IN (${escapedValues})`;
+-			checks.push(new TableCheck({ name: checkName, expression }));
+-		}
+-	}
+-	return checks;
++	return columns
++		.map((column) => column.getEnumCheck())
++		.filter((enumCheck) => enumCheck !== undefined)
++		.map((enumCheck) =>
++			buildEnumCheck(enumCheck.columnName, enumCheck.values, prefix, tableName, driver),
++		);
+ }
+ 
+ abstract class TableOperation<R = void> extends LazyPromise<R> {
+@@ -286,3 +294,24 @@ export class DropEnumCheck extends TableOperation {
+ 		return await queryRunner.dropCheckConstraint(fullTableName, checkName);
+ 	}
+ }
++
++export class AddEnumCheck extends TableOperation {
++	constructor(
++		tableName: string,
++		protected columnName: string,
++		protected values: string[],
++		prefix: string,
++		queryRunner: QueryRunner,
++	) {
++		super(tableName, prefix, queryRunner);
++	}
++
++	async execute(queryRunner: QueryRunner) {
++		const { tableName, prefix, columnName, values } = this;
++		const { driver } = queryRunner.connection;
++		const fullTableName = `${prefix}${tableName}`;
++		return await queryRunner.createCheckConstraints(fullTableName, [
++			buildEnumCheck(columnName, values, prefix, tableName, driver),
++		]);
++	}
++}
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `packages/@n8n/db/src/migrations/dsl/__tests__/enum-check.test.ts` (at 2d0e81b3293b)
+```
+    1 | import type { Driver, QueryRunner, Table } from '@n8n/typeorm';
+    2 | import { mock } from 'jest-mock-extended';
+    3 | 
+    4 | import { Column } from '../column';
+    5 | import { AddColumns, AddEnumCheck, CreateTable, DropEnumCheck } from '../table';
+    6 | 
+    7 | const createMocks = (escapeChar = '"') => {
+    8 | 	const driver = mock<Driver>();
+    9 | 	driver.escape.mockImplementation((name) => `${escapeChar}${name}${escapeChar}`);
+   10 | 
+   11 | 	const queryRunner = mock<QueryRunner>({ connection: { driver } } as unknown as QueryRunner);
+   12 | 
+   13 | 	return { driver, queryRunner };
+   14 | };
+   15 | 
+   16 | describe('Column.withEnumCheck', () => {
+   17 | 	it('should return undefined when no enum check is set', () => {
+   18 | 		const col = new Column('status').varchar(50);
+   19 | 		expect(col.getEnumCheck()).toBeUndefined();
+   20 | 	});
+   21 | 
+   22 | 	it('should return column name and values when enum check is set', () => {
+   23 | 		const col = new Column('status').varchar(50).withEnumCheck(['active', 'inactive']);
+   24 | 		expect(col.getEnumCheck()).toEqual({
+   25 | 			columnName: 'status',
+   26 | 			values: ['active', 'inactive'],
+   27 | 		});
+   28 | 	});
+   29 | 
+   30 | 	it('should be chainable with other column methods', () => {
+   31 | 		const col = new Column('event')
+   32 | 			.varchar(36)
+   33 | 			.notNull.withEnumCheck(['activated', 'deactivated'])
+   34 | 			.comment('Event type');
+   35 | 
+   36 | 		const { driver } = createMocks();
+   37 | 		const options = col.toOptions(driver);
+   38 | 
+   39 | 		expect(options).toEqual(
+   40 | 			expect.objectContaining({
+   41 | 				name: 'event',
+   42 | 				isNullable: false,
+   43 | 				comment: 'Event type',
+   44 | 			}),
+   45 | 		);
+   46 | 		expect(col.getEnumCheck()).toEqual({
+   47 | 			columnName: 'event',
+   48 | 			values: ['activated', 'deactivated'],
+   49 | 		});
+   50 | 	});
+   51 | });
+   52 | 
+   53 | describe('CreateTable with column-level enum checks', () => {
+   54 | 	it('should include CHECK constraints from column-level withEnumCheck', async () => {
+   55 | 		const { queryRunner } = createMocks();
+   56 | 
+   57 | 		await new CreateTable('test_table', 'n8n_', queryRunner).withColumns(
+   58 | 			new Column('id').int.primary,
+   59 | 			new Column('status').varchar(50).notNull.withEnumCheck(['active', 'inactive']),
+   60 | 		);
+   61 | 
+   62 | 		const tableArg: Table = queryRunner.createTable.mock.calls[0][0];
+   63 | 
+   64 | 		expect(tableArg.checks).toEqual([
+   65 | 			expect.objectContaining({
+   66 | 				name: 'CHK_n8n_test_table_status',
+   67 | 				expression: "\"status\" IN ('active', 'inactive')",
+   68 | 			}),
+   69 | 		]);
+   70 | 	});
+   71 | 
+   72 | 	it('should handle multiple columns with enum checks', async () => {
+   73 | 		const { queryRunner } = createMocks();
+   74 | 
+   75 | 		await new CreateTable('test_table', '', queryRunner).withColumns(
+   76 | 			new Column('id').int.primary,
+   77 | 			new Column('status').varchar(50).withEnumCheck(['active', 'inactive']),
+   78 | 			new Column('role').varchar(20).withEnumCheck(['admin', 'user', 'guest']),
+   79 | 		);
+   80 | 
+   81 | 		const tableArg: Table = queryRunner.createTable.mock.calls[0][0];
+   82 | 
+   83 | 		expect(tableArg.checks).toEqual([
+   84 | 			expect.objectContaining({
+   85 | 				name: 'CHK_test_table_status',
+   86 | 				expression: "\"status\" IN ('active', 'inactive')",
+   87 | 			}),
+   88 | 			expect.objectContaining({
+   89 | 				name: 'CHK_test_table_role',
+   90 | 				expression: "\"role\" IN ('admin', 'user', 'guest')",
+   91 | 			}),
+   92 | 		]);
+   93 | 	});
+   94 | 
+   95 | 	it('should escape single quotes in enum values', async () => {
+   96 | 		const { queryRunner } = createMocks();
+   97 | 
+   98 | 		await new CreateTable('test_table', '', queryRunner).withColumns(
+   99 | 			new Column('label').varchar(50).withEnumCheck(["it's", "they're"]),
+  100 | 		);
+  101 | 
+  102 | 		const tableArg: Table = queryRunner.createTable.mock.calls[0][0];
+  103 | 
+  104 | 		expect(tableArg.checks).toEqual([
+  105 | 			expect.objectContaining({
+  106 | 				expression: "\"label\" IN ('it''s', 'they''re')",
+  107 | 			}),
+  108 | 		]);
+  109 | 	});
+  110 | 
+  111 | 	it('should not include checks when no columns have enum values', async () => {
+  112 | 		const { queryRunner } = createMocks();
+  113 | 
+  114 | 		await new CreateTable('test_table', '', queryRunner).withColumns(
+  115 | 			new Column('id').int.primary,
+  116 | 			new Column('name').varchar(100),
+  117 | 		);
+  118 | 
+  119 | 		const tableArg: Table = queryRunner.createTable.mock.calls[0][0];
+  120 | 		expect(tableArg.checks).toHaveLength(0);
+  121 | 	});
+  122 | });
+  123 | 
+  124 | describe('DropEnumCheck', () => {
+  125 | 	it('should drop the check constraint with correct name', async () => {
+  126 | 		const { queryRunner } = createMocks();
+  127 | 
+  128 | 		await new DropEnumCheck('test_table', 'status', 'n8n_', queryRunner);
+  129 | 
+  130 | 		expect(queryRunner.dropCheckConstraint).toHaveBeenCalledWith(
+  131 | 			'n8n_test_table',
+  132 | 			'CHK_n8n_test_table_status',
+  133 | 		);
+  134 | 	});
+  135 | 
+  136 | 	it('should work without a table prefix', async () => {
+  137 | 		const { queryRunner } = createMocks();
+  138 | 
+  139 | 		await new DropEnumCheck('test_table', 'role', '', queryRunner);
+  140 | 
+  141 | 		expect(queryRunner.dropCheckConstraint).toHaveBeenCalledWith(
+  142 | 			'test_table',
+  143 | 			'CHK_test_table_role',
+  144 | 		);
+  145 | 	});
+  146 | });
+  147 | 
+  148 | describe('AddColumns with column-level enum checks', () => {
+  149 | 	it('should call createCheckConstraints for columns with enum checks', async () => {
+  150 | 		const { queryRunner } = createMocks();
+  151 | 
+  152 | 		await new AddColumns(
+  153 | 			'test_table',
+  154 | 			[new Column('status').varchar(50).notNull.withEnumCheck(['active', 'inactive'])],
+  155 | 			'n8n_',
+  156 | 			queryRunner,
+  157 | 		);
+  158 | 
+  159 | 		expect(queryRunner.addColumns).toHaveBeenCalledTimes(1);
+  160 | 		expect(queryRunner.createCheckConstraints).toHaveBeenCalledTimes(1);
+  161 | 		expect(queryRunner.createCheckConstraints).toHaveBeenCalledWith('n8n_test_table', [
+  162 | 			expect.objectContaining({
+  163 | 				name: 'CHK_n8n_test_table_status',
+  164 | 				expression: "\"status\" IN ('active', 'inactive')",
+  165 | 			}),
+  166 | 		]);
+  167 | 	});
+  168 | 
+  169 | 	it('should not call createCheckConstraints when no columns have enum checks', async () => {
+  170 | 		const { queryRunner } = createMocks();
+  171 | 
+  172 | 		await new AddColumns('test_table', [new Column('name').varchar(100)], '', queryRunner);
+  173 | 
+  174 | 		expect(queryRunner.addColumns).toHaveBeenCalledTimes(1);
+  175 | 		expect(queryRunner.createCheckConstraints).not.toHaveBeenCalled();
+  176 | 	});
+  177 | 
+  178 | 	it('should handle multiple columns with enum checks', async () => {
+  179 | 		const { queryRunner } = createMocks();
+  180 | 
+  181 | 		await new AddColumns(
+  182 | 			'test_table',
+  183 | 			[
+  184 | 				new Column('status').varchar(50).withEnumCheck(['active', 'inactive']),
+  185 | 				new Column('role').varchar(20).withEnumCheck(['admin', 'user']),
+  186 | 			],
+  187 | 			'',
+  188 | 			queryRunner,
+  189 | 		);
+  190 | 
+  191 | 		expect(queryRunner.createCheckConstraints).toHaveBeenCalledTimes(1);
+  192 | 		expect(queryRunner.createCheckConstraints).toHaveBeenCalledWith('test_table', [
+  193 | 			expect.objectContaining({
+  194 | 				name: 'CHK_test_table_status',
+  195 | 				expression: "\"status\" IN ('active', 'inactive')",
+  196 | 			}),
+  197 | 			expect.objectContaining({
+  198 | 				name: 'CHK_test_table_role',
+  199 | 				expression: "\"role\" IN ('admin', 'user')",
+  200 | 			}),
+  201 | 		]);
+  202 | 	});
+  203 | });
+  204 | 
+  205 | describe('AddEnumCheck', () => {
+  206 | 	it('should create the check constraint with correct name and expression', async () => {
+  207 | 		const { queryRunner } = createMocks();
+  208 | 
+  209 | 		await new AddEnumCheck('test_table', 'status', ['active', 'inactive'], 'n8n_', queryRunner);
+  210 | 
+  211 | 		expect(queryRunner.createCheckConstraints).toHaveBeenCalledWith('n8n_test_table', [
+  212 | 			expect.objectContaining({
+  213 | 				name: 'CHK_n8n_test_table_status',
+  214 | 				expression: "\"status\" IN ('active', 'inactive')",
+  215 | 			}),
+  216 | 		]);
+  217 | 	});
+  218 | 
+  219 | 	it('should work without a table prefix', async () => {
+  220 | 		const { queryRunner } = createMocks();
+  221 | 
+  222 | 		await new AddEnumCheck('test_table', 'role', ['admin', 'user', 'guest'], '', queryRunner);
+  223 | 
+  224 | 		expect(queryRunner.createCheckConstraints).toHaveBeenCalledWith('test_table', [
+  225 | 			expect.objectContaining({
+  226 | 				name: 'CHK_test_table_role',
+  227 | 				expression: "\"role\" IN ('admin', 'user', 'guest')",
+  228 | 			}),
+  229 | 		]);
+  230 | 	});
+  231 | 
+  232 | 	it('should escape single quotes in enum values', async () => {
+  233 | 		const { queryRunner } = createMocks();
+  234 | 
+  235 | 		await new AddEnumCheck('test_table', 'label', ["it's", "they're"], '', queryRunner);
+  236 | 
+  237 | 		expect(queryRunner.createCheckConstraints).toHaveBeenCalledWith('test_table', [
+  238 | 			expect.objectContaining({
+  239 | 				expression: "\"label\" IN ('it''s', 'they''re')",
+  240 | 			}),
+  241 | 		]);
+  242 | 	});
+  243 | });
+```
+
+### File: `packages/@n8n/db/src/migrations/dsl/index.ts` (at 2d0e81b3293b)
+```
+    1 | import type { QueryRunner } from '@n8n/typeorm';
+    2 | 
+    3 | import { Column } from './column';
+    4 | import { CreateIndex, DropIndex } from './indices';
+    5 | import {
+    6 | 	AddColumns,
+    7 | 	AddEnumCheck,
+    8 | 	AddForeignKey,
+    9 | 	AddNotNull,
+   10 | 	CreateTable,
+   11 | 	DropColumns,
+   12 | 	DropEnumCheck,
+   13 | 	DropForeignKey,
+   14 | 	DropNotNull,
+   15 | 	DropTable,
+   16 | } from './table';
+   17 | 
+   18 | export const createSchemaBuilder = (tablePrefix: string, queryRunner: QueryRunner) => ({
+   19 | 	column: (name: string) => new Column(name),
+   20 | 	/* eslint-disable @typescript-eslint/promise-function-async */
+   21 | 	// NOTE: Do not add `async` to these functions, as that messes up the lazy-evaluation of LazyPromise
+   22 | 	createTable: (tableName: string) => new CreateTable(tableName, tablePrefix, queryRunner),
+   23 | 
+   24 | 	dropTable: (tableName: string) => new DropTable(tableName, tablePrefix, queryRunner),
+   25 | 
+   26 | 	addColumns: (tableName: string, columns: Column[]) =>
+   27 | 		new AddColumns(tableName, columns, tablePrefix, queryRunner),
+   28 | 	dropColumns: (tableName: string, columnNames: string[]) =>
+   29 | 		new DropColumns(tableName, columnNames, tablePrefix, queryRunner),
+   30 | 
+   31 | 	/**
+   32 | 	 * Creates an index on the given table and column names.
+   33 | 	 *
+   34 | 	 * @param whereClause - The where clause to apply to the index to create a partial index.
+   35 | 	 */
+   36 | 	createIndex: (
+   37 | 		tableName: string,
+   38 | 		columnNames: string[],
+   39 | 		isUnique = false,
+   40 | 		customIndexName?: string,
+   41 | 		whereClause?: string,
+   42 | 	) =>
+   43 | 		new CreateIndex(
+   44 | 			tableName,
+   45 | 			columnNames,
+   46 | 			isUnique,
+   47 | 			tablePrefix,
+   48 | 			queryRunner,
+   49 | 			customIndexName,
+   50 | 			whereClause,
+   51 | 		),
+   52 | 
+   53 | 	dropIndex: (
+   54 | 		tableName: string,
+   55 | 		columnNames: string[],
+   56 | 		{ customIndexName, skipIfMissing }: { customIndexName?: string; skipIfMissing?: boolean } = {
+   57 | 			skipIfMissing: false,
+   58 | 		},
+   59 | 	) =>
+   60 | 		new DropIndex(tableName, columnNames, tablePrefix, queryRunner, customIndexName, skipIfMissing),
+   61 | 
+   62 | 	addForeignKey: (
+   63 | 		tableName: string,
+   64 | 		columnName: string,
+   65 | 		reference: [string, string],
+   66 | 		customConstraintName?: string,
+   67 | 		onDelete?: 'RESTRICT' | 'CASCADE' | 'NO ACTION' | 'SET NULL',
+   68 | 	) =>
+   69 | 		new AddForeignKey(
+   70 | 			tableName,
+   71 | 			columnName,
+   72 | 			reference,
+   73 | 			tablePrefix,
+   74 | 			queryRunner,
+   75 | 			customConstraintName,
+   76 | 			onDelete,
+   77 | 		),
+   78 | 
+   79 | 	dropForeignKey: (
+   80 | 		tableName: string,
+   81 | 		columnName: string,
+   82 | 		reference: [string, string],
+   83 | 		customConstraintName?: string,
+   84 | 	) =>
+   85 | 		new DropForeignKey(
+   86 | 			tableName,
+   87 | 			columnName,
+   88 | 			reference,
+   89 | 			tablePrefix,
+   90 | 			queryRunner,
+   91 | 			customConstraintName,
+   92 | 		),
+   93 | 
+   94 | 	addNotNull: (tableName: string, columnName: string) =>
+   95 | 		new AddNotNull(tableName, columnName, tablePrefix, queryRunner),
+   96 | 	dropNotNull: (tableName: string, columnName: string) =>
+   97 | 		new DropNotNull(tableName, columnName, tablePrefix, queryRunner),
+   98 | 
+   99 | 	/** WARNING: This recreates the entire table on SQLite. */
+  100 | 	addEnumCheck: (tableName: string, columnName: string, values: string[]) =>
+  101 | 		new AddEnumCheck(tableName, columnName, values, tablePrefix, queryRunner),
+  102 | 	/** WARNING: This recreates the entire table on SQLite. */
+  103 | 	dropEnumCheck: (tableName: string, columnName: string) =>
+  104 | 		new DropEnumCheck(tableName, columnName, tablePrefix, queryRunner),
+  105 | 
+  106 | 	/* eslint-enable */
+  107 | });
+```
+
+### File: `packages/@n8n/db/src/migrations/dsl/table.ts` (at 2d0e81b3293b)
+```
+    1 | import type { Driver, TableForeignKeyOptions, TableIndexOptions, QueryRunner } from '@n8n/typeorm';
+    2 | import { Table, TableCheck, TableColumn, TableForeignKey, TableUnique } from '@n8n/typeorm';
+    3 | import { UnexpectedError } from 'n8n-workflow';
+    4 | import LazyPromise from 'p-lazy';
+    5 | 
+    6 | import { Column } from './column';
+    7 | 
+    8 | function buildEnumCheck(
+    9 | 	columnName: string,
+   10 | 	values: string[],
+   11 | 	prefix: string,
+   12 | 	tableName: string,
+   13 | 	driver: Driver,
+   14 | ): TableCheck {
+   15 | 	const checkName = `CHK_${prefix}${tableName}_${columnName}`;
+   16 | 	const escapedColumnName = driver.escape(columnName);
+   17 | 	const escapedValues = values.map((v) => `'${v.replace(/'/g, "''")}'`).join(', ');
+   18 | 	const expression = `${escapedColumnName} IN (${escapedValues})`;
+   19 | 	return new TableCheck({ name: checkName, expression });
+   20 | }
+   21 | 
+   22 | function buildEnumChecks(
+   23 | 	columns: Column[],
+   24 | 	prefix: string,
+   25 | 	tableName: string,
+   26 | 	driver: Driver,
+   27 | ): TableCheck[] {
+   28 | 	return columns
+   29 | 		.map((column) => column.getEnumCheck())
+   30 | 		.filter((enumCheck) => enumCheck !== undefined)
+   31 | 		.map((enumCheck) =>
+   32 | 			buildEnumCheck(enumCheck.columnName, enumCheck.values, prefix, tableName, driver),
+   33 | 		);
+   34 | }
+   35 | 
+   36 | abstract class TableOperation<R = void> extends LazyPromise<R> {
+   37 | 	abstract execute(queryRunner: QueryRunner): Promise<R>;
+   38 | 
+   39 | 	constructor(
+   40 | 		protected tableName: string,
+   41 | 		protected prefix: string,
+   42 | 		queryRunner: QueryRunner,
+   43 | 	) {
+   44 | 		super((resolve, reject) => {
+   45 | 			void this.execute(queryRunner).then(resolve).catch(reject);
+   46 | 		});
+   47 | 	}
+   48 | }
+   49 | 
+   50 | export class CreateTable extends TableOperation {
+   51 | 	private columns: Column[] = [];
+   52 | 
+   53 | 	private indices = new Set<TableIndexOptions>();
+   54 | 
+   55 | 	private uniqueConstraints = new Set<TableUnique>();
+   56 | 
+   57 | 	private foreignKeys = new Set<TableForeignKeyOptions>();
+   58 | 
+   59 | 	private checks = new Set<TableCheck>();
+   60 | 
+   61 | 	withColumns(...columns: Column[]) {
+   62 | 		this.columns.push(...columns);
+   63 | 		return this;
+   64 | 	}
+   65 | 
+   66 | 	get withTimestamps() {
+   67 | 		this.columns.push(
+   68 | 			new Column('createdAt').timestamp().notNull.default('NOW()'),
+   69 | 			new Column('updatedAt').timestamp().notNull.default('NOW()'),
+   70 | 		);
+   71 | 		return this;
+   72 | 	}
+   73 | 
+   74 | 	get withCreatedAt() {
+   75 | 		this.columns.push(new Column('createdAt').timestampTimezone().notNull.default('NOW()'));
+   76 | 		return this;
+   77 | 	}
+   78 | 
+   79 | 	withIndexOn(columnName: string | string[], isUnique = false) {
+   80 | 		const columnNames = Array.isArray(columnName) ? columnName : [columnName];
+   81 | 		this.indices.add({ columnNames, isUnique });
+   82 | 		return this;
+   83 | 	}
+   84 | 
+   85 | 	withUniqueConstraintOn(columnName: string | string[]) {
+   86 | 		const columnNames = Array.isArray(columnName) ? columnName : [columnName];
+   87 | 		this.uniqueConstraints.add(new TableUnique({ columnNames }));
+   88 | 		return this;
+   89 | 	}
+   90 | 
+   91 | 	withCheck(name: string, expression: string) {
+   92 | 		this.checks.add(new TableCheck({ name, expression }));
+   93 | 		return this;
+   94 | 	}
+   95 | 
+   96 | 	withForeignKey(
+   97 | 		columnName: string,
+   98 | 		ref: {
+   99 | 			tableName: string;
+  100 | 			columnName: string;
+  101 | 			onDelete?: 'RESTRICT' | 'CASCADE' | 'NO ACTION' | 'SET NULL';
+  102 | 			onUpdate?: 'RESTRICT' | 'CASCADE' | 'NO ACTION' | 'SET NULL';
+  103 | 			name?: string;
+  104 | 		},
+  105 | 	) {
+  106 | 		const foreignKey: TableForeignKeyOptions = {
+  107 | 			columnNames: [columnName],
+  108 | 			referencedTableName: `${this.prefix}${ref.tableName}`,
+  109 | 			referencedColumnNames: [ref.columnName],
+  110 | 		};
+  111 | 		if (ref.onDelete) foreignKey.onDelete = ref.onDelete;
+  112 | 		if (ref.onUpdate) foreignKey.onUpdate = ref.onUpdate;
+  113 | 		if (ref.name) foreignKey.name = ref.name;
+  114 | 		this.foreignKeys.add(foreignKey);
+  115 | 		return this;
+  116 | 	}
+  117 | 
+  118 | 	async execute(queryRunner: QueryRunner) {
+  119 | 		const { driver } = que

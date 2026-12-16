@@ -1,0 +1,33 @@
+{
+ "model": "claude-sonnet-5-5",
+ "instance_id": "dotnet__aspnetcore#pr61006",
+ "arm": "low",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "src/Shared/HttpSys/NativeInterop/SocketAddress.cs",
+   "start_line": 40,
+   "end_line": 40,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "Port conversion is wrong on little-endian hosts. `IPAddress.NetworkToHostOrder((short)port)` returns a signed short, so ports >= 32768 come back negative after the sign-extending conversion to int (e.g. 0x8000 becomes -32768). The previous implementation returned an unsigned 0-65535 value. Remote/local ports in the ephemeral range (49152-65535) will therefore be reported as negative numbers. The same defect is in the IPv6 GetPort at line 62. Fix by casting to ushort after the byte swap, e.g. `(ushort)IPAddress.NetworkToHostOrder((short)port)`, or use `BinaryPrimitives.ReverseEndianness(ushort)`."
+  },
+  {
+   "path": "src/Shared/HttpSys/NativeInterop/SocketAddress.cs",
+   "start_line": 46,
+   "end_line": 46,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`new IPAddress(long)` is used with `S_addr`, which is a uint in network byte order. The long constructor interprets the value in host byte order, so on little-endian machines the address is built with its bytes in the wrong order unless the value is explicitly handled. Previously the 4 bytes were copied in order, so the result was correct. Build the address from the bytes instead, for example `new IPAddress(BitConverter.GetBytes(S_addr))` or by reading the 4 bytes of `sin_addr` as a span, so that network byte order is preserved."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 13130,
+ "output_tokens": 597,
+ "reasoning_tokens": 0,
+ "cost_usd_reported": 0.058486,
+ "seconds": 5.5,
+ "missing_usage": false
+}

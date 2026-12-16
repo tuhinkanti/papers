@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: cline__cline#pr5177\n\n=== REFERENCE COMMENTS (2) ===\n[REF 0] path=src/core/task/index.ts lines=1320-1320 cat=Maintainability and Readability note=The checkpoint process comment is overly verbose and difficult to parse; restructure it using bullet points or shorter comments for clarity.\n[REF 1] path=src/core/task/index.ts lines=1322-1322 cat=Code Defect note=Missing error handling for the asynchronous checkpoint commit operation may cause unhandled promise rejections and leave checkpoint messages without commit hashes on failure.\n\n=== CANDIDATE FINDINGS (2) ===\n[FINDING 0] path=src/core/task/index.ts lines=1320-1334 cat=Code Defect comment=The commit() promise is fire-and-forget with no .catch(). If commit() rejects (git failure in the shadow repo), this produces an unhandled promise rejection. Previously the error propagated to the caller. The .then callback can also throw (updateClineMessage) with no handler. Also, the NOTE says the attempt-completion flow (saveCheckpoint(true)) must wait for the hash, but this code path never awaits the commit and nothing visible here provides that guarantee; completion_result messages may lack a hash when doesLatestTaskCompletionHaveNewChanges runs, making the 'see new changes' button incorrect.\n[FINDING 1] path=src/core/task/index.ts lines=1322-1333 cat=Code Defect comment=Race condition: the background callback looks up the 'last' checkpoint_created message at resolution time rather than capturing the index/ts of the message created for this commit. If another checkpoint message is added (or messages are modified/truncated, e.g. via checkpoint restore) before the commit finishes, the hash is attached to the wrong message or lost. Concurrent commits on the same tracker may also overlap and resolve out of order. Capture the specific message identity when created and update that one.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "e9a34fc56d0c4abffe08b226761cb5d9027a91f0101d3f5b7980884197994a89",
+  "transport": "opencode-go-http"
+}

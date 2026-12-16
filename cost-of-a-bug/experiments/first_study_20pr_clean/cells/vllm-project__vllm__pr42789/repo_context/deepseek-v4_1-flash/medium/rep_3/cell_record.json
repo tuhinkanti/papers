@@ -1,0 +1,50 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.0462801,
+  "effort": "medium",
+  "elapsed_seconds": 145.239,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "Channel-wise W4A8 quantization (group_size == -1) will never be accepted by backend selection. In `CompressedTensorsW4A8Int8MoEMethod.__init__`, channel-wise builds `weight_key = QuantKey(torch.int8, ScaleDesc(torch.float32, True, GroupShape(-1, 1)), symmetric=True)`, but `SUPPORTED_W_A` only contains bf16 group keys with shapes `(1,128)`, `(1,64)`, `(1,32)`, `(1,-1)`. Since `ScaleDesc`/`GroupShape` equality is by field, none of these match the fp32 `(-1,1)` key, so `_supports_quant_scheme` returns False and `select_w4a8_int8_moe_backend` raises `NotImplementedError`. The new test `MoE_CONFIGS` includes a channel-wise config, but it calls `torch.ops._C.dynamic_4bit_int_moe` directly, bypassing this selection path, so the test masks the failure. Note the generic `kInt4W4A8StaticGroupSym` with `GroupShape(1, -1)` also cannot match any concrete group size (e.g. 256) because the constructed desc uses `(1, group_size)`, so arbitrary group sizes are likewise rejected.",
+      "end_line": 96,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 89
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The group_size used for the kernel call is derived incorrectly for channel-wise quantization. `get_fused_moe_quant_config` passes `block_shape=(-1, 1)` for channel-wise and `(1, group_size)` for group-wise, and `make_w4a8_int8_moe_quant_config` sets the activation `_a1`/`_a2` descs to that same group shape. Therefore `is_per_act_token` is False in the channel-wise case (its shape is per-channel `(-1,1)`, not per-token), so the code takes the `else` branch and produces `group_size = block_shape[1] == 1`, whereas the kernel expects `-1` for channel-wise (as the tests and `pack_int4_weights_for_kleidi` assume). This would pass group_size=1 to `dynamic_4bit_int_moe`, breaking channel-wise inference once the selection bug is fixed.",
+      "end_line": 214,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 210
+    },
+    {
+      "category": "Performance",
+      "comment": "The reference dequantization uses pure-Python triple loops over `E * (2N) * K` (and `E * K * N`) elements. For the largest config (768, 2048, 16, 4, 64) this is ~75M iterations per parameter set, multiplied by 4 token counts and 2 seeds per test case, which will make this test extremely slow in CI. This can be vectorized trivially, e.g. dequantize via `w13_int4.float() * w13_scales.repeat_interleave(group_size, dim=2)` (or `w13_scales.unsqueeze(-1).expand(...)` for channel-wise) plus broadcasting the bias, avoiding the Python loops entirely.",
+      "end_line": 181,
+      "path": "tests/kernels/moe/test_cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 156
+    }
+  ],
+  "input_tokens": 64091,
+  "instance_id": "vllm-project__vllm#pr42789",
+  "language": "Python",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 3,
+  "output_tokens": 22544,
+  "pack_sha256": "db10a109196d0ecf1cb8be7d0ae712f2cc2ad77b9d7022618067b6a65ae8c074",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 78595,
+  "reasoning_tokens": 21691,
+  "recorded_at": "2026-12-01T08:10:56.596321Z",
+  "replicate": 3,
+  "status": "DELIVERED"
+}

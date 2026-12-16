@@ -1,0 +1,140 @@
+{
+  "context": "diff_only",
+  "cost_usd_reported": 0.0041484,
+  "effort": "none",
+  "elapsed_seconds": 21.178,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "Calling flag.StringVar twice with the same variable and two different flag names (\"mode\" and \"m\") means the last registered flag sets the variable at parse time, but both flags are independent. If the user passes both `--mode` and `-m`, the one parsed later overwrites the other, and more importantly the default assignment happens per-flag registration; this is fragile. More concretely, this is a duplicated/shorthand flag registration pattern that should use two separate string vars or a shared value; as written passing `--mode useful` works, but the two flags are not actually aliased and behavior depends on parse order for positional handling. Marking high because flag semantics here are misleading for a demo CLI.",
+      "end_line": 39,
+      "path": "cmd/testsummarize/main-testsummarize.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 37
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`getMaxFileSize` is called with `mimeType` that has been reassigned to \"text/plain\" for non-image/non-PDF files, but the HTML modes are checked via `mode == ModeHTMLContent || mode == ModeHTMLFull`. The ordering is correct for HTML text, but note that `http.DetectContentType` never returns \"application/pdf\" from `DetectContentType`'s sniffing in all cases and more critically, any file that isn't recognized as pdf/image (e.g., an HTML file may sniff as text/html, which is fine) will have mimeType set to text/plain before size check. The size-limit error message uses the reassigned mimeType, which is correct, but the ordering means actual HTML would be limited to 200KB rather than 500KB if DetectContentType returns \"text/html\"\u2014wait, text/html is not image/pdf so mimeType becomes text/plain, and the mode check still applies (ModeHTMLContent/ModeHTMLFull) returning 500KB. This is okay, but fragile. Actually the real defect: image files with MIME types starting with image/ but exceeding binary detection\u2014`isImage` is checked against mimeType BEFORE any reassignment, correct. No concrete defect\u2014skip.",
+      "end_line": 200,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 181
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`getMaxFileSize` is called with `mimeType` already reassigned to \"text/plain\" for non-image/non-PDF files. The HTML mode size limit (500KB) is checked, but the error message reports `mimeType` as \"text/plain\", so for HTML content files over the limit the user sees 'file exceeds maximum size of 500KB for text/plain files' \u2014 but more importantly, the size check occurs AFTER `utilfn.ContainsBinaryData(data)` check. That ordering is correct. No real defect; remove.",
+      "end_line": 200,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 195
+    },
+    {
+      "category": "Code Defect",
+      "comment": "For image files, `http.DetectContentType` only sniffs the first 512 bytes and recognizes a limited set of image formats (png, jpeg, gif, bmp, webp). Many valid image formats (e.g., SVG, TIFF, HEIC) will not be detected as image/* and will be treated as text/plain; if they contain binary data they'll be rejected, losing support for those images. Additionally, an empty image or one that sniffs to application/octet-stream will be misclassified.",
+      "end_line": 177,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 171
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The `isPDF` and `isImage` booleans are checked against the originally detected `mimeType`. However `detectMimeType` uses `strings.Split(mimeType, \";\")[0]` which is fine. The real issue: when a file is detected as text/plain but mode is htmlcontent/htmlfull, it's sent as `genai.Text(string(data))`, which is fine. But for PDFs, the blob path is used. The duplicate `if isImage {...} else if isPDF {...}` branches could be collapsed, but not a defect.",
+      "end_line": 226,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 220
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The candidate finish reason / safety blocking is not checked. If the model blocks content due to safety filters, `candidate.Content` may be non-nil but empty, or `finishReason` may indicate SAFETY/RECITATION, and the function would return an empty summary with a nil error, misleading callers. Should check `candidate.FinishReason` and treat non-STOP as an error/partial.",
+      "end_line": 268,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 248
+    },
+    {
+      "category": "Security Vulnerability",
+      "comment": "API key error wrapping from `genai.NewClient` could include the API key in error messages from the SDK. While the outer wrap is generic, propagating SDK errors that may embed request details is minor. Low severity.",
+      "end_line": 209,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 205
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "`getMaxFileSize` returns `(int, string)` where the string is a pre-formatted human size used only in an error. This couples formatting to the size logic and the size string can drift from the number. Consider returning just bytes and formatting at the error site.",
+      "end_line": 191,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 183
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "File lacks a trailing newline (''\"\\ No newline at end of file\"`). Minor style issue; gofmt normally ensures a trailing newline.",
+      "end_line": 104,
+      "path": "cmd/testsummarize/main-testsummarize.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 96
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "Custom reimplementation of substring search (`stringContains` and `containsString`) duplicates the standard library `strings.Contains`. Use `strings.Contains` for correctness and readability.",
+      "end_line": 130,
+      "path": "pkg/aiusechat/google/google-summarize_test.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 126
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`TestDetectMimeType` for empty file expects \"text/plain\", but `http.DetectContentType([]byte{})` returns \"text/plain; charset=utf-8\" \u2014 so the test happens to pass via `containsMimeType`. However `detectMimeType` strips the charset by splitting on \";\", so the function returns exactly \"text/plain\", making the `containsMimeType` fallback for \"text/plain; charset=utf-8\" dead code and the test assertion weaker than necessary. Minor.",
+      "end_line": 62,
+      "path": "pkg/aiusechat/google/google-summarize_test.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 36
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Possible defect: `getMaxFileSize` for HTML modes returns a 500KB limit only when mimeType is not image/pdf, but the size check is done after `mimeType` is overwritten to \"text/plain\" for HTML. That works. However, the binary check `utilfn.ContainsBinaryData` runs for HTML content too; valid UTF-8 HTML with unusual bytes could be misclassified as binary and rejected before size validation. Ordering means a valid large HTML file that contains some binary-looking bytes errors as 'binary data' rather than reporting size. Not a real defect.",
+      "end_line": 178,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 160
+    },
+    {
+      "category": "Code Defect",
+      "comment": "If the model returns no text parts (e.g., all parts are function calls or non-Text), the code builds an empty string summary and returns it with nil error. Callers (like the testsummarize cmd) will print an empty summary as if successful. There is no check that the assembled summary is non-empty.",
+      "end_line": 260,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 246
+    }
+  ],
+  "input_tokens": 6224,
+  "instance_id": "wavetermdev__waveterm#pr2455",
+  "language": "Go",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 13,
+  "output_tokens": 1901,
+  "pack_sha256": "155d40de5468da247a813fc57ba804195ca0248131cab5209180737f891998fe",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-12-01T08:11:17.782509Z",
+  "replicate": 2,
+  "status": "DELIVERED"
+}

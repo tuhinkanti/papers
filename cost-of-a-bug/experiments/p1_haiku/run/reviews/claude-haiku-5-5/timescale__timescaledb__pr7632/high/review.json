@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "tsl/src/compression/api.c",
+   "start_line": 1066,
+   "end_line": 1078,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The early return for chunks with no segmentby columns was removed, so those chunks now take the segmentwise recompression path. The packet's only change to that path is a log statement in recompress.c. The comment added there says the whole chunk is treated as a single segment, but no code implements that. The packet does not show that recompress_chunk_segmentwise_impl handles n_keys == 0 correctly: segment grouping, the index scan keys, and the rebuilt batch ordering all assume at least one segmentby key. The updated expected outputs (for example, compress_hyper_13_14_chunk now reused instead of replaced by compress_hyper_13_15_chunk) show that recompression behavior has changed. Without a visible correctness path for zero segmentby keys, this change risks incorrect or duplicated compressed data for affected tables."
+  },
+  {
+   "path": "tsl/src/compression/recompress.c",
+   "start_line": 171,
+   "end_line": 173,
+   "side": "right",
+   "category": "Maintainability and Readability",
+   "severity": "low",
+   "comment": "The new elog is placed in the common segmentwise recompression path, not in a no-segmentby branch. When debug_compression_path_info is enabled, it emits 'using non-segmentby index for recompression' for every segmentwise recompression, including tables that do have segmentby columns. That makes the diagnostic misleading and can confuse users and tests that rely on the path info. The comment above it also describes single-segment behavior that the code does not implement. The statement also has a stray space before the semicolon. Move the log into the branch that actually handles the no-segmentby case, or make the message reflect the real segmentby configuration."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 63084,
+ "output_tokens": 2946
+}

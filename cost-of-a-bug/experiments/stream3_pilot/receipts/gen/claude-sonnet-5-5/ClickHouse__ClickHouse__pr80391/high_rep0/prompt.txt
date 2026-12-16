@@ -1,0 +1,1908 @@
+Review the following Pull Request packet and return ONLY the JSON findings object.
+
+# Pull Request Under Review
+- Repository: ClickHouse/ClickHouse
+- Language: C++
+- PR Number: #80391
+- Title: Metrics and Logs for Readonly and Broken Disks
+- Base Commit: e06542d23d77ca297014b40c7fd0f406f15fef81
+- Review Commit: f9d51faa7cba634f38a711494003d404946b05de
+
+## Unified Diff
+```diff
+diff --git a/src/Common/CurrentMetrics.cpp b/src/Common/CurrentMetrics.cpp
+index b8033783..05bd55a7 100644
+--- a/src/Common/CurrentMetrics.cpp
++++ b/src/Common/CurrentMetrics.cpp
+@@ -397,6 +397,8 @@
+     M(StatelessWorkerThreads, "Number of threads in the stateless worker thread pool.") \
+     M(StatelessWorkerThreadsActive, "Number of threads in the stateless worker thread pool running a task.") \
+     M(StatelessWorkerThreadsScheduled, "Number of queued or active jobs in the stateless worker thread pool.") \
++    M(ReadonlyDisks, "How many disks are marked as readonly by disk check thread(if enabled)") \
++    M(BrokenDisks, "How many disks are marked as broken by disk check thread(if enabled)") \
+ 
+ #ifdef APPLY_FOR_EXTERNAL_METRICS
+     #define APPLY_FOR_METRICS(M) APPLY_FOR_BUILTIN_METRICS(M) APPLY_FOR_EXTERNAL_METRICS(M)
+diff --git a/src/Disks/DiskLocal.cpp b/src/Disks/DiskLocal.cpp
+index ea637bd6..8ae7f91c 100644
+--- a/src/Disks/DiskLocal.cpp
++++ b/src/Disks/DiskLocal.cpp
+@@ -534,7 +534,7 @@ DiskLocal::DiskLocal(const String & name_, const String & path_, UInt64 keep_fre
+     : IDisk(name_, config, config_prefix)
+     , disk_path(path_)
+     , keep_free_space_bytes(keep_free_space_bytes_)
+-    , logger(getLogger("DiskLocal"))
++    , logger(getLogger(fmt::format("DiskLocal({})", name_)))
+     , data_source_description(getLocalDataSourceDescription(disk_path))
+ {
+ }
+diff --git a/src/Disks/DiskLocalCheckThread.cpp b/src/Disks/DiskLocalCheckThread.cpp
+index 761b543d..e5a94b6c 100644
+--- a/src/Disks/DiskLocalCheckThread.cpp
++++ b/src/Disks/DiskLocalCheckThread.cpp
+@@ -4,6 +4,14 @@
+ #include <Interpreters/Context.h>
+ #include <Common/logger_useful.h>
+ #include <Core/BackgroundSchedulePool.h>
++#include <Common/formatReadable.h>
++#include <Common/CurrentMetrics.h>
++
++namespace CurrentMetrics
++{
++extern const Metric ReadonlyDisks;
++extern const Metric BrokenDisks;
++}
+ 
+ namespace DB
+ {
+@@ -24,26 +32,36 @@ void DiskLocalCheckThread::startup()
+     need_stop = false;
+     retry = 0;
+     task->activateAndSchedule();
++    LOG_INFO(
++        log,
++        "Disk check started with period {}",
++        formatReadableTime(static_cast<double>(check_period_ms) * 1e6 /* ns */));
++}
++
++int diskStatusChange(bool old_val, bool new_val)
++{
++    return static_cast<int>(new_val) - static_cast<int>(old_val);
+ }
+ 
+ void DiskLocalCheckThread::run()
+ {
+     if (need_stop)
+         return;
+-
++    bool readonly = disk->isReadOnly();
++    bool broken = disk->isBroken();
+     bool can_read = disk->canRead();
+     bool can_write = disk->canWrite();
+     if (can_read)
+     {
+         if (disk->broken)
+-            LOG_INFO(log, "Disk {0} seems to be fine. It can be recovered using `SYSTEM RESTART DISK {0}`", disk->getName());
++            LOG_INFO(log, "Disk seems to be fine. It can be recovered using `SYSTEM RESTART DISK {0}`", disk->getName());
+         retry = 0;
+         if (can_write)
+             disk->readonly = false;
+         else
+         {
+             disk->readonly = true;
+-            LOG_INFO(log, "Disk {} is readonly", disk->getName());
++            LOG_INFO(log, "Disk is readonly");
+         }
+         task->scheduleAfter(check_period_ms);
+     }
+@@ -56,12 +74,14 @@ void DiskLocalCheckThread::run()
+     {
+         retry = 0;
+         if (!disk->broken)
+-            LOG_ERROR(log, "Disk {} marked as broken", disk->getName());
++            LOG_ERROR(log, "Disk marked as broken");
+         else
+-            LOG_INFO(log, "Disk {} is still broken", disk->getName());
++            LOG_INFO(log, "Disk is still broken");
+         disk->broken = true;
+         task->scheduleAfter(check_period_ms);
+     }
++    CurrentMetrics::add(CurrentMetrics::ReadonlyDisks, diskStatusChange(readonly, disk->isReadOnly()));
++    CurrentMetrics::add(CurrentMetrics::BrokenDisks, diskStatusChange(broken, disk->isBroken()));
+ }
+ 
+ void DiskLocalCheckThread::shutdown()
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `src/Common/CurrentMetrics.cpp` (at f9d51faa7cba)
+```
+    1 | #include <Common/CurrentMetrics.h>
+    2 | 
+    3 | 
+    4 | // clang-format off
+    5 | /// Available metrics. Add something here as you wish.
+    6 | /// If the metric is generic (i.e. not server specific)
+    7 | /// it should be also added to src/Coordination/KeeperConstant.cpp
+    8 | #define APPLY_FOR_BUILTIN_METRICS(M) \
+    9 |     M(Query, "Number of executing queries") \
+   10 |     M(Merge, "Number of executing background merges") \
+   11 |     M(MergeParts, "Number of source parts participating in current background merges") \
+   12 |     M(Move, "Number of currently executing moves") \
+   13 |     M(PartMutation, "Number of mutations (ALTER DELETE/UPDATE)") \
+   14 |     M(ReplicatedFetch, "Number of data parts being fetched from replica") \
+   15 |     M(ReplicatedSend, "Number of data parts being sent to replicas") \
+   16 |     M(ReplicatedChecks, "Number of data parts checking for consistency") \
+   17 |     M(BackgroundMergesAndMutationsPoolTask, "Number of active merges and mutations in an associated background pool") \
+   18 |     M(BackgroundMergesAndMutationsPoolSize, "Limit on number of active merges and mutations in an associated background pool") \
+   19 |     M(BackgroundFetchesPoolTask, "Number of active fetches in an associated background pool") \
+   20 |     M(BackgroundFetchesPoolSize, "Limit on number of simultaneous fetches in an associated background pool") \
+   21 |     M(BackgroundCommonPoolTask, "Number of active tasks in an associated background pool") \
+   22 |     M(BackgroundCommonPoolSize, "Limit on number of tasks in an associated background pool") \
+   23 |     M(BackgroundMovePoolTask, "Number of active tasks in BackgroundProcessingPool for moves") \
+   24 |     M(BackgroundMovePoolSize, "Limit on number of tasks in BackgroundProcessingPool for moves") \
+   25 |     M(BackgroundSchedulePoolTask, "Number of active tasks in BackgroundSchedulePool. This pool is used for periodic ReplicatedMergeTree tasks, like cleaning old data parts, altering data parts, replica re-initialization, etc.") \
+   26 |     M(BackgroundSchedulePoolSize, "Limit on number of tasks in BackgroundSchedulePool. This pool is used for periodic ReplicatedMergeTree tasks, like cleaning old data parts, altering data parts, replica re-initialization, etc.") \
+   27 |     M(BackgroundBufferFlushSchedulePoolTask, "Number of active tasks in BackgroundBufferFlushSchedulePool. This pool is used for periodic Buffer flushes") \
+   28 |     M(BackgroundBufferFlushSchedulePoolSize, "Limit on number of tasks in BackgroundBufferFlushSchedulePool") \
+   29 |     M(BackgroundDistributedSchedulePoolTask, "Number of active tasks in BackgroundDistributedSchedulePool. This pool is used for distributed sends that is done in background.") \
+   30 |     M(BackgroundDistributedSchedulePoolSize, "Limit on number of tasks in BackgroundDistributedSchedulePool") \
+   31 |     M(BackgroundMessageBrokerSchedulePoolTask, "Number of active tasks in BackgroundMessageBrokerSchedulePool for message streaming") \
+   32 |     M(BackgroundMessageBrokerSchedulePoolSize, "Limit on number of tasks in BackgroundMessageBrokerSchedulePool for message streaming") \
+   33 |     M(CacheDictionaryUpdateQueueBatches, "Number of 'batches' (a set of keys) in update queue in CacheDictionaries.") \
+   34 |     M(CacheDictionaryUpdateQueueKeys, "Exact number of keys in update queue in CacheDictionaries.") \
+   35 |     M(DiskSpaceReservedForMerge, "Disk space reserved for currently running background merges. It is slightly more than the total size of currently merging parts.") \
+   36 |     M(DistributedSend, "Number of connections to remote servers sending data that was INSERTed into Distributed tables. Both synchronous and asynchronous mode.") \
+   37 |     M(QueryPreempted, "Number of running tasks which are paused and waiting due to 'priority' setting.") \
+   38 |     M(TCPConnection, "Number of connections to TCP server (clients with native interface), also included server-server distributed query connections") \
+   39 |     M(MySQLConnection, "Number of client connections using MySQL protocol") \
+   40 |     M(HTTPConnection, "Number of connections to HTTP server") \
+   41 |     M(InterserverConnection, "Number of connections from other replicas to fetch parts") \
+   42 |     M(PostgreSQLConnection, "Number of client connections using PostgreSQL protocol") \
+   43 |     M(OpenFileForRead, "Number of files open for reading") \
+   44 |     M(OpenFileForWrite, "Number of files open for writing") \
+   45 |     M(Compressing, "Number of compress operations using internal compression codecs") \
+   46 |     M(Decompressing, "Number of decompress operations using internal compression codecs") \
+   47 |     M(ParallelCompressedWriteBufferThreads, "Number of threads in all instances of ParallelCompressedWriteBuffer - these threads are doing parallel compression and writing") \
+   48 |     M(ParallelCompressedWriteBufferWait, "Number of threads in all instances of ParallelCompressedWriteBuffer that are currently waiting for buffer to become available for writing") \
+   49 |     M(TotalTemporaryFiles, "Number of temporary files created") \
+   50 |     M(TemporaryFilesForSort, "Number of temporary files created for external sorting") \
+   51 |     M(TemporaryFilesForAggregation, "Number of temporary files created for external aggregation") \
+   52 |     M(TemporaryFilesForJoin, "Number of temporary files created for JOIN") \
+   53 |     M(TemporaryFilesForMerge, "Number of temporary files for vertical merge") \
+   54 |     M(TemporaryFilesUnknown, "Number of temporary files created without known purpose") \
+   55 |     M(Read, "Number of read (read, pread, io_getevents, etc.) syscalls in fly") \
+   56 |     M(RemoteRead, "Number of read with remote reader in fly") \
+   57 |     M(Write, "Number of write (write, pwrite, io_getevents, etc.) syscalls in fly") \
+   58 |     M(NetworkReceive, "Number of threads receiving data from network. Only ClickHouse-related network interaction is included, not by 3rd party libraries.") \
+   59 |     M(NetworkSend, "Number of threads sending data to network. Only ClickHouse-related network interaction is included, not by 3rd party libraries.") \
+   60 |     M(SendScalars, "Number of connections that are sending data for scalars to remote servers.") \
+   61 |     M(SendExternalTables, "Number of connections that are sending data for external tables to remote servers. External tables are used to implement GLOBAL IN and GLOBAL JOIN operators with distributed subqueries.") \
+   62 |     M(QueryThread, "Number of query processing threads") \
+   63 |     M(ReadonlyReplica, "Number of Replicated tables that are currently in readonly state due to re-initialization after ZooKeeper session loss or due to startup without ZooKeeper configured.") \
+   64 |     M(MemoryTracking, "Total amount of memory (bytes) allocated by the server.") \
+   65 |     M(MemoryTrackingUncorrected, "Total amount of memory (bytes) allocated by the server not corrected by RSS.") \
+   66 |     M(MergesMutationsMemoryTracking, "Total amount of memory (bytes) allocated by background tasks (merges and mutations).") \
+   67 |     M(EphemeralNode, "Number of ephemeral nodes hold in ZooKeeper.") \
+   68 |     M(ZooKeeperSession, "Number of sessions (connections) to ZooKeeper. Should be no more than one, because using more than one connection to ZooKeeper may lead to bugs due to lack of linearizability (stale reads) that ZooKeeper consistency model allows.") \
+   69 |     M(ZooKeeperWatch, "Number of watches (event subscriptions) in ZooKeeper.") \
+   70 |     M(ZooKeeperRequest, "Number of requests to ZooKeeper in fly.") \
+   71 |     M(DelayedInserts, "Number of INSERT queries that are throttled due to high number of active data parts for partition in a MergeTree table.") \
+   72 |     M(ContextLockWait, "Number of threads waiting for lock in Context. This is global lock.") \
+   73 |     M(StorageBufferRows, "Number of rows in buffers of Buffer tables") \
+   74 |     M(StorageBufferBytes, "Number of bytes in buffers of Buffer tables") \
+   75 |     M(DictCacheRequests, "Number of requests in fly to data sources of dictionaries of cache type.") \
+   76 |     M(Revision, "Revision of the server. It is a number incremented for every release or release candidate except patch releases.") \
+   77 |     M(VersionInteger, "Version of the server in a single integer number in base-1000. For example, version 11.22.33 is translated to 11022033.") \
+   78 |     M(RWLockWaitingReaders, "Number of threads waiting for read on a table RWLock.") \
+   79 |     M(RWLockWaitingWriters, "Number of threads waiting for write on a table RWLock.") \
+   80 |     M(RWLockActiveReaders, "Number of threads holding read lock in a table RWLock.") \
+   81 |     M(RWLockActiveWriters, "Number of threads holding write lock in a table RWLock.") \
+   82 |     M(GlobalThread, "Number of threads in global thread pool.") \
+   83 |     M(GlobalThreadActive, "Number of threads in global thread pool running a task.") \
+   84 |     M(GlobalThreadScheduled, "Number of queued or active jobs in global thread pool.") \
+   85 |     M(LocalThread, "Obsolete. Number of threads in local thread pools. The threads in local thread pools are taken from the global thread pool.") \
+   86 |     M(LocalThreadActive, "Obsolete. Number of threads in local thread pools running a task.") \
+   87 |     M(LocalThreadScheduled, "Obsolete. Number of queued or active jobs in local thread pools.") \
+   88 |     M(MergeTreeDataSelectExecutorThreads, "Number of threads in the MergeTreeDataSelectExecutor thread pool.") \
+   89 |     M(MergeTreeDataSelectExecutorThreadsActive, "Number of threads in the MergeTreeDataSelectExecutor thread pool running a task.") \
+   90 |     M(MergeTreeDataSelectExecutorThreadsScheduled, "Number of queued or active jobs in the MergeTreeDataSelectExecutor thread pool.") \
+   91 |     M(BackupsThreads, "Number of threads in the thread pool for BACKUP.") \
+   92 |     M(BackupsThreadsActive, "Number of threads in thread pool for BACKUP running a task.") \
+   93 |     M(BackupsThreadsScheduled, "Number of queued or active jobs for BACKUP.") \
+   94 |     M(RestoreThreads, "Number of threads in the thread pool for RESTORE.") \
+   95 |     M(RestoreThreadsActive, "Number of threads in the thread pool for RESTORE running a task.") \
+   96 |     M(RestoreThreadsScheduled, "Number of queued or active jobs for RESTORE.") \
+   97 |     M(MarksLoaderThreads, "Number of threads in thread pool for loading marks.") \
+   98 |     M(MarksLoaderThreadsActive, "Number of threads in the thread pool for loading marks running a task.") \
+   99 |     M(MarksLoaderThreadsScheduled, "Number of queued or active jobs in the thread pool for loading marks.") \
+  100 |     M(IOPrefetchThreads, "Number of threads in the IO prefetch thread pool.") \
+  101 |     M(IOPrefetchThreadsActive, "Number of threads in the IO prefetch thread pool running a task.") \
+  102 |     M(IOPrefetchThreadsScheduled, "Number of queued or active jobs in the IO prefetch thread pool.") \
+  103 |     M(IOWriterThreads, "Number of threads in the IO writer thread pool.") \
+  104 |     M(IOWriterThreadsActive, "Number of threads in the IO writer thread pool running a task.") \
+  105 |     M(IOWriterThreadsScheduled, "Number of queued or active jobs in the IO writer thread pool.") \
+  106 |     M(IOThreads, "Number of threads in the IO thread pool.") \
+  107 |     M(IOThreadsActive, "Number of threads in the IO thread pool running a task.") \
+  108 |     M(IOThreadsScheduled, "Number of queued or active jobs in the IO thread pool.") \
+  109 |     M(CompressionThread, "Number of threads in compression thread pools.") \
+  110 |     M(CompressionThreadActive, "Number of threads in compression thread pools running a task.") \
+  111 |     M(CompressionThreadScheduled, "Number of queued or active jobs in compression thread pools.") \
+  112 |     M(ThreadPoolRemoteFSReaderThreads, "Number of threads in the thread pool for remote_filesystem_read_method=threadpool.") \
+  113 |     M(ThreadPoolRemoteFSReaderThreadsActive, "Number of threads in the thread pool for remote_filesystem_read_method=threadpool running a task.") \
+  114 |     M(ThreadPoolRemoteFSReaderThreadsScheduled, "Number of queued or active jobs in the thread pool for remote_filesystem_read_method=threadpool.") \
+  115 |     M(ThreadPoolFSReaderThreads, "Number of threads in the thread pool for local_filesystem_read_method=threadpool.") \
+  116 |     M(ThreadPoolFSReaderThreadsActive, "Number of threads in the thread pool for local_filesystem_read_method=threadpool running a task.") \
+  117 |     M(ThreadPoolFSReaderThreadsScheduled, "Number of queued or active jobs in the thread pool for local_filesystem_read_method=threadpool.") \
+  118 |     M(BackupsIOThreads, "Number of threads in the BackupsIO thread pool.") \
+  119 |     M(BackupsIOThreadsActive, "Number of threads in the BackupsIO thread pool running a task.") \
+  120 |     M(BackupsIOThreadsScheduled, "Number of queued or active jobs in the BackupsIO thread pool.") \
+  121 |     M(DiskObjectStorageAsyncThreads, "Obsolete metric, shows nothing.") \
+  122 |     M(DiskObjectStorageAsyncThreadsActive, "Obsolete metric, shows nothing.") \
+  123 |     M(StorageHiveThreads, "Number of threads in the StorageHive thread pool.") \
+  124 |     M(StorageHiveThreadsActive, "Number of threads in the StorageHive thread pool running a task.") \
+  125 |     M(StorageHiveThreadsScheduled, "Number of queued or active jobs in the StorageHive thread pool.") \
+  126 |     M(TablesLoaderBackgroundThreads, "Number of threads in the tables loader background thread pool.") \
+  127 |     M(TablesLoaderBackgroundThreadsActive, "Number of threads in the tables loader background thread pool running a task.") \
+  128 |     M(TablesLoaderBackgroundThreadsScheduled, "Number of queued or active jobs in the tables loader background thread pool.") \
+  129 |     M(TablesLoaderForegroundThreads, "Number of threads in the tables loader foreground thread pool.") \
+  130 |     M(TablesLoaderForegroundThreadsActive, "Number of threads in the tables loader foreground thread pool running a task.") \
+  131 |     M(TablesLoaderForegroundThreadsScheduled, "Number of queued or active jobs in the tables loader foreground thread pool.") \
+  132 |     M(DatabaseOnDiskThreads, "Number of threads in the DatabaseOnDisk thread pool.") \
+  133 |     M(DatabaseOnDiskThreadsActive, "Number of threads in the DatabaseOnDisk thread pool running a task.") \
+  134 |     M(DatabaseOnDiskThreadsScheduled, "Number of queued or active jobs in the DatabaseOnDisk thread pool.") \
+  135 |     M(DatabaseBackupThreads, "Number of threads in the DatabaseBackup thread pool.") \
+  136 |     M(DatabaseBackupThreadsActive, "Number of threads in the DatabaseBackup thread pool running a task.") \
+  137 |     M(DatabaseBackupThreadsScheduled, "Number of queued or active jobs in the DatabaseBackup thread pool.") \
+  138 |     M(DatabaseCatalogThreads, "Number of threads in the DatabaseCatalog thread pool.") \
+  139 |     M(DatabaseCatalogThreadsActive, "Number of threads in the DatabaseCatalog thread pool running a task.") \
+  140 |     M(DatabaseCatalogThreadsScheduled, "Number of queued or active jobs in the DatabaseCatalog thread pool.") \
+  141 |     M(DestroyAggregatesThreads, "Number of threads in the thread pool for destroy aggregate states.") \
+  142 |     M(DestroyAggregatesThreadsActive, "Number of threads in the thread pool for destroy aggregate states running a task.") \
+  143 |     M(DestroyAggregatesThreadsScheduled, "Number of queued or active jobs in the thread pool for destroy aggregate states.") \
+  144 |     M(ConcurrentHashJoinPoolThreads, "Number of threads in the thread pool for concurrent hash join.") \
+  145 |     M(ConcurrentHashJoinPoolThreadsActive, "Number of threads in the thread pool for concurrent hash join running a task.") \
+  146 |     M(ConcurrentHashJoinPoolThreadsScheduled, "Number of queued or active jobs in the thread pool for concurrent hash join.") \
+  147 |     M(HashedDictionaryThreads, "Number of threads in the HashedDictionary thread pool.") \
+  148 |     M(HashedDictionaryThreadsActive, "Number of threads in the HashedDictionary thread pool running a task.") \
+  149 |     M(HashedDictionaryThreadsScheduled, "Number of queued or active jobs in the HashedDictionary thread pool.") \
+  150 |     M(CacheDictionaryThreads, "Number of threads in the CacheDictionary thread pool.") \
+  151 |     M(CacheDictionaryThreadsActive, "Number of threads in the CacheDictionary thread pool running a task.") \
+  152 |     M(CacheDictionaryThreadsScheduled, "Number of queued or active jobs in the CacheDictionary thread pool.") \
+  153 |     M(ParallelFormattingOutputFormatThreads, "Number of threads in the ParallelFormattingOutputFormatThreads thread pool.") \
+  154 |     M(ParallelFormattingOutputFormatThreadsActive, "Number of threads in the ParallelFormattingOutputFormatThreads thread pool running a task.") \
+  155 |     M(ParallelFormattingOutputFormatThreadsScheduled, "Number of queued or active jobs in the ParallelFormattingOutputFormatThreads thread pool.") \
+  156 |     M(ParallelParsingInputFormatThreads, "Number of threads in the ParallelParsingInputFormat thread pool.") \
+  157 |     M(ParallelParsingInputFormatThreadsActive, "Number of threads in the ParallelParsingInputFormat thread pool running a task.") \
+  158 |     M(ParallelParsingInputFormatThreadsScheduled, "Number of queued or active jobs in the ParallelParsingInputFormat thread pool.") \
+  159 |     M(MergeTreeBackgroundExecutorThreads, "Number of threads in the MergeTreeBackgroundExecutor thread pool.") \
+  160 |     M(MergeTreeBackgroundExecutorThreadsActive, "Number of threads in the MergeTreeBackgroundExecutor thread pool running a task.") \
+  161 |     M(MergeTreeBackgroundExecutorThreadsScheduled, "Number of queued or active jobs in the MergeTreeBackgroundExecutor thread pool.") \
+  162 |     M(AsynchronousInsertThreads, "Number of threads in the AsynchronousInsert thread pool.") \
+  163 |     M(AsynchronousInsertThreadsActive, "Number of threads in the AsynchronousInsert thread pool running a task.") \
+  164 |     M(AsynchronousInsertThreadsScheduled, "Number of queued or active jobs in the AsynchronousInsert thread pool.") \
+  165 |     M(AsynchronousInsertQueueSize, "Number of pending tasks in the AsynchronousInsert queue.") \
+  166 |     M(AsynchronousInsertQueueBytes, "Number of pending bytes in the AsynchronousInsert queue.") \
+  167 |     M(StartupSystemTablesThreads, "Number of threads in the StartupSystemTables thread pool.") \
+  168 |     M(StartupSystemTablesThreadsActive, "Number of threads in the StartupSystemTables thread pool running a task.") \
+  169 |     M(StartupSystemTablesThreadsScheduled, "Number of queued or active jobs in the StartupSystemTables thread pool.") \
+  170 |     M(AggregatorThreads, "Number of threads in the Aggregator thread pool.") \
+  171 |     M(AggregatorThreadsActive, "Number of threads in the Aggregator thread pool running a task.") \
+  172 |     M(AggregatorThreadsScheduled, "Number of queued or active jobs in the Aggregator thread pool.") \
+  173 |     M(DDLWorkerThreads, "Number of threads in the DDLWorker thread pool for ON CLUSTER queries.") \
+  174 |     M(DDLWorkerThreadsActive, "Number of threads in the DDLWORKER thread pool for ON CLUSTER queries running a task.") \
+  175 |     M(DDLWorkerThreadsScheduled, "Number of queued or active jobs in the DDLWORKER thread pool for ON CLUSTER queries.") \
+  176 |     M(StorageDistributedThreads, "Number of threads in the StorageDistributed thread pool.") \
+  177 |     M(StorageDistributedThreadsActive, "Number of threads in the StorageDistributed thread pool running a task.") \
+  178 |     M(StorageDistributedThreadsScheduled, "Number of queued or active jobs in the StorageDistributed thread pool.") \
+  179 |     M(DistributedInsertThreads, "Number of threads used for INSERT into Distributed.") \
+  180 |     M(DistributedInsertThreadsActive, "Number of threads used for INSERT into Distributed running a task.") \
+  181 |     M(DistributedInsertThreadsScheduled, "Number of queued or active jobs used for INSERT into Distributed.") \
+  182 |     M(StorageS3Threads, "Number of threads in the StorageS3 thread pool.") \
+  183 |     M(StorageS3ThreadsActive, "Number of threads in the StorageS3 thread pool running a task.") \
+  184 |     M(StorageS3ThreadsScheduled, "Number of queued or active jobs in the StorageS3 thread pool.") \
+  185 |     M(ObjectStorageS3Threads, "Number of threads in the S3ObjectStorage thread pool.") \
+  186 |     M(ObjectStorageS3ThreadsActive, "Number of threads in the S3ObjectStorage thread pool running a task.") \
+  187 |     M(ObjectStorageS3ThreadsScheduled, "Number of queued or active jobs in the S3ObjectStorage thread pool.") \
+  188 |     M(StorageObjectStorageThreads, "Number of threads in the remote table engines thread pools.") \
+  189 |     M(StorageObjectStorageThreadsActive, "Number of threads in the remote table engines thread pool running a task.") \
+  190 |     M(StorageObjectStorageThreadsScheduled, "Number of queued or active jobs in remote table engines thread pool.") \
+  191 |     M(ObjectStorageAzureThreads, "Number of threads in the AzureObjectStorage thread pool.") \
+  192 |     M(ObjectStorageAzureThreadsActive, "Number of threads in the AzureObjectStorage thread pool running a task.") \
+  193 |     M(ObjectStorageAzureThreadsScheduled, "Number of queued or active jobs in the AzureObjectStorage thread pool.") \
+  194 |     M(BuildVectorSimilarityIndexThreads, "Number of threads in the build vector similarity index thread pool.") \
+  195 |     M(BuildVectorSimilarityIndexThreadsActive, "Number of threads in the build vector similarity index thread pool running a task.") \
+  196 |     M(BuildVectorSimilarityIndexThreadsScheduled, "Number of queued or active jobs in the build vector similarity index thread pool.") \
+  197 |     M(ObjectStorageQueueRegisteredServers, "Number of registered servers in StorageS3(Azure)Queue")\
+  198 |     M(IcebergCatalogThreads, "Number of threads in the IcebergCatalog thread pool.") \
+  199 |     M(IcebergCatalogThreadsActive, "Number of threads in the IcebergCatalog thread pool running a task.") \
+  200 |     M(IcebergCatalogThreadsScheduled, "Number of queued or active jobs in the IcebergCatalog thread pool.") \
+  201 |     M(ParallelWithQueryThreads, "Number of threads in the threadpool for processing PARALLEL WITH queries.") \
+  202 |     M(ParallelWithQueryActiveThreads, "Number of active threads in the threadpool for processing PARALLEL WITH queries.") \
+  203 |     M(ParallelWithQueryScheduledThreads, "Number of queued or active jobs in the threadpool for processing PARALLEL WITH queries.") \
+  204 |     \
+  205 |     M(DiskPlainRewritableAzureDirectoryMapSize, "Number of local-to-remote path entries in the 'plain_rewritable' in-memory map for AzureObjectStorage.") \
+  206 |     M(DiskPlainRewritableAzureFileCount, "Number of file entries in the 'plain_rewritable' in-memory map for AzureObjectStorage.") \
+  207 |     M(DiskPlainRewritableLocalDirectoryMapSize, "Number of local-to-remote path entries in the 'plain_rewritable' in-memory map for LocalObjectStorage.") \
+  208 |     M(DiskPlainRewritableLocalFileCount, "Number of file entries in the 'plain_rewritable' in-memory map for LocalObjectStorage.") \
+  209 |     M(DiskPlainRewritableS3DirectoryMapSize, "Number of local-to-remote path entries in the 'plain_rewritable' in-memory map for S3ObjectStorage.") \
+  210 |     M(DiskPlainRewritableS3FileCount, "Number of file entries in the 'plain_rewritable' in-memory map for S3ObjectStorage.") \
+  211 |     \
+  212 |     M(MergeTreeFetchPartitionThreads, "Number of threads for ALTER TABLE FETCH PARTITION") \
+  213 |     M(MergeTreeFetchPartitionThreadsActive, "Number of threads for ALTER TABLE FETCH PARTITION fetching part") \
+  214 |     M(MergeTreeFetchPartitionThreadsScheduled, "Number of queued or active part fetches in ALTER TABLE FETCH PARTITION") \
+  215 |     M(MergeTreePartsLoaderThreads, "Number of threads in the MergeTree parts loader thread pool.") \
+  216 |     M(MergeTreePartsLoaderThreadsActive, "Number of threads in the MergeTree parts loader thread pool running a task.") \
+  217 |     M(MergeTreePartsLoaderThreadsScheduled, "Number of queued or active jobs in the MergeTree parts loader thread pool.") \
+  218 |     M(MergeTreeOutdatedPartsLoaderThreads, "Number of threads in the threadpool for loading Outdated data parts.") \
+  219 |     M(MergeTreeOutdatedPartsLoaderThreadsActive, "Number of active threads in the threadpool for loading Outdated data parts.") \
+  220 |     M(MergeTreeOutdatedPartsLoaderThreadsScheduled, "Number of queued or active jobs in the threadpool for loading Outdated data parts.") \
+  221 |     M(MergeTreeUnexpectedPartsLoaderThreads, "Number of threads in the threadpool for loading Unexpected data parts.") \
+  222 |     M(MergeTreeUnexpectedPartsLoaderThreadsActive, "Number of active threads in the threadpool for loading Unexpected data parts.") \
+  223 |     M(MergeTreeUnexpectedPartsLoaderThreadsScheduled, "Number of queued or active jobs in the threadpool for loading Unexpected data parts.") \
+  224 |     M(MergeTreePartsCleanerThreads, "Number of threads in the MergeTree parts cleaner thread pool.") \
+  225 |     M(MergeTreePartsCleanerThreadsActive, "Number of threads in the MergeTree parts cleaner thread pool running a task.") \
+  226 |     M(MergeTreePartsCleanerThreadsScheduled, "Number of queued or active jobs in the MergeTree parts cleaner thread pool.") \
+  227 |     M(DatabaseReplicatedCreateTablesThreads, "Number of threads in the threadpool for table creation in DatabaseReplicated.") \
+  228 |     M(DatabaseReplicatedCreateTablesThreadsActive, "Number of active threads in the threadpool for table creation in DatabaseReplicated.") \
+  229 |     M(DatabaseReplicatedCreateTablesThreadsScheduled, "Number of queued or active jobs in the threadpool for table creation in DatabaseReplicated.") \
+  230 |     M(IDiskCopierThreads, "Number of threads for copying data between disks of different types.") \
+  231 |     M(IDiskCopierThreadsActive, "Number of threads for copying data between disks of different types running a task.") \
+  232 |     M(IDiskCopierThreadsScheduled, "Number of queued or active jobs for copying data between disks of different types.") \
+  233 |     M(SystemReplicasThreads, "Number of threads in the system.replicas thread pool.") \
+  234 |     M(SystemReplicasThreadsActive, "Number of threads in the system.replicas thread pool running a task.") \
+  235 |     M(SystemReplicasThreadsScheduled, "Number of queued or active jobs in the system.replicas thread pool.") \
+  236 |     M(RestartReplicaThreads, "Number of threads in the RESTART REPLICA thread pool.") \
+  237 |     M(RestartReplicaThreadsActive, "Number of threads in the RESTART REPLICA thread pool running a task.") \
+  238 |     M(RestartReplicaThreadsScheduled, "Number of queued or active jobs in the RESTART REPLICA thread pool.") \
+  239 |     M(QueryPipelineExecutorThreads, "Number of threads in the PipelineExecutor thread pool.") \
+  240 |     M(QueryPipelineExecutorThreadsActive, "Number of threads in the PipelineExecutor thread pool running a task.") \
+  241 |     M(QueryPipelineExecutorThreadsScheduled, "Number of queued or active jobs in the PipelineExecutor thread pool.") \
+  242 |     M(ParquetDecoderThreads, "Number of threads in the ParquetBlockInputFormat thread pool.") \
+  243 |     M(ParquetDecoderThreadsActive, "Number of threads in the ParquetBlockInputFormat thread pool running a task.") \
+  244 |     M(ParquetDecoderThreadsScheduled, "Number of queued or active jobs in the ParquetBlockInputFormat thread pool.") \
+  245 |     M(ParquetDecoderIOThreads, "Number of threads in the ParquetBlockInputFormat io thread pool.") \
+  246 |     M(ParquetDecoderIOThreadsActive, "Number of threads in the ParquetBlockInputFormat io thread pool running a task.") \
+  247 |     M(ParquetDecoderIOThreadsScheduled, "Number of queued or active jobs in the ParquetBlockInputFormat io thread pool.") \
+  248 |     M(ParquetEncoderThreads, "Number of threads in ParquetBlockOutputFormat thread pool.") \
+  249 |     M(ParquetEncoderThreadsActive, "Number of threads in ParquetBlockOutputFormat thread pool running a task.") \
+  250 |     M(ParquetEncoderThreadsScheduled, "Number of queued or active jobs in ParquetBlockOutputFormat thread pool.") \
+  251 |     M(MergeTreeSubcolumnsReaderThreads, "Number of threads in the thread pool used for subcolumns reading in MergeTree.") \
+  252 |     M(MergeTreeSubcolumnsReaderThreadsActive, "Number of threads in the thread pool used for subcolumns reading in MergeTree running a task.") \
+  253 |     M(MergeTreeSubcolumnsReaderThreadsScheduled, "Number of queued or active jobs in the thread pool used for subcolumns reading in MergeTree.") \
+  254 |     M(DWARFReaderThreads, "Number of threads in the DWARFBlockInputFormat thread pool.") \
+  255 |     M(DWARFReaderThreadsActive, "Number of threads in the DWARFBlockInputFormat thread pool running a task.") \
+  256 |     M(DWARFReaderThreadsScheduled, "Number of queued or active jobs in the DWARFBlockInputFormat thread pool.") \
+  257 |     M(OutdatedPartsLoadingThreads, "Number of threads in the threadpool for loading Outdated data parts.") \
+  258 |     M(OutdatedPartsLoadingThreadsActive, "Number of active threads in the threadpool for loading Outdated data parts.") \
+  259 |     M(OutdatedPartsLoadingThreadsScheduled, "Number of queued or active jobs in the threadpool for loading Outdated data parts.") \
+  260 |     M(PolygonDictionaryThreads, "Number of threads in the threadpool for polygon dictionaries.") \
+  261 |     M(PolygonDictionaryThreadsActive, "Number of active threads in the threadpool for polygon dictionaries.") \
+  262 |     M(PolygonDictionaryThreadsScheduled, "Number of queued or active jobs in the threadpool for polygon dictionaries.") \
+  263 |     M(DistributedBytesToInsert, "Number of pending bytes to process for asynchronous insertion into Distributed tables. Number of bytes for every shard is summed.") \
+  264 |     M(BrokenDistributedBytesToInsert, "Number of bytes for asynchronous insertion into Distributed tables that has been marked as broken. Number of bytes for every shard is summed.") \
+  265 |     M(DistributedFilesToInsert, "Number of pending files to process for asynchronous insertion into Distributed tables. Number of files for every shard is summed.") \
+  266 |     M(BrokenDistributedFilesToInsert, "Number of files for asynchronous insertion into Distributed tables that has been marked as broken. Number of files for every shard is summed.") \
+  267 |     M(TablesToDropQueueSize, "Number of dropped tables, that are waiting for background data removal.") \
+  268 |     M(MaxDDLEntryID, "Max processed DDL entry of DDLWorker.") \
+  269 |     M(MaxPushedDDLEntryID, "Max DDL entry of DDLWorker that pushed to zookeeper.") \
+  270 |     M(PartsTemporary, "The part is generating now, it is not in data_parts list.") \
+  271 |     M(PartsPreCommitted, "Deprecated. See PartsPreActive.") \
+  272 |     M(PartsCommitted, "Deprecated. See PartsActive.") \
+  273 |     M(PartsPreActive, "The part is in data_parts, but not used for SELECTs.") \
+  274 |     M(PartsActive, "Active data part, used by current and upcoming SELECTs.") \
+  275 |     M(AttachedDatabase, "Active databases.") \
+  276 |     M(AttachedTable, "Active tables.") \
+  277 |     M(AttachedReplicatedTable, "Active replicated tables.") \
+  278 |     M(AttachedView, "Active views.") \
+  279 |     M(AttachedDictionary, "Active dictionaries.") \
+  280 |     M(PartsOutdated, "Not active data part, but could be used by only current SELECTs, could be deleted after SELECTs finishes.") \
+  281 |     M(PartsDeleting, "Not active data part with identity refcounter, it is deleting right now by a cleaner.") \
+  282 |     M(PartsDeleteOnDestroy, "Part was moved to another disk and should be deleted in own destructor.") \
+  283 |     M(PartsWide, "Wide parts.") \
+  284 |     M(PartsCompact, "Compact parts.") \
+  285 |     M(MMappedFiles, "Total number of mmapped files.") \
+  286 |     M(MMappedFileBytes, "Sum size of mmapped file regions.") \
+  287 |     M(AsynchronousReadWait, "Number of threads waiting for asynchronous read.") \
+  288 |     M(PendingAsyncInsert, "Number of asynchronous inserts that are waiting for flush.") \
+  289 |     M(KafkaConsumers, "Number of active Kafka consumers") \
+  290 |     M(KafkaConsumersWithAssignment, "Number of active Kafka consumers which have some partitions assigned.") \
+  291 |     M(KafkaProducers, "Number of active Kafka producer created") \
+  292 |     M(KafkaLibrdkafkaThreads, "Number of active librdkafka threads") \
+  293 |     M(KafkaBackgroundReads, "Number of background reads currently working (populating materialized views from Kafka)") \
+  294 |     M(KafkaConsumersInUse, "Number of consumers which are currently used by direct or background reads") \
+  295 |     M(KafkaWrites, "Number of currently running inserts to Kafka") \
+  296 |     M(KafkaAssignedPartitions, "Number of partitions Kafka tables currently assigned to") \
+  297 |     M(FilesystemCacheReadBuffers, "Number of active cache buffers") \
+  298 |     M(CacheFileSegments, "Number of existing cache file segments") \
+  299 |     M(CacheDetachedFileSegments, "Number of existing detached cache file segments") \
+  300 |     M(FilesystemCacheSize, "Filesystem cache size in bytes") \
+  301 |     M(FilesystemCacheSizeLimit, "Filesystem cache size limit in bytes") \
+  302 |     M(FilesystemCacheElements, "Filesystem cache elements (file segments)") \
+  303 |     M(FilesystemCacheDownloadQueueElements, "Filesystem cache elements in download queue") \
+  304 |     M(FilesystemCacheDelayedCleanupElements, "Filesystem cache elements in background cleanup queue") \
+  305 |     M(FilesystemCacheHoldFileSegments, "Filesystem cache file segment which are currently hold as unreleasable") \
+  306 |     M(AsyncInsertCacheSize, "Number of async insert hash id in cache") \
+  307 |     M(IcebergMetadataFilesCacheSize, "Size of the iceberg metadata cache in bytes") \
+  308 |     M(VectorSimilarityIndexCacheSize, "Size of the vector similarity index cache in bytes") \
+  309 |     M(S3Requests, "S3 requests count") \
+  310 |     M(KeeperAliveConnections, "Number of alive connections") \
+  311 |     M(KeeperOutstandingRequests, "Number of outstanding requests") \
+  312 |     M(ThreadsInOvercommitTracker, "Number of waiting threads inside of OvercommitTracker") \
+  313 |     M(IOUringPendingEvents, "Number of io_uring SQEs waiting to be submitted") \
+  314 |     M(IOUringInFlightEvents, "Number of io_uring SQEs in flight") \
+  315 |     M(ReadTaskRequestsSent, "The current number of callback requests in flight from the remote server back to the initiator server to choose the read task (for s3Cluster table function and similar). Measured on the remote server side.") \
+  316 |     M(MergeTreeReadTaskRequestsSent, "The current number of callback requests in flight from the remote server back to the initiator server to choose the read task (for MergeTree tables). Measured on the remote server side.") \
+  317 |     M(MergeTreeAllRangesAnnouncementsSent, "The current number of announcement being sent in flight from the remote server to the initiator server about the set of data parts (for MergeTree tables). Measured on the remote server side.") \
+  318 |     M(CreatedTimersInQueryProfiler, "Number of Created thread local timers in QueryProfiler") \
+  319 |     M(ActiveTimersInQueryProfiler, "Number of Active thread local timers in QueryProfiler") \
+  320 |     M(RefreshableViews, "Number materialized views with periodic refreshing (REFRESH)") \
+  321 |     M(RefreshingViews, "Number of materialized views currently executing a refresh") \
+  322 |     M(StorageBufferFlushThreads, "Number of threads for background flushes in StorageBuffer") \
+  323 |     M(StorageBufferFlushThreadsActive, "Number of threads for background flushes in StorageBuffer running a task") \
+  324 |     M(StorageBufferFlushThreadsScheduled, "Number of queued or active threads for background flushes in StorageBuffer") \
+  325 |     M(SharedMergeTreeThreads, "Number of threads in the thread pools in internals of SharedMergeTree") \
+  326 |     M(SharedMergeTreeThreadsActive, "Number of threads in the thread pools in internals of SharedMergeTree running a task") \
+  327 |     M(SharedMergeTreeThreadsScheduled, "Number of queued or active threads in the thread pools in internals of SharedMergeTree") \
+  328 |     M(SharedMergeTreeFetch, "Number of fetches in progress") \
+  329 |     M(CacheWarmerBytesInProgress, "Total size of remote file segments waiting to be asynchronously loaded into filesystem cache.") \
+  330 |     M(DistrCacheOpenedConnections, "Number of open connections to Distributed Cache") \
+  331 |     M(DistrCacheUsedConnections, "Number of currently used connections to Distributed Cache") \
+  332 |     M(DistrCacheAllocatedConnections, "Number of currently allocated connections to Distributed Cache connection pool") \
+  333 |     M(DistrCacheBorrowedConnections, "Number of currently borrowed connections to Distributed Cache connection pool") \
+  334 |     M(DistrCacheReadRequests, "Number of executed Read requests to Distributed Cache") \
+  335 |     M(DistrCacheWriteRequests, "Number of executed Write requests to Distributed Cache") \
+  336 |     M(DistrCacheServerConnections, "Number of open connections to ClickHouse server from Distributed Cache") \
+  337 |     M(DistrCacheRegisteredServers, "Number of distributed cache registered servers") \
+  338 |     M(DistrCacheRegisteredServersCurrentAZ, "Number of distributed cache registered servers in current az") \
+  339 |     M(DistrCacheServerS3CachedClients, "Number of distributed cache S3 cached clients") \
+  340 |     M(DistrCacheServerRegistryConnections, "Number of active connections to ClickHouse server from Distributed Cache (not marked as cancelled because of limit)") \
+  341 |     \
+  342 |     M(SchedulerIOReadScheduled, "Number of IO reads are being scheduled currently") \
+  343 |     M(SchedulerIOWriteScheduled, "Number of IO writes are being scheduled currently") \
+  344 |     \
+  345 |     M(StorageConnectionsStored, "Total count of sessions stored in the session pool for storages") \
+  346 |     M(StorageConnectionsTotal, "Total count of all sessions: stored in the pool and actively used right now for storages") \
+  347 |     \
+  348 |     M(DiskConnectionsStored, "Total count of sessions stored in the session pool for disks") \
+  349 |     M(DiskConnectionsTotal, "Total count of all sessions: stored in the pool and actively used right now for disks") \
+  350 |     \
+  351 |     M(HTTPConnectionsStored, "Total count of sessions stored in the session pool for http hosts") \
+  352 |     M(HTTPConnectionsTotal, "Total count of all sessions: stored in the pool and actively used right now for http hosts") \
+  353 |     \
+  354 |     M(AddressesActive, "Total count of addresses which are used for creation connections with connection pools") \
+  355 |     M(AddressesBanned, "Total count of addresses which are banned as faulty for creation connections with connection pools")   \
+  356 |     \
+  357 |     M(FilteringMarksWithPrimaryKey, "Number of threads currently doing filtering of mark ranges by the primary key") \
+  358 |     M(FilteringMarksWithSecondaryKeys, "Number of threads currently doing filtering of mark ranges by secondary keys") \
+  359 |     \
+  360 |     M(ConcurrencyControlScheduled, "Total number of CPU slot requests are being scheduled currently") \
+  361 |     M(ConcurrencyControlAcquired, "Total number of acquired CPU slots") \
+  362 |     M(ConcurrencyControlAcquiredNonCompeting, "Total number of acquired CPU slots that are not considered competing (the first thread if fair_round_robin scheduler is in use)") \
+  363 |     M(ConcurrencyControlSoftLimit, "Value of soft limit on number of CPU slots") \
+  364 |     \
+  365 |     M(DiskS3NoSuchKeyErrors, "The number of `NoSuchKey` errors that occur when reading data from S3 cloud storage through ClickHouse disks.") \
+  366 |     \
+  367 |     M(SharedCatalogStateApplicationThreads, "Number of threads in the threadpool for state application in Shared Catalog.") \
+  368 |     M(SharedCatalogStateApplicationThreadsActive, "Number of active threads in the threadpool for state application in Shared Catalog.") \
+  369 |     M(SharedCatalogStateApplicationThreadsScheduled, "Number of queued or active jobs in the threadpool for state application in Shared Catalog.") \
+  370 |     \
+  371 |     M(SharedCatalogDropLocalThreads, "Number of threads in the threadpool for drop of local tables in Shared Catalog.") \
+  372 |     M(SharedCatalogDropLocalThreadsActive, "Number of active threads in the threadpool for drop of local tables in Shared Catalog.") \
+  373 |     M(SharedCatalogDropLocalThreadsScheduled, "Number of queued or active jobs in the threadpool for drop of local tables in Shared Catalog.") \
+  374 |     \
+  375 |     M(SharedCatalogDropZooKeeperThreads, "Number of threads in the threadpool for drop of object in ZooKeeper in Shared Catalog.") \
+  376 |     M(SharedCatalogDropZooKeeperThreadsActive, "Number of active threads in the threadpool for drop of object in ZooKeeper in Shared Catalog.") \
+  377 |     M(SharedCatalogDropZooKeeperThreadsScheduled, "Number of queued or active jobs in the threadpool for drop of object in ZooKeeper in Shared Catalog.") \
+  378 |     \
+  379 |     M(CoordinatedMergesCoordinatorRunningMerges, "Number of running merges visible for merge coordinator.") \
+  380 |     M(CoordinatedMergesCoordinatorAssignedMerges, "Number of assigned merges in merge coordinator state.") \
+  381 |     M(CoordinatedMergesWorkerAssignedMerges, "Number of assigned merges in merge worker state.") \
+  382 |     \
+  383 |     M(SharedDatabaseCatalogTablesInLocalDropDetachQueue, "Number of tables in the queue for local drop or detach in Shared Catalog.") \
+  384 |     \
+  385 |     M(SharedCatalogDropDetachLocalTablesErrors, "Number of errors that occurred when attempting to drop or detach local tables in Shared Catalog.") \
+  386 |     \
+  387 |     M(MetadataFromKeeperCacheObjects, "Number of objects in disk metadata cache.") \
+  388 |     \
+  389 |     M(LicenseRemainingSeconds, "Remaining seconds of the license validity period.") \
+  390 |     \
+  391 |     M(StartupScriptsExecutionState, "State of startup scripts execution: 0 = not finished, 1 = success, 2 = failure.") \
+  392 |     \
+  393 |     M(IsServerShuttingDown, "Indicates if the server is shutting down: 0 = no, 1 = yes") \
+  394 |     \
+  395 |     M(TotalMergeFailures, "Number of all failed merges since startup, including the ones that were aborted") \
+  396 |     M(NonAbortedMergeFailures, "Number of failed merges since startup, excluding the merges that were aborted") \
+  397 |     M(StatelessWorkerThreads, "Number of threads in the stateless worker thread pool.") \
+  398 |     M(StatelessWorkerThreadsActive, "Number of threads in the stateless worker thread pool running a task.") \
+  399 |     M(StatelessWorkerThreadsScheduled, "Number of queued or active jobs in the stateless worker thread pool.") \
+  400 |     M(ReadonlyDisks, "How many disks are marked as readonly by disk check thread(if enabled)") \
+  401 |     M(BrokenDisks, "How many disks are marked as broken by disk check thread(if enabled)") \
+  402 | 
+  403 | #ifdef APPLY_FOR_EXTERNAL_METRICS
+  404 |     #define APPLY_FOR_METRICS(M) APPLY_FOR_BUILTIN_METRICS(M) APPLY_FOR_EXTERNAL_METRICS(M)
+  405 | #else
+  406 |     #define APPLY_FOR_METRICS(M) APPLY_FOR_BUILTIN_METRICS(M)
+  407 | #endif
+  408 | 
+  409 | 
+  410 | namespace CurrentMetrics
+  411 | {
+  412 |     #define M(NAME, DOCUMENTATION) extern const Metric NAME = Metric(__COUNTER__);
+  413 |         APPLY_FOR_METRICS(M)
+  414 |     #undef M
+  415 |     constexpr Metric END = Metric(__COUNTER__);
+  416 | 
+  417 |     std::atomic<Value> values[END] {};    /// Global variable, initialized by zeros.
+  418 | 
+  419 |     const char * getName(Metric event)
+  420 |     {
+  421 |         static const char * strings[] =
+  422 |         {
+  423 |         #define M(NAME, DOCUMENTATION) #NAME,
+  424 |             APPLY_FOR_METRICS(M)
+  425 |         #undef M
+  426 |         };
+  427 | 
+  428 |         return strings[event];
+  429 |     }
+  430 | 
+  431 |     const char * getDocumentation(Metric event)
+  432 |     {
+  433 |         static const char * strings[] =
+  434 |         {
+  435 |         #define M(NAME, DOCUMENTATION) DOCUMENTATION,
+  436 |             APPLY_FOR_METRICS(M)
+  437 |         #undef M
+  438 |         };
+  439 | 
+  440 |         return strings[event];
+  441 |     }
+  442 | 
+  443 |     Metric end() { return END; }
+  444 | }
+  445 | 
+  446 | #undef APPLY_FOR_METRICS
+```
+
+### File: `src/Disks/DiskLocal.cpp` (at f9d51faa7cba)
+```
+    1 | #include "DiskLocal.h"
+    2 | #include <Common/Throttler_fwd.h>
+    3 | #include <Common/createHardLink.h>
+    4 | #include "DiskFactory.h"
+    5 | 
+    6 | #include <Disks/LocalDirectorySyncGuard.h>
+    7 | #include <Interpreters/Context.h>
+    8 | #include <Common/filesystemHelpers.h>
+    9 | #include <Common/quoteString.h>
+   10 | #include <Common/atomicRename.h>
+   11 | #include <Common/formatReadable.h>
+   12 | #include <Disks/IO/createReadBufferFromFileBase.h>
+   13 | #include <Disks/loadLocalDiskConfig.h>
+   14 | #include <Disks/TemporaryFileOnDisk.h>
+   15 | 
+   16 | #include <filesystem>
+   17 | #include <system_error>
+   18 | #include <fcntl.h>
+   19 | #include <unistd.h>
+   20 | #include <sys/stat.h>
+   21 | 
+   22 | #include <Disks/IO/WriteBufferFromTemporaryFile.h>
+   23 | 
+   24 | #include <Common/randomSeed.h>
+   25 | #include <IO/ReadHelpers.h>
+   26 | #include <IO/WriteHelpers.h>
+   27 | #include <pcg_random.hpp>
+   28 | #include <Common/logger_useful.h>
+   29 | 
+   30 | 
+   31 | namespace CurrentMetrics
+   32 | {
+   33 |     extern const Metric DiskSpaceReservedForMerge;
+   34 | }
+   35 | 
+   36 | namespace DB
+   37 | {
+   38 | 
+   39 | namespace ErrorCodes
+   40 | {
+   41 |     extern const int UNKNOWN_ELEMENT_IN_CONFIG;
+   42 |     extern const int PATH_ACCESS_DENIED;
+   43 |     extern const int LOGICAL_ERROR;
+   44 |     extern const int CANNOT_TRUNCATE_FILE;
+   45 |     extern const int CANNOT_UNLINK;
+   46 |     extern const int CANNOT_RMDIR;
+   47 |     extern const int BAD_ARGUMENTS;
+   48 |     extern const int CANNOT_STAT;
+   49 | }
+   50 | 
+   51 | std::mutex DiskLocal::reservation_mutex;
+   52 | 
+   53 | 
+   54 | using DiskLocalPtr = std::shared_ptr<DiskLocal>;
+   55 | 
+   56 | std::optional<size_t> fileSizeSafe(const fs::path & path)
+   57 | {
+   58 |     std::error_code ec;
+   59 | 
+   60 |     size_t size = fs::file_size(path, ec);
+   61 |     if (!ec)
+   62 |         return size;
+   63 | 
+   64 |     if (ec == std::errc::no_such_file_or_directory)
+   65 |         return std::nullopt;
+   66 |     if (ec == std::errc::operation_not_supported)
+   67 |         return std::nullopt;
+   68 | 
+   69 |     throw fs::filesystem_error("DiskLocal", path, ec);
+   70 | }
+   71 | 
+   72 | class DiskLocalReservation : public IReservation
+   73 | {
+   74 | public:
+   75 |     DiskLocalReservation(const DiskLocalPtr & disk_, UInt64 size_, UInt64 unreserved_space_)
+   76 |         : disk(disk_)
+   77 |         , size(size_)
+   78 |         , unreserved_space(unreserved_space_)
+   79 |         , metric_increment(CurrentMetrics::DiskSpaceReservedForMerge, size_)
+   80 |     {}
+   81 | 
+   82 |     UInt64 getSize() const override { return size; }
+   83 |     std::optional<UInt64> getUnreservedSpace() const override { return unreserved_space; }
+   84 | 
+   85 |     DiskPtr getDisk(size_t i) const override
+   86 |     {
+   87 |         if (i != 0)
+   88 |             throw Exception(ErrorCodes::LOGICAL_ERROR, "Can't use i != 0 with single disk reservation. It's a bug");
+   89 |         return disk;
+   90 |     }
+   91 | 
+   92 |     Disks getDisks() const override { return {disk}; }
+   93 | 
+   94 |     void update(UInt64 new_size) override
+   95 |     {
+   96 |         std::lock_guard lock(DiskLocal::reservation_mutex);
+   97 |         disk->reserved_bytes -= size;
+   98 |         size = new_size;
+   99 |         disk->reserved_bytes += size;
+  100 |     }
+  101 | 
+  102 |     ~DiskLocalReservation() override
+  103 |     {
+  104 |         try
+  105 |         {
+  106 |             std::lock_guard lock(DiskLocal::reservation_mutex);
+  107 |             if (disk->reserved_bytes < size)
+  108 |             {
+  109 |                 disk->reserved_bytes = 0;
+  110 |                 LOG_ERROR(getLogger("DiskLocal"), "Unbalanced reservations size for disk '{}'.", disk->getName());
+  111 |             }
+  112 |             else
+  113 |             {
+  114 |                 disk->reserved_bytes -= size;
+  115 |             }
+  116 | 
+  117 |             if (disk->reservation_count == 0)
+  118 |                 LOG_ERROR(getLogger("DiskLocal"), "Unbalanced reservation count for disk '{}'.", disk->getName());
+  119 |             else
+  120 |                 --disk->reservation_count;
+  121 |         }
+  122 |         catch (...)
+  123 |         {
+  124 |             tryLogCurrentException(__PRETTY_FUNCTION__);
+  125 |         }
+  126 |     }
+  127 | 
+  128 | private:
+  129 |     DiskLocalPtr disk;
+  130 |     UInt64 size;
+  131 |     UInt64 unreserved_space;
+  132 |     CurrentMetrics::Increment metric_increment;
+  133 | };
+  134 | 
+  135 | 
+  136 | class DiskLocalDirectoryIterator final : public IDirectoryIterator
+  137 | {
+  138 | public:
+  139 |     DiskLocalDirectoryIterator() = default;
+  140 |     DiskLocalDirectoryIterator(const String & disk_path_, const String & dir_path_)
+  141 |         : dir_path(dir_path_), entry(fs::path(disk_path_) / dir_path_)
+  142 |     {
+  143 |     }
+  144 | 
+  145 |     void next() override { ++entry; }
+  146 | 
+  147 |     bool isValid() const override { return entry != fs::directory_iterator(); }
+  148 | 
+  149 |     String path() const override
+  150 |     {
+  151 |         if (entry->is_directory())
+  152 |             return dir_path / entry->path().filename() / "";
+  153 |         return dir_path / entry->path().filename();
+  154 |     }
+  155 | 
+  156 |     String name() const override { return entry->path().filename(); }
+  157 | 
+  158 | private:
+  159 |     fs::path dir_path;
+  160 |     fs::directory_iterator entry;
+  161 | };
+  162 | 
+  163 | 
+  164 | ReservationPtr DiskLocal::reserve(UInt64 bytes)
+  165 | {
+  166 |     auto unreserved_space = tryReserve(bytes);
+  167 |     if (!unreserved_space.has_value())
+  168 |         return {};
+  169 |     return std::make_unique<DiskLocalReservation>(
+  170 |         std::static_pointer_cast<DiskLocal>(shared_from_this()),
+  171 |         bytes, unreserved_space.value());
+  172 | }
+  173 | 
+  174 | std::optional<UInt64> DiskLocal::tryReserve(UInt64 bytes)
+  175 | {
+  176 |     std::lock_guard lock(DiskLocal::reservation_mutex);
+  177 | 
+  178 |     auto available_space = getAvailableSpace();
+  179 | 
+  180 |     UInt64 unreserved_space = available_space
+  181 |         ? *available_space - std::min(*available_space, reserved_bytes)
+  182 |         : std::numeric_limits<UInt64>::max();
+  183 | 
+  184 |     if (bytes == 0)
+  185 |     {
+  186 |         LOG_TRACE(logger, "Reserved 0 bytes on local disk {}", backQuote(name));
+  187 |         ++reservation_count;
+  188 |         return {unreserved_space};
+  189 |     }
+  190 | 
+  191 |     if (unreserved_space >= bytes)
+  192 |     {
+  193 |         if (available_space)
+  194 |         {
+  195 |             LOG_TRACE(
+  196 |                 logger,
+  197 |                 "Reserved {} on local disk {}, having unreserved {}.",
+  198 |                 ReadableSize(bytes),
+  199 |                 backQuote(name),
+  200 |                 ReadableSize(unreserved_space));
+  201 |         }
+  202 |         else
+  203 |         {
+  204 |             LOG_TRACE(
+  205 |                 logger,
+  206 |                 "Reserved {} on local disk {}.",
+  207 |                 ReadableSize(bytes),
+  208 |                 backQuote(name));
+  209 |         }
+  210 | 
+  211 |         ++reservation_count;
+  212 |         reserved_bytes += bytes;
+  213 |         return {unreserved_space - bytes};
+  214 |     }
+  215 | 
+  216 |     LOG_TRACE(logger, "Could not reserve {} on local disk {}. Not enough unreserved space", ReadableSize(bytes), backQuote(name));
+  217 | 
+  218 | 
+  219 |     return {};
+  220 | }
+  221 | 
+  222 | static UInt64 getTotalSpaceByName(const String & name, const String & disk_path, UInt64 keep_free_space_bytes)
+  223 | {
+  224 |     struct statvfs fs;
+  225 |     if (name == "default") /// for default disk we get space from path/data/
+  226 |         fs = getStatVFS((fs::path(disk_path) / "data" / "").string());
+  227 |     else
+  228 |         fs = getStatVFS(disk_path);
+  229 |     UInt64 total_size = fs.f_blocks * fs.f_frsize;
+  230 |     if (total_size < keep_free_space_bytes)
+  231 |         return 0;
+  232 |     return total_size - keep_free_space_bytes;
+  233 | }
+  234 | 
+  235 | std::optional<UInt64> DiskLocal::getTotalSpace() const
+  236 | {
+  237 |     if (broken || readonly)
+  238 |         return 0;
+  239 |     return getTotalSpaceByName(name, disk_path, keep_free_space_bytes);
+  240 | }
+  241 | 
+  242 | std::optional<UInt64> DiskLocal::getAvailableSpace() const
+  243 | {
+  244 |     if (broken || readonly)
+  245 |         return 0;
+  246 |     /// we use f_bavail, because part of b_free space is
+  247 |     /// available for superuser only and for system purposes
+  248 |     struct statvfs fs;
+  249 |     if (name == "default") /// for default disk we get space from path/data/
+  250 |         fs = getStatVFS((fs::path(disk_path) / "data" / "").string());
+  251 |     else
+  252 |         fs = getStatVFS(disk_path);
+  253 |     UInt64 total_size = fs.f_bavail * fs.f_frsize;
+  254 |     if (total_size < keep_free_space_bytes)
+  255 |         return 0;
+  256 |     return total_size - keep_free_space_bytes;
+  257 | }
+  258 | 
+  259 | std::optional<UInt64> DiskLocal::getUnreservedSpace() const
+  260 | {
+  261 |     std::lock_guard lock(DiskLocal::reservation_mutex);
+  262 |     auto available_space = *getAvailableSpace();
+  263 |     available_space -= std::min(available_space, reserved_bytes);
+  264 |     return available_space;
+  265 | }
+  266 | 
+  267 | bool DiskLocal::existsFileOrDirectory(const String & path) const
+  268 | {
+  269 |     return fs::exists(fs::path(disk_path) / path);
+  270 | }
+  271 | 
+  272 | bool DiskLocal::existsFile(const String & path) const
+  273 | {
+  274 |     return fs::is_regular_file(fs::path(disk_path) / path);
+  275 | }
+  276 | 
+  277 | bool DiskLocal::existsDirectory(const String & path) const
+  278 | {
+  279 |     return fs::is_directory(fs::path(disk_path) / path);
+  280 | }
+  281 | 
+  282 | size_t DiskLocal::getFileSize(const String & path) const
+  283 | {
+  284 |     return fs::file_size(fs::path(disk_path) / path);
+  285 | }
+  286 | 
+  287 | void DiskLocal::createDirectory(const String & path)
+  288 | {
+  289 |     fs::create_directory(fs::path(disk_path) / path);
+  290 | }
+  291 | 
+  292 | void DiskLocal::createDirectories(const String & path)
+  293 | {
+  294 |     fs::create_directories(fs::path(disk_path) / path);
+  295 | }
+  296 | 
+  297 | void DiskLocal::clearDirectory(const String & path)
+  298 | {
+  299 |     for (const auto & entry : fs::directory_iterator(fs::path(disk_path) / path))
+  300 |         (void)fs::remove(entry.path());
+  301 | }
+  302 | 
+  303 | void DiskLocal::moveDirectory(const String & from_path, const String & to_path)
+  304 | {
+  305 |     fs::rename(fs::path(disk_path) / from_path, fs::path(disk_path) / to_path);
+  306 | }
+  307 | 
+  308 | DirectoryIteratorPtr DiskLocal::iterateDirectory(const String & path) const
+  309 | {
+  310 |     fs::path meta_path = fs::path(disk_path) / path;
+  311 |     if (!broken && fs::exists(meta_path) && fs::is_directory(meta_path))
+  312 |         return std::make_unique<DiskLocalDirectoryIterator>(disk_path, path);
+  313 |     return std::make_unique<DiskLocalDirectoryIterator>();
+  314 | }
+  315 | 
+  316 | void DiskLocal::moveFile(const String & from_path, const String & to_path)
+  317 | {
+  318 |     renameNoReplace(fs::path(disk_path) / from_path, fs::path(disk_path) / to_path);
+  319 | }
+  320 | 
+  321 | void DiskLocal::replaceFile(const String & from_path, const String & to_path)
+  322 | {
+  323 |     fs::path from_file = fs::path(disk_path) / from_path;
+  324 |     fs::path to_file = fs::path(disk_path) / to_path;
+  325 |     fs::create_directories(to_file.parent_path());
+  326 |     fs::rename(from_file, to_file);
+  327 | }
+  328 | 
+  329 | void DiskLocal::renameExchange(const std::string & old_path, const std::string & new_path)
+  330 | {
+  331 |     DB::renameExchange(fs::path(disk_path) / old_path, fs::path(disk_path) / new_path);
+  332 | }
+  333 | 
+  334 | bool DiskLocal::renameExchangeIfSupported(const std::string & old_path, const std::string & new_path)
+  335 | {
+  336 |     return DB::renameExchangeIfSupported(fs::path(disk_path) / old_path, fs::path(disk_path) / new_path);
+  337 | }
+  338 | 
+  339 | std::unique_ptr<ReadBufferFromFileBase> DiskLocal::readFile(const String & path, const ReadSettings & settings, std::optional<size_t> read_hint, std::optional<size_t> file_size) const
+  340 | {
+  341 |     if (!file_size.has_value())
+  342 |         file_size = fileSizeSafe(fs::path(disk_path) / path);
+  343 |     return createReadBufferFromFileBase(fs::path(disk_path) / path, settings, read_hint, file_size);
+  344 | }
+  345 | 
+  346 | std::unique_ptr<WriteBufferFromFileBase>
+  347 | DiskLocal::writeFile(const String & path, size_t buf_size, WriteMode mode, const WriteSettings & settings)
+  348 | {
+  349 |     int flags = (mode == WriteMode::Append) ? (O_APPEND | O_CREAT | O_WRONLY) : -1;
+  350 |     return std::make_unique<WriteBufferFromFile>(
+  351 |         fs::path(disk_path) / path,
+  352 |         buf_size,
+  353 |         flags,
+  354 |         settings.local_throttler,
+  355 |         0666,
+  356 |         nullptr,
+  357 |         0,
+  358 |         settings.use_adaptive_write_buffer,
+  359 |         settings.adaptive_write_buffer_initial_size);
+  360 | }
+  361 | 
+  362 | std::vector<String> DiskLocal::getBlobPath(const String & path) const
+  363 | {
+  364 |     auto fs_path = fs::path(disk_path) / path;
+  365 |     return {fs_path};
+  366 | }
+  367 | 
+  368 | void DiskLocal::writeFileUsingBlobWritingFunction(const String & path, WriteMode mode, WriteBlobFunction && write_blob_function)
+  369 | {
+  370 |     auto fs_path = fs::path(disk_path) / path;
+  371 |     std::move(write_blob_function)({fs_path}, mode, {});
+  372 | }
+  373 | 
+  374 | void DiskLocal::removeFile(const String & path)
+  375 | {
+  376 |     auto fs_path = fs::path(disk_path) / path;
+  377 |     if (0 != unlink(fs_path.c_str()))
+  378 |         ErrnoException::throwFromPath(ErrorCodes::CANNOT_UNLINK, fs_path, "Cannot unlink file {}", fs_path);
+  379 | }
+  380 | 
+  381 | void DiskLocal::removeFileIfExists(const String & path)
+  382 | {
+  383 |     auto fs_path = fs::path(disk_path) / path;
+  384 |     if (0 != unlink(fs_path.c_str()))
+  385 |     {
+  386 |         if (errno != ENOENT)
+  387 |             ErrnoException::throwFromPath(ErrorCodes::CANNOT_UNLINK, fs_path, "Cannot unlink file {}", fs_path);
+  388 |     }
+  389 | }
+  390 | 
+  391 | void DiskLocal::removeDirectory(const String & path)
+  392 | {
+  393 |     auto fs_path = fs::path(disk_path) / path;
+  394 |     if (0 != rmdir(fs_path.c_str()))
+  395 |         ErrnoException::throwFromPath(ErrorCodes::CANNOT_RMDIR, fs_path, "Cannot remove directory {}", fs_path);
+  396 | }
+  397 | 
+  398 | void DiskLocal::removeDirectoryIfExists(const String & path)
+  399 | {
+  400 |     auto fs_path = fs::path(disk_path) / path;
+  401 |     if (0 != rmdir(fs_path.c_str()))
+  402 |         if (errno != ENOENT)
+  403 |             ErrnoException::throwFromPath(ErrorCodes::CANNOT_RMDIR, fs_path, "Cannot remove directory {}", fs_path);
+  404 | }
+  405 | 
+  406 | void DiskLocal::removeRecursive(const String & path)
+  407 | {
+  408 |     (void)fs::remove_all(fs::path(disk_path) / path);
+  409 | }
+  410 | 
+  411 | void DiskLocal::listFiles(const String & path, std::vector<String> & file_names) const
+  412 | {
+  413 |     file_names.clear();
+  414 |     for (const auto & entry : fs::directory_iterator(fs::path(disk_path) / path))
+  415 |         file_names.emplace_back(entry.path().filename());
+  416 | }
+  417 | 
+  418 | void DiskLocal::setLastModified(const String & path, const Poco::Timestamp & timestamp)
+  419 | {
+  420 |     FS::setModificationTime(fs::path(disk_path) / path, timestamp.epochTime());
+  421 | }
+  422 | 
+  423 | Poco::Timestamp DiskLocal::getLastModified(const String & path) const
+  424 | {
+  425 |     return FS::getModificationTimestamp(fs::path(disk_path) / path);
+  426 | }
+  427 | 
+  428 | time_t DiskLocal::getLastChanged(const String & path) const
+  429 | {
+  430 |     return FS::getChangeTime(fs::path(disk_path) / path);
+  431 | }
+  432 | 
+  433 | void DiskLocal::createHardLink(const String & src_path, const String & dst_path)
+  434 | {
+  435 |     DB::createHardLink(fs::path(disk_path) / src_path, fs::path(disk_path) / dst_path);
+  436 | }
+  437 | 
+  438 | bool DiskLocal::isSymlink(const String & path) const
+  439 | {
+  440 |     return FS::isSymlink(fs::path(disk_path) / path);
+  441 | }
+  442 | 
+  443 | bool DiskLocal::isSymlinkNoThrow(const String & path) const
+  444 | {
+  445 |     return FS::isSymlinkNoThrow(fs::path(disk_path) / path);
+  446 | }
+  447 | 
+  448 | void DiskLocal::createDirectorySymlink(const String & target, const String & link)
+  449 | {
+  450 |     auto link_path_inside_disk = fs::path(disk_path) / link;
+  451 |     /// Symlinks will be relative.
+  452 |     fs::create_directory_symlink(fs::proximate(link_path_inside_disk.parent_path() / target, link_path_inside_disk.parent_path()), link_path_inside_disk);
+  453 | }
+  454 | 
+  455 | String DiskLocal::readSymlink(const fs::path & path) const
+  456 | {
+  457 |     return FS::readSymlink(fs::path(disk_path) / path);
+  458 | }
+  459 | 
+  460 | bool DiskLocal::equivalent(const String & p1, const String & p2) const
+  461 | {
+  462 |     return fs::equivalent(fs::path(disk_path) / p1, fs::path(disk_path) / p2);
+  463 | }
+  464 | 
+  465 | bool DiskLocal::equivalentNoThrow(const String & p1, const String & p2) const
+  466 | {
+  467 |     std::error_code ec;
+  468 |     return fs::equivalent(fs::path(disk_path) / p1, fs::path(disk_path) / p2, ec);
+  469 | }
+  470 | 
+  471 | void DiskLocal::truncateFile(const String & path, size_t size)
+  472 | {
+  473 |     int res = truncate((fs::path(disk_path) / path).string().data(), size);
+  474 |     if (-1 == res)
+  475 |         ErrnoException::throwFromPath(ErrorCodes::CANNOT_TRUNCATE_FILE, path, "Cannot truncate {}", path);
+  476 | }
+  477 | 
+  478 | void DiskLocal::createFile(const String & path)
+  479 | {
+  480 |     FS::createFile(fs::path(disk_path) / path);
+  481 | }
+  482 | 
+  483 | void DiskLocal::setReadOnly(const String & path)
+  484 | {
+  485 |     fs::permissions(fs::path(disk_path) / path,
+  486 |                     fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
+  487 |                     fs::perm_options::remove);
+  488 | }
+  489 | 
+  490 | bool inline isSameDiskType(const IDisk & one, const IDisk & another)
+  491 | {
+  492 |     return typeid(one) == typeid(another);
+  493 | }
+  494 | 
+  495 | void DiskLocal::copyDirectoryContent(
+  496 |     const String & from_dir,
+  497 |     const std::shared_ptr<IDisk> & to_disk,
+  498 |     const String & to_dir,
+  499 |     const ReadSettings & read_settings,
+  500 |     const WriteSettings & write_settings,
+  501 |     const std::function<void()> & cancellation_hook)
+  502 | {
+  503 |     /// If throttling was configured we cannot use copying directly.
+  504 |     if (isSameDiskType(*this, *to_disk) && !read_settings.local_throttler && !write_settings.local_throttler)
+  505 |         fs::copy(fs::path(disk_path) / from_dir, fs::path(to_disk->getPath()) / to_dir, fs::copy_options::recursive | fs::copy_options::overwrite_existing); /// Use more optimal way.
+  506 |     else
+  507 |         IDisk::copyDirectoryContent(from_dir, to_disk, to_dir, read_settings, write_settings, cancellation_hook);
+  508 | }
+  509 | 
+  510 | SyncGuardPtr DiskLocal::getDirectorySyncGuard(const String & path) const
+  511 | {
+  512 |     return std::make_unique<LocalDirectorySyncGuard>(fs::path(disk_path) / path);
+  513 | }
+  514 | 
+  515 | 
+  516 | void DiskLocal::applyNewSettings(const Poco::Util::AbstractConfiguration & config, ContextPtr context, const String & config_prefix, const DisksMap & disk_map)
+  517 | {
+  518 |     String new_disk_path;
+  519 |     UInt64 new_keep_free_space_bytes;
+  520 | 
+  521 |     loadDiskLocalConfig(name, config, config_prefix, context, new_disk_path, new_keep_free_space_bytes);
+  522 | 
+  523 |     if (disk_path != new_disk_path)
+  524 |         throw Exception(ErrorCodes::UNKNOWN_ELEMENT_IN_CONFIG, "Disk path can't be updated from config {}", name);
+  525 | 
+  526 |     if (keep_free_space_bytes != new_keep_free_space_bytes)
+  527 |         keep_free_space_bytes = new_keep_free_space_bytes;
+  528 | 
+  529 |     IDisk::applyNewSettings(config, context, config_prefix, disk_map);
+  530 | }
+  531 | 
+  532 | DiskLocal::DiskLocal(const String & name_, const String & path_, UInt64 keep_free_space_bytes_,
+  533 |                      const Poco::Util::AbstractConfiguration & config, const String & config_prefix)
+  534 |     : IDisk(name_, config, config_prefix)
+  535 |     , disk_path(path_)
+  536 |     , keep_free_space_bytes(keep_free_space_bytes_)
+  537 |     , logger(getLogger(fmt::format("DiskLocal({})", name_)))
+  538 |     , data_source_description(getLocalDataSourceDescription(disk_path))
+  539 | {
+  540 | }
+  541 | 
+  542 | DiskLocal::DiskLocal(
+  543 |     const String & name_, const String & path_, UInt64 keep_free_space_bytes_, ContextPtr context,
+  544 |     const Poco::Util::AbstractConfiguration & config, const String & config_prefix)
+  545 |     : DiskLocal(name_, path_, keep_free_space_bytes_, config, config_prefix)
+  546 | {
+  547 |     auto local_disk_check_period_ms = config.getUInt("local_disk_check_period_ms", 0);
+  548 |     if (local_disk_check_period_ms > 0)
+  549 |         disk_checker = std::make_unique<DiskLocalCheckThread>(this, context, local_disk_check_period_ms);
+  550 | }
+  551 | 
+  552 | DiskLocal::DiskLocal(const String & name_, const String & path_)
+  553 |     : IDisk(name_)
+  554 |     , disk_path(path_)
+  555 |     , keep_free_space_bytes(0)
+  556 |     , logger(getLogger("DiskLocal"))
+  557 |     , data_source_description(getLocalDataSourceDescription(disk_path))
+  558 | {
+  559 | }
+  560 | 
+  561 | DataSourceDescription DiskLocal::getDataSourceDescription() const
+  562 | {
+  563 |     return data_source_description;
+  564 | }
+  565 | 
+  566 | DataSourceDescription DiskLocal::getLocalDataSourceDescription(const String & path)
+  567 | {
+  568 |     DataSourceDescription res;
+  569 |     res.type = DataSourceType::Local;
+  570 | 
+  571 |     if (auto block_device_id = tryGetBlockDeviceId(path); block_device_id.has_value())
+  572 |         res.description = *block_device_id;
+  573 |     else
+  574 |         res.description = path;
+  575 |     res.is_encrypted = false;
+  576 |     res.is_cached = false;
+  577 |     return res;
+  578 | }
+  579 | 
+  580 | void DiskLocal::shutdown()
+  581 | {
+  582 |     if (disk_checker)
+  583 |         disk_checker->shutdown();
+  584 | }
+  585 | 
+  586 | std::optional<UInt32> DiskLocal::readDiskCheckerMagicNumber() const noexcept
+  587 | try
+  588 | {
+  589 |     ReadSettings read_settings;
+  590 |     /// Proper disk read checking requires direct io
+  591 |     read_settings.direct_io_threshold = 1;
+  592 |     auto buf = readFile(disk_checker_path, read_settings, {}, {});
+  593 |     UInt32 magic_number;
+  594 |     readIntBinary(magic_number, *buf);
+  595 |     if (buf->eof())
+  596 |         return magic_number;
+  597 |     LOG_WARNING(logger, "The size of disk check magic number is more than 4 bytes. Mark it as read failure");
+  598 |     return {};
+  599 | }
+  600 | catch (...)
+  601 | {
+  602 |     tryLogCurrentException(logger, fmt::format("Cannot read correct disk check magic number from from {}{}", disk_path, disk_checker_path));
+  603 |     return {};
+  604 | }
+  605 | 
+  606 | bool DiskLocal::canRead() const noexcept
+  607 | try
+  608 | {
+  609 |     if (FS::canRead(fs::path(disk_path) / disk_checker_path))
+  610 |     {
+  611 |         auto magic_number = readDiskCheckerMagicNumber();
+  612 |         if (magic_number && *magic_number == disk_checker_magic_number)
+  613 |             return true;
+  614 |     }
+  615 |     return false;
+  616 | }
+  617 | catch (...)
+  618 | {
+  619 |     LOG_WARNING(logger, "Cannot achieve read over the disk directory: {}", disk_path);
+  620 |     return false;
+  621 | }
+  622 | 
+  623 | struct DiskWriteCheckData
+  624 | {
+  625 |     constexpr static size_t PAGE_SIZE_IN_BYTES = 4096;
+  626 |     char data[PAGE_SIZE_IN_BYTES]{};
+  627 |     DiskWriteCheckData()
+  628 |     {
+  629 |         static const char * magic_string = "ClickHouse disk local write check";
+  630 |         static size_t magic_string_len = strlen(magic_string);
+  631 |         memcpy(data, magic_string, magic_string_len);
+  632 |         memcpy(data + PAGE_SIZE_IN_BYTES - magic_string_len, magic_string, magic_string_len);
+  633 |     }
+  634 | };
+  635 | 
+  636 | bool DiskLocal::canWrite() noexcept
+  637 | try
+  638 | {
+  639 |     static DiskWriteCheckData data;
+  640 |     {
+  641 |         auto disk_ptr = std::static_pointer_cast<DiskLocal>(shared_from_this());
+  642 |         auto tmp_file = std::make_unique<TemporaryFileOnDisk>(disk_ptr);
+  643 |         auto buf = std::make_unique<WriteBufferFromTemporaryFile>(std::move(tmp_file));
+  644 |         buf->write(data.data, DiskWriteCheckData::PAGE_SIZE_IN_BYTES);
+  645 |         buf->finalize();
+  646 |         buf->sync();
+  647 |     }
+  648 |     return true;
+  649 | }
+  650 | catch (...)
+  651 | {
+  652 |     LOG_WARNING(logger, "Cannot achieve write over the disk directory: {}", disk_path);
+  653 |     return false;
+  654 | }
+  655 | 
+  656 | void DiskLocal::checkAccessImpl(const String & path)
+  657 | {
+  658 |     try
+  659 |     {
+  660 |         fs::create_directories(disk_path);
+  661 |         if (!FS::canWrite(disk_path))
+  662 |         {
+  663 |             LOG_ERROR(logger, "Cannot write to the root directory of disk {} ({}).", name, disk_path);
+  664 |             readonly = true;
+  665 |             return;
+  666 |         }
+  667 |     }
+  668 |     catch (...)
+  669 |     {
+  670 |         LOG_ERROR(logger, "Cannot create the root directory of disk {} ({}).", name, disk_path);
+  671 |         readonly = true;
+  672 |         return;
+  673 |     }
+  674 | 
+  675 |     IDisk::checkAccessImpl(path);
+  676 | }
+  677 | 
+  678 | void DiskLocal::setup()
+  679 | {
+  680 |     try
+  681 |     {
+  682 |         if (!FS::canRead(disk_path))
+  683 |             throw Exception(ErrorCodes::PATH_ACCESS_DENIED, "There is no read access to disk {} ({}).", name, disk_path);
+  684 |     }
+  685 |     catch (...)
+  686 |     {
+  687 |         LOG_ERROR(logger, "Cannot gain read access of the disk directory: {}", disk_path);
+  688 |         throw;
+  689 |     }
+  690 | 
+  691 |     /// If disk checker is disabled, just assume RW by default.
+  692 |     if (!disk_checker)
+  693 |         return;
+  694 | 
+  695 |     try
+  696 |     {
+  697 |         if (existsFile(disk_checker_path))
+  698 |         {
+  699 |             auto magic_number = readDiskCheckerMagicNumber();
+  700 |             if (magic_number)
+  701 |                 disk_checker_magic_number = *magic_number;
+  702 |             else
+  703 |             {
+  704 |                 /// The checker file is incorrect. Mark the magic number to uninitialized and try to generate a new checker file.
+  705 |                 disk_checker_magic_number = -1;
+  706 |             }
+  707 |         }
+  708 |     }
+  709 |     catch (...)
+  710 |     {
+  711 |         LOG_ERROR(logger, "We cannot tell if {} exists anymore, or read from it. Most likely disk {} is broken", disk_checker_path, name);
+  712 |         throw;
+  713 |     }
+  714 | 
+  715 |     /// Try to create a new checker file. The disk status can be either broken or readonly.
+  716 |     if (disk_checker_magic_number == -1)
+  717 |     {
+  718 |         try
+  719 |         {
+  720 |             pcg32_fast rng(randomSeed());
+  721 |             UInt32 magic_number = rng();
+  722 |             {
+  723 |                 auto buf = writeFile(disk_checker_path, 32, WriteMode::Rewrite, {});
+  724 |                 writeIntBinary(magic_number, *buf);
+  725 |                 buf->finalize();
+  726 |             }
+  727 |             disk_checker_magic_number = magic_number;
+  728 |         }
+  729 |         catch (...)
+  730 |         {
+  731 |             LOG_WARNING(
+  732 |                 logger,
+  733 |                 "Cannot create/write to {0}. Disk {1} is either readonly or broken. Without setting up disk checker file, DiskLocalCheckThread "
+  734 |                 "will not be started. Disk is assumed to be RW. Try manually fix the disk and do `SYSTEM RESTART DISK {1}`",
+  735 |                 disk_checker_path,
+  736 |                 name);
+  737 |             disk_checker_can_check_read = false;
+  738 |             return;
+  739 |         }
+  740 |     }
+  741 | 
+  742 |     if (disk_checker_magic_number == -1)
+  743 |         throw Exception(ErrorCodes::LOGICAL_ERROR, "disk_checker_magic_number is not initialized. It's a bug");
+  744 | }
+  745 | 
+  746 | void DiskLocal::startupImpl(ContextPtr)
+  747 | {
+  748 |     broken = false;
+  749 |     disk_checker_magic_number = -1;
+  750 |     disk_checker_can_check_read = true;
+  751 | 
+  752 |     try
+  753 |     {
+  754 |         setup();
+  755 |     }
+  756 |     catch (...)
+  757 |     {
+  758 |         tryLogCurrentException(logger, fmt::format("Disk {} is marked as broken during startup", name));
+  759 |         broken = true;
+  760 |         /// Disk checker is disabled when failing to start up.
+  761 |         disk_checker_can_check_read = false;
+  762 |     }
+  763 |     if (disk_checker && disk_checker_can_check_read)
+  764 |         disk_checker->startup();
+  765 | }
+  766 | 
+  767 | struct stat DiskLocal::stat(const String & path) const
+  768 | {
+  769 |     struct stat st;
+  770 |     auto full_path = fs::path(disk_path) / path;
+  771 |     if (::stat(full_path.string().c_str(), &st) == 0)
+  772 |         return st;
+  773 |     DB::ErrnoException::throwFromPath(DB::ErrorCodes::CANNOT_STAT, path, "Cannot stat file: {}", path);
+  774 | }
+  775 | 
+  776 | void DiskLocal::chmod(const String & path, mode_t mode)
+  777 | {
+  778 |     auto full_path = fs::path(disk_path) / path;
+  779 |     if (::chmod(full_path.string().c_str(), mode) == 0)
+  780 |         return;
+  781 |     DB::ErrnoException::throwFromPath(DB::ErrorCodes::PATH_ACCESS_DENIED, path, "Cannot chmod file: {}", path);
+  782 | }
+  783 | 
+  784 | void registerDiskLocal(DiskFactory & factory, bool global_skip_access_check)
+  785 | {
+  786 |     auto creator = [global_skip_access_check](
+  787 |         const String & name,
+  788 |         const Poco::Util::AbstractConfiguration & config,
+  789 |         const String & config_prefix,
+  790 |         ContextPtr context,
+  791 |         const DisksMap & map,
+  792 |         bool, bool) -> DiskPtr
+  793 |     {
+  794 |         String path;
+  795 |         UInt64 keep_free_space_bytes;
+  796 |         loadDiskLocalConfig(name, config, config_prefix, context, path, keep_free_space_bytes);
+  797 | 
+  798 |         for (const auto & [disk_name, disk_ptr] : map)
+  799 |             if (path == disk_ptr->getPath())
+  800 |                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Disk {} and disk {} cannot have the same path ({})", name, disk_name, path);
+  801 | 
+  802 |         bool skip_access_check = global_skip_access_check || config.getBool(config_prefix + ".skip_access_check", false);
+  803 |         std::shared_ptr<IDisk> disk
+  804 |             = std::make_shared<DiskLocal>(name, path, keep_free_space_bytes, context, config, config_prefix);
+  805 |         disk->startup(context, skip_access_check);
+  806 |         return disk;
+  807 |     };
+  808 |     factory.registerDiskType("local", creator);
+  809 | }
+  810 | 
+  811 | }
+```
+
+### File: `src/Disks/DiskLocalCheckThread.cpp` (at f9d51faa7cba)
+```
+    1 | #include <Disks/DiskLocalCheckThread.h>
+    2 | 
+    3 | #include <Disks/DiskLocal.h>
+    4 | #include <Interpreters/Context.h>
+    5 | #include <Common/logger_useful.h>
+    6 | #include <Core/BackgroundSchedulePool.h>
+    7 | #include <Common/formatReadable.h>
+    8 | #include <Common/CurrentMetrics.h>
+    9 | 
+   10 | namespace CurrentMetrics
+   11 | {
+   12 | extern const Metric ReadonlyDisks;
+   13 | extern const Metric BrokenDisks;
+   14 | }
+   15 | 
+   16 | namespace DB
+   17 | {
+   18 | static const auto DISK_CHECK_ERROR_SLEEP_MS = 1000;
+   19 | static const auto DISK_CHECK_ERROR_RETRY_TIME = 3;
+   20 | 
+   21 | DiskLocalCheckThread::DiskLocalCheckThread(DiskLocal * disk_, ContextPtr context_, UInt64 local_disk_check_period_ms)
+   22 |     : WithContext(context_)
+   23 |     , disk(std::move(disk_))
+   24 |     , check_period_ms(local_disk_check_period_ms)
+   25 |     , log(getLogger(fmt::format("DiskLocalCheckThread({})", disk->getName())))
+   26 | {
+   27 |     task = getContext()->getSchedulePool().createTask(log->name(), [this] { run(); });
+   28 | }
+   29 | 
+   30 | void DiskLocalCheckThread::startup()
+   31 | {
+   32 |     need_stop = false;
+   33 |     retry = 0;
+   34 |     task->activateAndSchedule();
+   35 |     LOG_INFO(
+   36 |         log,
+   37 |         "Disk check started with period {}",
+   38 |         formatReadableTime(static_cast<double>(check_period_ms) * 1e6 /* ns */));
+   39 | }
+   40 | 
+   41 | int diskStatusChange(bool old_val, bool new_val)
+   42 | {
+   43 |     return static_cast<int>(new_val) - static_cast<int>(old_val);
+   44 | }
+   45 | 
+   46 | void DiskLocalCheckThread::run()
+   47 | {
+   48 |     if (need_stop)
+   49 |         return;
+   50 |     bool readonly = disk->isReadOnly();
+   51 |     bool broken = disk->isBroken();
+   52 |     bool can_read = disk->canRead();
+   53 |     bool can_write = disk->canWrite();
+   54 |     if (can_read)
+   55 |     {
+   56 |         if (disk->broken)
+   57 |             LOG_INFO(log, "Disk seems to be fine. It can be recovered using `SYSTEM RESTART DISK {0}`", disk->getName());
+   58 |         retry = 0;
+   59 |         if (can_write)
+   60 |             disk->readonly = false;
+   61 |         else
+   62 |         {
+   63 |             disk->readonly = true;
+   64 |             LOG_INFO(log, "Disk is readonly");
+   65 |         }
+   66 |         task->scheduleAfter(check_period_ms);
+   67 |     }
+   68 |     else if (!disk->broken && retry < DISK_CHECK_ERROR_RETRY_TIME)
+   69 |     {
+   70 |         ++retry;
+   71 |         task->scheduleAfter(DISK_CHECK_ERROR_SLEEP_MS);
+   72 |     }
+   73 |     else
+   74 |     {
+   75 |         retry = 0;
+   76 |         if (!disk->broken)
+   77 |             LOG_ERROR(log, "Disk marked as broken");
+   78 |         else
+   79 |             LOG_INFO(log, "Disk is still broken");
+   80 |         disk->broken = true;
+   81 |         task->scheduleAfter(check_period_ms);
+   82 |     }
+   83 |     CurrentMetrics::add(CurrentMetrics::ReadonlyDisks, diskStatusChange(readonly, disk->isReadOnly()));
+   84 |     CurrentMetrics::add(CurrentMetrics::BrokenDisks, diskStatusChange(broken, disk->isBroken()));
+   85 | }
+   86 | 
+   87 | void DiskLocalCheckThread::shutdown()
+   88 | {
+   89 |     need_stop = true;
+   90 |     task->deactivate();
+   91 |     LOG_TRACE(log, "DiskLocalCheck thread finished");
+   92 | }
+   93 | 
+   94 | }
+```
+
+## 1-Hop Related Repository Files (at Review Commit)
+### Related File: `src/Common/CurrentMetrics.h` (at f9d51faa7cba)
+```
+    1 | #pragma once
+    2 | 
+    3 | #include <cstddef>
+    4 | #include <utility>
+    5 | #include <atomic>
+    6 | #include <cassert>
+    7 | #include <base/types.h>
+    8 | #include <base/strong_typedef.h>
+    9 | 
+   10 | /** Allows to count number of simultaneously happening processes or current value of some metric.
+   11 |   *  - for high-level profiling.
+   12 |   *
+   13 |   * See also ProfileEvents.h
+   14 |   * ProfileEvents counts number of happened events - for example, how many times queries was executed.
+   15 |   * CurrentMetrics counts number of simultaneously happening events - for example, number of currently executing queries, right now,
+   16 |   *  or just current value of some metric - for example, replica delay in seconds.
+   17 |   *
+   18 |   * CurrentMetrics are updated instantly and are correct for any point in time.
+   19 |   * For periodically (asynchronously) updated metrics, see .h
+   20 |   */
+   21 | 
+   22 | namespace CurrentMetrics
+   23 | {
+   24 |     /// Metric identifier (index in array).
+   25 |     using Metric = StrongTypedef<size_t, struct MetricTag>;
+   26 |     using Value = Int64;
+   27 | 
+   28 |     /// Get name of metric by identifier. Returns statically allocated string.
+   29 |     const char * getName(Metric event);
+   30 |     /// Get text description of metric by identifier. Returns statically allocated string.
+   31 |     const char * getDocumentation(Metric event);
+   32 | 
+   33 |     /// Metric identifier -> current value of metric.
+   34 |     extern std::atomic<Value> values[];
+   35 | 
+   36 |     /// Get index just after last metric identifier.
+   37 |     Metric end();
+   38 | 
+   39 |     /// Set value of specified metric.
+   40 |     inline void set(Metric metric, Value value)
+   41 |     {
+   42 |         values[metric].store(value, std::memory_order_relaxed);
+   43 |     }
+   44 | 
+   45 |     /// Get value of specified metric.
+   46 |     inline Value get(Metric metric)
+   47 |     {
+   48 |         return values[metric].load(std::memory_order_relaxed);
+   49 |     }
+   50 | 
+   51 |     /// Add value for specified metric. You must subtract value later; or see class Increment below.
+   52 |     inline void add(Metric metric, Value value = 1)
+   53 |     {
+   54 |         values[metric].fetch_add(value, std::memory_order_relaxed);
+   55 |     }
+   56 | 
+   57 |     inline void sub(Metric metric, Value value = 1)
+   58 |     {
+   59 |         add(metric, -value);
+   60 |     }
+   61 | 
+   62 |     /// For lifetime of object, add amount for specified metric. Then subtract.
+   63 |     class Increment
+   64 |     {
+   65 |     private:
+   66 |         std::atomic<Value> * what;
+   67 |         Value amount;
+   68 | 
+   69 |         Increment(std::atomic<Value> * what_, Value amount_)
+   70 |             : what(what_), amount(amount_)
+   71 |         {
+   72 |             *what += amount;
+   73 |         }
+   74 | 
+   75 |     public:
+   76 |         explicit Increment(Metric metric, Value amount_ = 1)
+   77 |             : Increment(&values[metric], amount_)
+   78 |         {
+   79 |             assert(metric < CurrentMetrics::end());
+   80 |         }
+   81 | 
+   82 |         ~Increment()
+   83 |         {
+   84 |             if (what)
+   85 |                 what->fetch_sub(amount, std::memory_order_relaxed);
+   86 |         }
+   87 | 
+   88 |         Increment(Increment && old) noexcept
+   89 |         {
+   90 |             *this = std::move(old);
+   91 |         }
+   92 | 
+   93 |         Increment & operator=(Increment && old) noexcept
+   94 |         {
+   95 |             what = old.what;
+   96 |             amount = old.amount;
+   97 |             old.what = nullptr;
+   98 |             return *this;
+   99 |         }
+  100 | 
+  101 |         void changeTo(Value new_amount)
+  102 |         {
+  103 |             what->fetch_add(new_amount - amount, std::memory_order_relaxed);
+  104 |             amount = new_amount;
+  105 |         }
+  106 | 
+  107 |         void sub(Value value = 1)
+  108 |         {
+  109 |             what->fetch_sub(value, std::memory_order_relaxed);
+  110 |             amount -= value;
+  111 |         }
+  112 | 
+  113 |         void add(Value value = 1)
+  114 |         {
+  115 |             what->fetch_add(value, std::memory_order_relaxed);
+  116 |             amount += value;
+  117 |         }
+  118 | 
+  119 |         /// Subtract value before destructor.
+  120 |         void destroy()
+  121 |         {
+  122 |             what->fetch_sub(amount, std::memory_order_relaxed);
+  123 |             what = nullptr;
+  124 |         }
+  125 |     };
+  126 | }
+```
+
+### Related File: `src/Disks/DiskLocal.h` (at f9d51faa7cba)
+```
+    1 | #pragma once
+    2 | 
+    3 | #include <Disks/DiskLocalCheckThread.h>
+    4 | #include <Disks/IDisk.h>
+    5 | #include <IO/ReadBufferFromFile.h>
+    6 | #include <IO/ReadBufferFromFileBase.h>
+    7 | #include <IO/WriteBufferFromFile.h>
+    8 | #include <Poco/Util/AbstractConfiguration.h>
+    9 | 
+   10 | 
+   11 | namespace DB
+   12 | {
+   13 | 
+   14 | class DiskLocalReservation;
+   15 | 
+   16 | class DiskLocal : public IDisk
+   17 | {
+   18 | public:
+   19 |     friend class DiskLocalCheckThread;
+   20 |     friend class DiskLocalReservation;
+   21 | 
+   22 |     DiskLocal(const String & name_, const String & path_, UInt64 keep_free_space_bytes_,
+   23 |               const Poco::Util::AbstractConfiguration & config, const String & config_prefix);
+   24 | 
+   25 |     DiskLocal(
+   26 |         const String & name_,
+   27 |         const String & path_,
+   28 |         UInt64 keep_free_space_bytes_,
+   29 |         ContextPtr context,
+   30 |         const Poco::Util::AbstractConfiguration & config,
+   31 |         const String & config_prefix);
+   32 | 
+   33 |     DiskLocal(const String & name_, const String & path_);
+   34 | 
+   35 |     const String & getPath() const override { return disk_path; }
+   36 | 
+   37 |     ReservationPtr reserve(UInt64 bytes) override;
+   38 | 
+   39 |     std::optional<UInt64> getTotalSpace() const override;
+   40 |     std::optional<UInt64> getAvailableSpace() const override;
+   41 |     std::optional<UInt64> getUnreservedSpace() const override;
+   42 | 
+   43 |     UInt64 getKeepingFreeSpace() const override { return keep_free_space_bytes; }
+   44 | 
+   45 |     bool existsFile(const String & path) const override;
+   46 |     bool existsDirectory(const String & path) const override;
+   47 |     bool existsFileOrDirectory(const String & path) const override;
+   48 | 
+   49 |     size_t getFileSize(const String & path) const override;
+   50 | 
+   51 |     void createDirectory(const String & path) override;
+   52 | 
+   53 |     void createDirectories(const String & path) override;
+   54 | 
+   55 |     void clearDirectory(const String & path) override;
+   56 | 
+   57 |     void moveDirectory(const String & from_path, const String & to_path) override;
+   58 | 
+   59 |     DirectoryIteratorPtr iterateDirectory(const String & path) const override;
+   60 | 
+   61 |     void createFile(const String & path) override;
+   62 | 
+   63 |     void moveFile(const String & from_path, const String & to_path) override;
+   64 | 
+   65 |     void replaceFile(const String & from_path, const String & to_path) override;
+   66 | 
+   67 |     void renameExchange(const std::string & old_path, const std::string & new_path) override;
+   68 | 
+   69 |     bool renameExchangeIfSupported(const std::string & old_path, const std::string & new_path) override;
+   70 | 
+   71 |     void copyDirectoryContent(
+   72 |         const String & from_dir,
+   73 |         const std::shared_ptr<IDisk> & to_disk,
+   74 |         const String & to_dir,
+   75 |         const ReadSettings & read_settings,
+   76 |         const WriteSettings & write_settings,
+   77 |         const std::function<void()> & cancellation_hook) override;
+   78 | 
+   79 |     void listFiles(const String & path, std::vector<String> & file_names) const override;
+   80 | 
+   81 |     std::unique_ptr<ReadBufferFromFileBase> readFile(
+   82 |         const String & path,
+   83 |         const ReadSettings & settings,
+   84 |         std::optional<size_t> read_hint,
+   85 |         std::optional<size_t> file_size) const override;
+   86 | 
+   87 |     std::unique_ptr<WriteBufferFromFileBase> writeFile(
+   88 |         const String & path,
+   89 |         size_t buf_size,
+   90 |         WriteMode mode,
+   91 |         const WriteSettings & settings) override;
+   92 | 
+   93 |     Strings getBlobPath(const String & path) const override;
+   94 |     bool areBlobPathsRandom() const override { return false; }
+   95 |     void writeFileUsingBlobWritingFunction(const String & path, WriteMode mode, WriteBlobFunction && write_blob_function) override;
+   96 | 
+   97 |     void removeFile(const String & path) override;
+   98 |     void removeFileIfExists(const String & path) override;
+   99 |     void removeDirectory(const String & path) override;
+  100 |     void removeDirectoryIfExists(const String & path) override;
+  101 |     void removeRecursive(const String & path) override;
+  102 | 
+  103 |     void setLastModified(const String & path, const Poco::Timestamp & timestamp) override;
+  104 | 
+  105 |     Poco::Timestamp getLastModified(const String & path) const override;
+  106 | 
+  107 |     time_t getLastChanged(const String & path) const override;
+  108 | 
+  109 |     void setReadOnly(const String & path) override;
+  110 | 
+  111 |     void createHardLink(const String & src_path, const String & dst_path) override;
+  112 | 
+  113 |     bool isSymlinkSupported() const override { return true; }
+  114 | 
+  115 |     bool isSymlink(const String & path) const override;
+  116 | 
+  117 |     bool isSymlinkNoThrow(const String & path) const override;
+  118 | 
+  119 |     void createDirectorySymlink(const String & target, const String & link) override;
+  120 | 
+  121 |     String readSymlink(const fs::path & path) const override;
+  122 | 
+  123 |     bool equivalent(const String & p1, const String & p2) const override;
+  124 | 
+  125 |     bool equivalentNoThrow(const String & p1, const String & p2) const override;
+  126 | 
+  127 |     void truncateFile(const String & path, size_t size) override;
+  128 | 
+  129 |     DataSourceDescription getDataSourceDescription() const override;
+  130 |     static DataSourceDescription getLocalDataSourceDescription(const String & path);
+  131 | 
+  132 |     bool isRemote() const override { return false; }
+  133 | 
+  134 |     bool supportZeroCopyReplication() const override { return false; }
+  135 | 
+  136 |     SyncGuardPtr getDirectorySyncGuard(const String & path) const override;
+  137 | 
+  138 |     void applyNewSettings(const Poco::Util::AbstractConfiguration & config, ContextPtr context, const String & config_prefix, const DisksMap &) override;
+  139 | 
+  140 |     bool isBroken() const override { return broken; }
+  141 |     bool isReadOnly() const override { return readonly; }
+  142 | 
+  143 |     void startupImpl(ContextPtr context) override;
+  144 | 
+  145 |     void shutdown() override;
+  146 | 
+  147 |     /// Check if the disk is OK to proceed read/write operations. Currently the check is
+  148 |     /// rudimentary. The more advanced choice would be using
+  149 |     /// https://github.com/smartmontools/smartmontools. However, it's good enough for now.
+  150 |     bool canRead() const noexcept;
+  151 |     bool canWrite() noexcept;
+  152 | 
+  153 |     bool supportsStat() const override { return true; }
+  154 |     struct stat stat(const String & path) const override;
+  155 | 
+  156 |     bool supportsChmod() const override { return true; }
+  157 |     void chmod(const String & path, mode_t mode) override;
+  158 | 
+  159 | protected:
+  160 |     void checkAccessImpl(const String & path) override;
+  161 | 
+  162 | private:
+  163 |     std::optional<UInt64> tryReserve(UInt64 bytes);
+  164 | 
+  165 |     /// Setup disk for healthy check.
+  166 |     /// Throw exception if it's not possible to setup necessary files and directories.
+  167 |     void setup();
+  168 | 
+  169 |     /// Read magic number from disk checker file. Return std::nullopt if exception happens.
+  170 |     std::optional<UInt32> readDiskCheckerMagicNumber() const noexcept;
+  171 | 
+  172 |     const String disk_path;
+  173 |     const String disk_checker_path = ".disk_checker_file";
+  174 |     std::atomic<UInt64> keep_free_space_bytes;
+  175 |     LoggerPtr logger;
+  176 |     DataSourceDescription data_source_description;
+  177 | 
+  178 |     UInt64 reserved_bytes = 0;
+  179 |     UInt64 reservation_count = 0;
+  180 | 
+  181 |     static std::mutex reservation_mutex;
+  182 | 
+  183 |     std::atomic<bool> broken{false};
+  184 |     std::atomic<bool> readonly{false};
+  185 |     std::unique_ptr<DiskLocalCheckThread> disk_checker;
+  186 |     /// A magic number to vaguely check if reading operation generates correct result.
+  187 |     /// -1 means there is no available disk_checker_file yet.
+  188 |     Int64 disk_checker_magic_number = -1;
+  189 |     bool disk_checker_can_check_read = true;
+  190 | };
+  191 | 
+  192 | 
+  193 | }
+```
+
+### Related File: `src/Disks/DiskFactory.h` (at f9d51faa7cba)
+```
+    1 | #pragma once
+    2 | 
+    3 | #include <Disks/IDisk.h>
+    4 | #include <Interpreters/Context_fwd.h>
+    5 | #include <base/types.h>
+    6 | 
+    7 | #include <boost/noncopyable.hpp>
+    8 | #include <Poco/Util/AbstractConfiguration.h>
+    9 | 
+   10 | #include <functional>
+   11 | #include <map>
+   12 | #include <unordered_map>
+   13 | 
+   14 | 
+   15 | namespace DB
+   16 | {
+   17 | 
+   18 | using DisksMap = std::map<String, DiskPtr>;
+   19 | /**
+   20 |  * Disk factory. Responsible for creating new disk objects.
+   21 |  */
+   22 | class DiskFactory final : private boost::noncopyable
+   23 | {
+   24 | public:
+   25 |     using Creator = std::function<DiskPtr(
+   26 |         const String & name,
+   27 |         const Poco::Util::AbstractConfiguration & config,
+   28 |         const String & config_prefix,
+   29 |         ContextPtr context,
+   30 |         const DisksMap & map,
+   31 |         bool attach,
+   32 |         bool custom_disk)>;
+   33 | 
+   34 |     static DiskFactory & instance();
+   35 | 
+   36 |     void registerDiskType(const String & disk_type, Creator creator);
+   37 | 
+   38 |     DiskPtr create(
+   39 |         const String & name,
+   40 |         const Poco::Util::AbstractConfiguration & config,
+   41 |         const String & config_prefix,
+   42 |         ContextPtr context,
+   43 |         const DisksMap & map,
+   44 |         bool attach = false,
+   45 |         bool custom_disk = false,
+   46 |         const std::unordered_set<String> & skip_types = {}) const;
+   47 | 
+   48 | private:
+   49 |     using DiskTypeRegistry = std::unordered_map<String, Creator>;
+   50 |     DiskTypeRegistry registry;
+   51 | };
+   52 | 
+   53 | }
+```
+
+### Related File: `src/Disks/DiskLocalCheckThread.h` (at f9d51faa7cba)
+```
+    1 | #pragma once
+    2 | 
+    3 | #include <Core/BackgroundSchedulePoolTaskHolder.h>
+    4 | #include <Interpreters/Context_fwd.h>
+    5 | 
+    6 | namespace Poco
+    7 | {
+    8 | class Logger;
+    9 | }
+   10 | 
+   11 | namespace DB
+   12 | {
+   13 | class DiskLocal;
+   14 | 
+   15 | class DiskLocalCheckThread : WithContext
+   16 | {
+   17 | public:
+   18 |     friend class DiskLocal;
+   19 | 
+   20 |     DiskLocalCheckThread(DiskLocal * disk_, ContextPtr context_, UInt64 local_disk_check_period_ms);
+   21 | 
+   22 |     void startup();
+   23 | 
+   24 |     void shutdown();
+   25 | 
+   26 | private:
+   27 |     bool check();
+   28 |     void run();
+   29 | 
+   30 |     DiskLocal * disk;
+   31 |     size_t check_period_ms;
+   32 |     LoggerPtr log;
+   33 |     std::atomic<bool> need_stop{false};
+   34 | 
+   35 |     BackgroundSchedulePoolTaskHolder task;
+   36 |     size_t retry{};
+   37 | };
+   38 | 
+   39 | }
+```

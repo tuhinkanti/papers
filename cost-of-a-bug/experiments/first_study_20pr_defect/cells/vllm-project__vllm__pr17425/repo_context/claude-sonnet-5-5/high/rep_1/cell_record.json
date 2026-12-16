@@ -1,0 +1,59 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.0383645,
+  "effort": "high",
+  "elapsed_seconds": 15.606,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "`self._get_mm_num_tokens(mm_inputs)` is now passed to `warning_once` as a positional argument. The `%s` placeholder (rather than `%d`) suggests it is not a plain int; if it returns a per-modality mapping such as a dict, this call will crash. `warning_once` forwards `*args` to `_print_warning_once`, which is wrapped in `functools.lru_cache`, and `lru_cache` hashes every argument to build its cache key. A dict is unhashable, so this would raise `TypeError: unhashable type: 'dict'` instead of logging. The old f-string turned the value into a string first, so this only becomes a problem with this change. Convert it to a hashable value before passing it, e.g. `str(...)` or `tuple(....items())`.",
+      "end_line": 225,
+      "path": "vllm/multimodal/profiling.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 217
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Same problem as the encoder-profiling warning above. If `self._get_mm_num_tokens(mm_inputs)` returns an unhashable mapping, the `lru_cache`-wrapped `_print_warning_once` will raise `TypeError` when building its cache key. That would crash dummy-data profiling exactly when the sequence length is too short, instead of logging the warning.",
+      "end_line": 250,
+      "path": "vllm/multimodal/profiling.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 242
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`*args: Hashable` is only a type hint and is not checked at runtime. Because `lru_cache` hashes every argument, passing any unhashable logging arg (a list, dict, set, or tensor) to `info_once`/`warning_once` raises `TypeError` instead of logging. With the f-strings used before, the message was always a hashable string. Now every call site has to make sure each arg is hashable. A safer approach is to build the cache key from the formatted message, or fall back to `str(arg)` for unhashable args, so a log call can never crash.",
+      "end_line": 64,
+      "path": "vllm/logger.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 55
+    },
+    {
+      "category": "Code Defect",
+      "comment": "This existing call uses `logger.warning_one`, which is a typo: the logger has no such method, so this line raises `AttributeError` when an unsupported MoE layer reaches it. The PR converted the `warning_once` call a few lines above but left this sibling call with both the typo and the old f-string style. It should be `logger.warning_once(\"Layer '%s' is not supported by AWQMoeMarlin. Falling back to Moe WNA16 kernels.\", prefix)`.",
+      "end_line": 143,
+      "path": "vllm/model_executor/layers/quantization/awq_marlin.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 141
+    }
+  ],
+  "input_tokens": 96107,
+  "instance_id": "vllm-project__vllm#pr17425",
+  "language": "Python",
+  "model": "claude-sonnet-5-5",
+  "n_findings": 4,
+  "output_tokens": 2134,
+  "pack_sha256": "b49f93d76443967073b3f03f54b57ee75204d43fc9accb34c5ed565086df88b8",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 1135,
+  "recorded_at": "2026-11-30T01:42:24.722428Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

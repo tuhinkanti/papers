@@ -1,0 +1,50 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.0161634,
+  "effort": "medium",
+  "elapsed_seconds": 100.92,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "This PR adds `deepseek-r1` to `isDeepseekReasoner`, but `createMessage` still passes `temperature: 0` unconditionally in the request. The sibling `DeepSeekHandler` deliberately omits temperature for reasoner models (see deepseek.ts line 43-44: `...(model.id === \"deepseek-reasoner\" ? {} : { temperature: 0 })` with the comment 'Only set temperature for non-reasoner models'). DeepSeek-R1/reasoner does not support/apply `temperature`, so routing Azure's DeepSeek-R1 through this handler will still send it, which is inconsistent with the DeepSeek provider behavior and may be rejected by the endpoint. Make the parameter conditional on `!isDeepseekReasoner`.",
+      "end_line": 56,
+      "path": "src/api/providers/openai.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 50
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The new `includes(\"deepseek\")` branch is checked before the `includes(\"azure.com\")` branch and matches any base URL whose string contains 'deepseek' (including a path/deployment segment). Any Azure endpoint containing 'deepseek' is now routed to the plain `OpenAI` client instead of `AzureOpenAI`, which drops the required `apiVersion` query parameter and the `api-key` header that Azure OpenAI needs, potentially breaking authentication/requests. Conversely, a serverless Azure DeepSeek endpoint whose host does not literally contain 'deepseek' (e.g. `https://<name>.<region>.models.ai.azure.com`) still falls into the AzureOpenAI branch and is not fixed. The bare substring test is fragile; prefer distinguishing host patterns (e.g. `*.models.ai.azure.com`) or at least restricting the 'deepseek' match so it does not shadow genuine Azure OpenAI URLs.",
+      "end_line": 27,
+      "path": "src/api/providers/openai.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 17
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "`isDeepseekReasoner` now also returns true for ids containing `deepseek-r1`, but the temperature guard on line 44 still uses exact equality `model.id === \"deepseek-reasoner\"`. Since `getModel()` only returns ids present in `deepSeekModels` (`deepseek-chat`/`deepseek-reasoner`), the `deepseek-r1` clause is currently unreachable; if a `deepseek-r1` model entry is added later, temperature would still be sent to it. Align the temperature check with the `isDeepseekReasoner` flag to avoid this latent inconsistency.",
+      "end_line": 26,
+      "path": "src/api/providers/deepseek.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 26
+    }
+  ],
+  "input_tokens": 17538,
+  "instance_id": "cline__cline#pr1808",
+  "language": "TypeScript",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 3,
+  "output_tokens": 9085,
+  "pack_sha256": "bcf160afff26ca1de76f203d5e8bae9da45abdb3b57c1ef1f3cacd7dd44af23c",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 35242,
+  "reasoning_tokens": 8424,
+  "recorded_at": "2026-11-30T03:20:32.918642Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

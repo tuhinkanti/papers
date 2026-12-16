@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "server/create.go",
+   "start_line": 50,
+   "end_line": 58,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "Unconditionally allocating `files := make(map[string]string, len(r.Files))` and assigning `r.Files = files` converts a `nil` `r.Files` into an empty non-nil map. When a request omits both `from` and `files` (`r.From == \"\"` and `r.Files == nil`), the `else if r.Files != nil` branch at line 97 now matches instead of falling through to the `else` branch at line 109, making `errNeitherFromOrFiles` unreachable and causing `CreateHandler` to return `errUnknownType` (\"unknown type\") instead of \"neither 'from' or 'files' was specified\". Guarding this block with `if r.Files != nil` preserves the distinction."
+  },
+  {
+   "path": "server/create.go",
+   "start_line": 277,
+   "end_line": 280,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "In `convertFromSafetensors`, `tmpDir` is created empty via `os.MkdirTemp`, and `root.OpenFile(fp, os.O_CREATE|os.O_WRONLY, 0o644)` is called without creating parent directories inside `tmpDir`. Because `os.Root.OpenFile` does not create missing intermediate directories, any nested relative path (such as `\"dir/file.txt\"` or `\"x/y/z\"`, which `validRelative` and `TestValidRelative` explicitly allow) fails with a not-exist error and is rejected as `errFilePath`. Additionally, line 100 does not include `errFilePath` in the `badReq` slice for `r.Files` (unlike line 118 for `r.Adapters`), so an `errFilePath` returned here lacks `http.StatusBadRequest`."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 22351,
+ "output_tokens": 13581
+}

@@ -1,0 +1,695 @@
+# Pull Request Under Review
+- Repository: n8n-io/n8n
+- Language: TypeScript
+- PR Number: #13323
+- Title: (unavailable)
+- Base Commit: aae55fe7ac77594444c3405161555a517902c68b
+- Review Commit: 93216919462181f52d6994f8f20a9a478716545f
+
+## Unified Diff
+```diff
+diff --git a/.github/workflows/release-publish.yml b/.github/workflows/release-publish.yml
+index 06bc4e44..5054e76c 100644
+--- a/.github/workflows/release-publish.yml
++++ b/.github/workflows/release-publish.yml
+@@ -103,6 +103,7 @@ jobs:
+           context: ./docker/images/n8n
+           build-args: |
+             N8N_VERSION=${{ needs.publish-to-npm.outputs.release }}
++            N8N_RELEASE_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+           platforms: linux/amd64,linux/arm64
+           provenance: false
+           push: true
+diff --git a/docker/images/n8n/Dockerfile b/docker/images/n8n/Dockerfile
+index 10720c63..8b258d15 100644
+--- a/docker/images/n8n/Dockerfile
++++ b/docker/images/n8n/Dockerfile
+@@ -4,15 +4,18 @@ FROM n8nio/base:${NODE_VERSION}
+ ARG N8N_VERSION
+ RUN if [ -z "$N8N_VERSION" ] ; then echo "The N8N_VERSION argument is missing!" ; exit 1; fi
+ 
++ARG N8N_RELEASE_DATE
+ LABEL org.opencontainers.image.title="n8n"
+ LABEL org.opencontainers.image.description="Workflow Automation Tool"
+ LABEL org.opencontainers.image.source="https://github.com/n8n-io/n8n"
+ LABEL org.opencontainers.image.url="https://n8n.io"
+ LABEL org.opencontainers.image.version=${N8N_VERSION}
++LABEL org.opencontainers.image.created=${N8N_RELEASE_DATE}
+ 
+ ENV N8N_VERSION=${N8N_VERSION}
+ ENV NODE_ENV=production
+ ENV N8N_RELEASE_TYPE=stable
++ENV N8N_RELEASE_DATE=${N8N_RELEASE_DATE}
+ RUN set -eux; \
+ 	npm install -g --omit=dev n8n@${N8N_VERSION} --ignore-scripts && \
+ 	npm rebuild --prefix=/usr/local/lib/node_modules/n8n sqlite3 && \
+diff --git a/packages/@n8n/config/src/configs/generic.config.ts b/packages/@n8n/config/src/configs/generic.config.ts
+index f6960b24..133d62ee 100644
+--- a/packages/@n8n/config/src/configs/generic.config.ts
++++ b/packages/@n8n/config/src/configs/generic.config.ts
+@@ -9,6 +9,9 @@ export class GenericConfig {
+ 	@Env('N8N_RELEASE_TYPE')
+ 	releaseChannel: 'stable' | 'beta' | 'nightly' | 'dev' = 'dev';
+ 
++	@Env('N8N_RELEASE_DATE')
++	releaseDate?: Date;
++
+ 	/** Grace period (in seconds) to wait for components to shut down before process exit. */
+ 	@Env('N8N_GRACEFUL_SHUTDOWN_TIMEOUT')
+ 	gracefulShutdownTimeout: number = 30;
+diff --git a/packages/@n8n/config/src/decorators.ts b/packages/@n8n/config/src/decorators.ts
+index 57eb1500..d9da0774 100644
+--- a/packages/@n8n/config/src/decorators.ts
++++ b/packages/@n8n/config/src/decorators.ts
+@@ -55,6 +55,13 @@ export const Config: ClassDecorator = (ConfigClass: Class) => {
+ 					} else {
+ 						console.warn(`Invalid boolean value for ${envName}: ${value}`);
+ 					}
++				} else if (type === Date) {
++					const timestamp = Date.parse(value);
++					if (isNaN(timestamp)) {
++						console.warn(`Invalid timestamp value for ${envName}: ${value}`);
++					} else {
++						config[key] = new Date(timestamp);
++					}
+ 				} else if (type === String) {
+ 					config[key] = value;
+ 				} else {
+diff --git a/packages/@n8n/config/test/config.test.ts b/packages/@n8n/config/test/config.test.ts
+index 834963bc..36f39e1c 100644
+--- a/packages/@n8n/config/test/config.test.ts
++++ b/packages/@n8n/config/test/config.test.ts
+@@ -8,9 +8,12 @@ jest.mock('fs');
+ const mockFs = mock<typeof fs>();
+ fs.readFileSync = mockFs.readFileSync;
+ 
++const consoleWarnMock = jest.spyOn(console, 'warn').mockImplementation(() => {});
++
+ describe('GlobalConfig', () => {
+ 	beforeEach(() => {
+ 		Container.reset();
++		jest.clearAllMocks();
+ 	});
+ 
+ 	const originalEnv = process.env;
+@@ -18,10 +21,6 @@ describe('GlobalConfig', () => {
+ 		process.env = originalEnv;
+ 	});
+ 
+-	// deepCopy for diff to show plain objects
+-	// eslint-disable-next-line n8n-local-rules/no-json-parse-json-stringify
+-	const deepCopy = <T>(obj: T): T => JSON.parse(JSON.stringify(obj));
+-
+ 	const defaultConfig: GlobalConfig = {
+ 		path: '/',
+ 		host: 'localhost',
+@@ -314,7 +313,7 @@ describe('GlobalConfig', () => {
+ 	it('should use all default values when no env variables are defined', () => {
+ 		process.env = {};
+ 		const config = Container.get(GlobalConfig);
+-		expect(deepCopy(config)).toEqual(defaultConfig);
++		expect(structuredClone(config)).toEqual(defaultConfig);
+ 		expect(mockFs.readFileSync).not.toHaveBeenCalled();
+ 	});
+ 
+@@ -327,9 +326,10 @@ describe('GlobalConfig', () => {
+ 			DB_LOGGING_MAX_EXECUTION_TIME: '0',
+ 			N8N_METRICS: 'TRUE',
+ 			N8N_TEMPLATES_ENABLED: '0',
++			N8N_RELEASE_DATE: '2025-02-17T13:54:15Z',
+ 		};
+ 		const config = Container.get(GlobalConfig);
+-		expect(deepCopy(config)).toEqual({
++		expect(structuredClone(config)).toEqual({
+ 			...defaultConfig,
+ 			database: {
+ 				logging: defaultConfig.database.logging,
+@@ -358,6 +358,10 @@ describe('GlobalConfig', () => {
+ 				...defaultConfig.templates,
+ 				enabled: false,
+ 			},
++			generic: {
++				...defaultConfig.generic,
++				releaseDate: new Date('2025-02-17T13:54:15.000Z'),
++			},
+ 		});
+ 		expect(mockFs.readFileSync).not.toHaveBeenCalled();
+ 	});
+@@ -370,7 +374,7 @@ describe('GlobalConfig', () => {
+ 		mockFs.readFileSync.calledWith(passwordFile, 'utf8').mockReturnValueOnce('password-from-file');
+ 
+ 		const config = Container.get(GlobalConfig);
+-		expect(deepCopy(config)).toEqual({
++		expect(structuredClone(config)).toEqual({
+ 			...defaultConfig,
+ 			database: {
+ 				...defaultConfig.database,
+@@ -382,4 +386,26 @@ describe('GlobalConfig', () => {
+ 		});
+ 		expect(mockFs.readFileSync).toHaveBeenCalled();
+ 	});
++
++	it('should handle invalid numbers', () => {
++		process.env = {
++			DB_LOGGING_MAX_EXECUTION_TIME: 'abcd',
++		};
++		const config = Container.get(GlobalConfig);
++		expect(config.database.logging.maxQueryExecutionTime).toEqual(0);
++		expect(consoleWarnMock).toHaveBeenCalledWith(
++			'Invalid number value for DB_LOGGING_MAX_EXECUTION_TIME: abcd',
++		);
++	});
++
++	it('should handle invalid timestamps', () => {
++		process.env = {
++			N8N_RELEASE_DATE: 'abcd',
++		};
++		const config = Container.get(GlobalConfig);
++		expect(config.generic.releaseDate).toBeUndefined();
++		expect(consoleWarnMock).toHaveBeenCalledWith(
++			'Invalid timestamp value for N8N_RELEASE_DATE: abcd',
++		);
++	});
+ });
+diff --git a/packages/cli/src/commands/base-command.ts b/packages/cli/src/commands/base-command.ts
+index 930acceb..b0ecf104 100644
+--- a/packages/cli/src/commands/base-command.ts
++++ b/packages/cli/src/commands/base-command.ts
+@@ -63,6 +63,7 @@ export abstract class BaseCommand extends Command {
+ 	async init(): Promise<void> {
+ 		this.errorReporter = Container.get(ErrorReporter);
+ 
++		const { releaseDate } = this.globalConfig.generic;
+ 		const { backendDsn, n8nVersion, environment, deploymentName } = this.globalConfig.sentry;
+ 		await this.errorReporter.init({
+ 			serverType: this.instanceSettings.instanceType,
+@@ -70,6 +71,7 @@ export abstract class BaseCommand extends Command {
+ 			environment,
+ 			release: n8nVersion,
+ 			serverName: deploymentName,
++			releaseDate,
+ 		});
+ 		initExpressionEvaluator();
+ 
+diff --git a/packages/core/src/errors/error-reporter.ts b/packages/core/src/errors/error-reporter.ts
+index 3c0bffcd..ed918951 100644
+--- a/packages/core/src/errors/error-reporter.ts
++++ b/packages/core/src/errors/error-reporter.ts
+@@ -15,6 +15,7 @@ type ErrorReporterInitOptions = {
+ 	release: string;
+ 	environment: string;
+ 	serverName: string;
++	releaseDate?: Date;
+ 	/**
+ 	 * Function to allow filtering out errors before they are sent to Sentry.
+ 	 * Return true if the error should be filtered out.
+@@ -22,8 +23,14 @@ type ErrorReporterInitOptions = {
+ 	beforeSendFilter?: (event: ErrorEvent, hint: EventHint) => boolean;
+ };
+ 
++const SIX_WEEKS_IN_MS = 6 * 7 * 24 * 60 * 60 * 1000;
++const RELEASE_EXPIRATION_WARNING =
++	'Error tracking disabled because this release is older than 6 weeks.';
++
+ @Service()
+ export class ErrorReporter {
++	private enabled = true;
++
+ 	/** Hashes of error stack traces, to deduplicate error reports. */
+ 	private seenErrors = new Set<string>();
+ 
+@@ -66,11 +73,25 @@ export class ErrorReporter {
+ 		release,
+ 		environment,
+ 		serverName,
++		releaseDate,
+ 	}: ErrorReporterInitOptions) {
+ 		process.on('uncaughtException', (error) => {
+ 			this.error(error);
+ 		});
+ 
++		if (releaseDate) {
++			const releaseExpiresInMs = releaseDate.getTime() + SIX_WEEKS_IN_MS - Date.now();
++			if (releaseExpiresInMs <= 0) {
++				this.logger.warn(RELEASE_EXPIRATION_WARNING);
++				return;
++			}
++			// Once this release expires, reject all events
++			setTimeout(() => {
++				this.enabled = false;
++				this.logger.warn(RELEASE_EXPIRATION_WARNING);
++			}, releaseExpiresInMs);
++		}
++
+ 		if (!dsn) return;
+ 
+ 		// Collect longer stacktraces
+@@ -118,6 +139,8 @@ export class ErrorReporter {
+ 	}
+ 
+ 	async beforeSend(event: ErrorEvent, hint: EventHint) {
++		if (!this.enabled) return null;
++
+ 		let { originalException } = hint;
+ 
+ 		if (!originalException) return null;
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `.github/workflows/release-publish.yml` (at 932169194621)
+```
+    1 | name: 'Release: Publish'
+    2 | 
+    3 | on:
+    4 |   pull_request:
+    5 |     types:
+    6 |       - closed
+    7 |     branches:
+    8 |       - 'release/*'
+    9 | 
+   10 | jobs:
+   11 |   publish-to-npm:
+   12 |     name: Publish to NPM
+   13 |     runs-on: ubuntu-latest
+   14 |     if: github.event.pull_request.merged == true
+   15 |     timeout-minutes: 10
+   16 |     permissions:
+   17 |       id-token: write
+   18 |     env:
+   19 |       NPM_CONFIG_PROVENANCE: true
+   20 |     outputs:
+   21 |       release: ${{ steps.set-release.outputs.release }}
+   22 |     steps:
+   23 |       - name: Checkout
+   24 |         uses: actions/checkout@v4.1.1
+   25 |         with:
+   26 |           fetch-depth: 0
+   27 | 
+   28 |       - uses: actions/setup-node@v4.2.0
+   29 |         with:
+   30 |           node-version: 20.x
+   31 | 
+   32 |       - name: Setup corepack and pnpm
+   33 |         run: |
+   34 |           npm i -g corepack@0.31
+   35 |           corepack enable
+   36 | 
+   37 |       - run: pnpm install --frozen-lockfile
+   38 | 
+   39 |       - name: Set release version in env
+   40 |         run: echo "RELEASE=$(node -e 'console.log(require("./package.json").version)')" >> $GITHUB_ENV
+   41 | 
+   42 |       - name: Build
+   43 |         run: pnpm build
+   44 | 
+   45 |       - name: Cache build artifacts
+   46 |         uses: actions/cache/save@v4.2.0
+   47 |         with:
+   48 |           path: ./packages/**/dist
+   49 |           key: ${{ github.sha }}-release:build
+   50 | 
+   51 |       - name: Dry-run publishing
+   52 |         run: pnpm publish -r --no-git-checks --dry-run
+   53 | 
+   54 |       - name: Publish to NPM
+   55 |         run: |
+   56 |           echo "//registry.npmjs.org/:_authToken=${{ secrets.NPM_TOKEN }}" > ~/.npmrc
+   57 |           node .github/scripts/trim-fe-packageJson.js
+   58 |           node .github/scripts/ensure-provenance-fields.mjs
+   59 |           sed -i "s/default: 'dev'/default: 'stable'/g" packages/cli/dist/config/schema.js
+   60 |           pnpm publish -r --publish-branch ${{github.event.pull_request.base.ref}} --access public --tag rc --no-git-checks
+   61 |           npm dist-tag rm n8n rc
+   62 | 
+   63 |       - id: set-release
+   64 |         run: echo "release=${{ env.RELEASE }}" >> $GITHUB_OUTPUT
+   65 | 
+   66 |   publish-to-docker-hub:
+   67 |     name: Publish to DockerHub
+   68 |     needs: [publish-to-npm]
+   69 |     runs-on: ubuntu-latest
+   70 |     if: github.event.pull_request.merged == true
+   71 |     timeout-minutes: 10
+   72 | 
+   73 |     steps:
+   74 |       - name: Checkout
+   75 |         uses: actions/checkout@v4.1.1
+   76 |         with:
+   77 |           fetch-depth: 0
+   78 | 
+   79 |       - name: Set up QEMU
+   80 |         uses: docker/setup-qemu-action@v3.3.0
+   81 | 
+   82 |       - name: Set up Docker Buildx
+   83 |         uses: docker/setup-buildx-action@v3.8.0
+   84 | 
+   85 |       - name: Login to GitHub Container Registry
+   86 |         uses: docker/login-action@v3.3.0
+   87 |         with:
+   88 |           registry: ghcr.io
+   89 |           username: ${{ github.actor }}
+   90 |           password: ${{ secrets.GITHUB_TOKEN }}
+   91 | 
+   92 |       - name: Login to DockerHub
+   93 |         uses: docker/login-action@v3.3.0
+   94 |         with:
+   95 |           username: ${{ secrets.DOCKER_USERNAME }}
+   96 |           password: ${{ secrets.DOCKER_PASSWORD }}
+   97 | 
+   98 |       - name: Build
+   99 |         uses: docker/build-push-action@v6.11.0
+  100 |         env:
+  101 |           DOCKER_BUILD_SUMMARY: false
+  102 |         with:
+  103 |           context: ./docker/images/n8n
+  104 |           build-args: |
+  105 |             N8N_VERSION=${{ needs.publish-to-npm.outputs.release }}
+  106 |             N8N_RELEASE_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+  107 |           platforms: linux/amd64,linux/arm64
+  108 |           provenance: false
+  109 |           push: true
+  110 |           tags: |
+  111 |             ${{ secrets.DOCKER_USERNAME }}/n8n:${{ needs.publish-to-npm.outputs.release }}
+  112 |             ghcr.io/${{ github.repository_owner }}/n8n:${{ needs.publish-to-npm.outputs.release }}
+  113 | 
+  114 |   create-github-release:
+  115 |     name: Create a GitHub Release
+  116 |     needs: [publish-to-npm, publish-to-docker-hub]
+  117 |     runs-on: ubuntu-latest
+  118 |     if: github.event.pull_request.merged == true
+  119 |     timeout-minutes: 5
+  120 | 
+  121 |     permissions:
+  122 |       contents: write
+  123 |       id-token: write
+  124 | 
+  125 |     steps:
+  126 |       - name: Create a Release on GitHub
+  127 |         uses: ncipollo/release-action@v1
+  128 |         with:
+  129 |           commit: ${{github.event.pull_request.base.ref}}
+  130 |           tag: 'n8n@${{ needs.publish-to-npm.outputs.release }}'
+  131 |           prerelease: true
+  132 |           makeLatest: false
+  133 |           body: ${{github.event.pull_request.body}}
+  134 | 
+  135 |   create-sentry-release:
+  136 |     name: Create a Sentry Release
+  137 |     needs: [publish-to-npm, publish-to-docker-hub]
+  138 |     runs-on: ubuntu-latest
+  139 |     if: github.event.pull_request.merged == true
+  140 |     timeout-minutes: 5
+  141 |     env:
+  142 |       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+  143 |       SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
+  144 | 
+  145 |     steps:
+  146 |       - uses: actions/checkout@v4.1.1
+  147 |       - name: Restore cached build artifacts
+  148 |         uses: actions/cache/restore@v4.2.0
+  149 |         with:
+  150 |           path: ./packages/**/dist
+  151 |           key: ${{ github.sha }}-release:build
+  152 | 
+  153 |       - name: Create a frontend release
+  154 |         uses: getsentry/action-release@v1.7.0
+  155 |         continue-on-error: true
+  156 |         with:
+  157 |           projects: ${{ secrets.SENTRY_FRONTEND_PROJECT }}
+  158 |           version: ${{ needs.publish-to-npm.outputs.release }}
+  159 |           sourcemaps: packages/editor-ui/dist
+  160 | 
+  161 |       - name: Create a backend release
+  162 |         uses: getsentry/action-release@v1.7.0
+  163 |         continue-on-error: true
+  164 |         with:
+  165 |           projects: ${{ secrets.SENTRY_BACKEND_PROJECT }}
+  166 |           version: ${{ needs.publish-to-npm.outputs.release }}
+  167 |           sourcemaps: packages/cli/dist packages/core/dist packages/nodes-base/dist packages/@n8n/n8n-nodes-langchain/dist
+  168 | 
+  169 |       - name: Create a task runner release
+  170 |         uses: getsentry/action-release@v1.7.0
+  171 |         continue-on-error: true
+  172 |         with:
+  173 |           projects: ${{ secrets.SENTRY_TASK_RUNNER_PROJECT }}
+  174 |           version: ${{ needs.publish-to-npm.outputs.release }}
+  175 |           sourcemaps: packages/core/dist packages/workflow/dist packages/@n8n/task-runner/dist
+  176 | 
+  177 |   trigger-release-note:
+  178 |     name: Trigger a release note
+  179 |     needs: [publish-to-npm, create-github-release]
+  180 |     if: github.event.pull_request.merged == true
+  181 |     runs-on: ubuntu-latest
+  182 |     steps:
+  183 |       - name: Trigger a release note
+  184 |         run: curl -u docsWorkflows:${{ secrets.N8N_WEBHOOK_DOCS_PASSWORD }} --request GET 'https://internal.users.n8n.cloud/webhook/trigger-release-note' --header 'Content-Type:application/json' --data '{"version":"${{ needs.publish-to-npm.outputs.release }}"}'
+  185 | 
+  186 |   # merge-back-into-master:
+  187 |   #   name: Merge back into master
+  188 |   #   needs: [publish-to-npm, create-github-release]
+  189 |   #   if: ${{ github.event.pull_request.merged == true && !contains(github.event.pull_request.labels.*.name, 'release:patch') }}
+  190 |   #   runs-on: ubuntu-latest
+  191 |   #   steps:
+  192 |   #     - uses: actions/checkout@v4.1.1
+  193 |   #       with:
+  194 |   #         fetch-depth: 0
+  195 |   #     - run: |
+  196 |   #         git checkout --track origin/master
+  197 |   #         git config user.name "github-actions[bot]"
+  198 |   #         git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+  199 |   #         git merge --ff n8n@${{ needs.publish-to-npm.outputs.release }}
+  200 |   #         git push origin master
+  201 |   #         git push origin :${{github.event.pull_request.base.ref}}
+```
+
+### File: `docker/images/n8n/Dockerfile` (at 932169194621)
+```
+    1 | ARG NODE_VERSION=20
+    2 | FROM n8nio/base:${NODE_VERSION}
+    3 | 
+    4 | ARG N8N_VERSION
+    5 | RUN if [ -z "$N8N_VERSION" ] ; then echo "The N8N_VERSION argument is missing!" ; exit 1; fi
+    6 | 
+    7 | ARG N8N_RELEASE_DATE
+    8 | LABEL org.opencontainers.image.title="n8n"
+    9 | LABEL org.opencontainers.image.description="Workflow Automation Tool"
+   10 | LABEL org.opencontainers.image.source="https://github.com/n8n-io/n8n"
+   11 | LABEL org.opencontainers.image.url="https://n8n.io"
+   12 | LABEL org.opencontainers.image.version=${N8N_VERSION}
+   13 | LABEL org.opencontainers.image.created=${N8N_RELEASE_DATE}
+   14 | 
+   15 | ENV N8N_VERSION=${N8N_VERSION}
+   16 | ENV NODE_ENV=production
+   17 | ENV N8N_RELEASE_TYPE=stable
+   18 | ENV N8N_RELEASE_DATE=${N8N_RELEASE_DATE}
+   19 | RUN set -eux; \
+   20 | 	npm install -g --omit=dev n8n@${N8N_VERSION} --ignore-scripts && \
+   21 | 	npm rebuild --prefix=/usr/local/lib/node_modules/n8n sqlite3 && \
+   22 | 	rm -rf /usr/local/lib/node_modules/n8n/node_modules/@n8n/chat && \
+   23 | 	rm -rf /usr/local/lib/node_modules/n8n/node_modules/n8n-design-system && \
+   24 | 	rm -rf /usr/local/lib/node_modules/n8n/node_modules/n8n-editor-ui/node_modules && \
+   25 | 	find /usr/local/lib/node_modules/n8n -type f -name "*.ts" -o -name "*.js.map" -o -name "*.vue" | xargs rm -f && \
+   26 | 	rm -rf /root/.npm
+   27 | 
+   28 | # Setup the Task Runner Launcher
+   29 | ARG TARGETPLATFORM
+   30 | ARG LAUNCHER_VERSION=1.1.0
+   31 | COPY n8n-task-runners.json /etc/n8n-task-runners.json
+   32 | # Download, verify, then extract the launcher binary
+   33 | RUN \
+   34 | 	if [[ "$TARGETPLATFORM" = "linux/amd64" ]]; then export ARCH_NAME="amd64"; \
+   35 | 	elif [[ "$TARGETPLATFORM" = "linux/arm64" ]]; then export ARCH_NAME="arm64"; fi; \
+   36 | 	mkdir /launcher-temp && \
+   37 | 	cd /launcher-temp && \
+   38 | 	wget https://github.com/n8n-io/task-runner-launcher/releases/download/${LAUNCHER_VERSION}/task-runner-launcher-${LAUNCHER_VERSION}-linux-${ARCH_NAME}.tar.gz && \
+   39 | 	wget https://github.com/n8n-io/task-runner-launcher/releases/download/${LAUNCHER_VERSION}/task-runner-launcher-${LAUNCHER_VERSION}-linux-${ARCH_NAME}.tar.gz.sha256 && \
+   40 | 	# The .sha256 does not contain the filename --> Form the correct checksum file
+   41 | 	echo "$(cat task-runner-launcher-${LAUNCHER_VERSION}-linux-${ARCH_NAME}.tar.gz.sha256) task-runner-launcher-${LAUNCHER_VERSION}-linux-${ARCH_NAME}.tar.gz" > checksum.sha256 && \
+   42 | 	sha256sum -c checksum.sha256 && \
+   43 | 	tar xvf task-runner-launcher-${LAUNCHER_VERSION}-linux-${ARCH_NAME}.tar.gz --directory=/usr/local/bin && \
+   44 | 	cd - && \
+   45 | 	rm -r /launcher-temp
+   46 | 
+   47 | COPY docker-entrypoint.sh /
+   48 | 
+   49 | RUN \
+   50 | 	mkdir .n8n && \
+   51 | 	chown node:node .n8n
+   52 | ENV SHELL /bin/sh
+   53 | USER node
+   54 | ENTRYPOINT ["tini", "--", "/docker-entrypoint.sh"]
+```
+
+### File: `packages/@n8n/config/src/configs/generic.config.ts` (at 932169194621)
+```
+    1 | import { Config, Env } from '../decorators';
+    2 | 
+    3 | @Config
+    4 | export class GenericConfig {
+    5 | 	/** Default timezone for the n8n instance. Can be overridden on a per-workflow basis. */
+    6 | 	@Env('GENERIC_TIMEZONE')
+    7 | 	timezone: string = 'America/New_York';
+    8 | 
+    9 | 	@Env('N8N_RELEASE_TYPE')
+   10 | 	releaseChannel: 'stable' | 'beta' | 'nightly' | 'dev' = 'dev';
+   11 | 
+   12 | 	@Env('N8N_RELEASE_DATE')
+   13 | 	releaseDate?: Date;
+   14 | 
+   15 | 	/** Grace period (in seconds) to wait for components to shut down before process exit. */
+   16 | 	@Env('N8N_GRACEFUL_SHUTDOWN_TIMEOUT')
+   17 | 	gracefulShutdownTimeout: number = 30;
+   18 | }
+```
+
+### File: `packages/@n8n/config/src/decorators.ts` (at 932169194621)
+```
+    1 | import 'reflect-metadata';
+    2 | import { Container, Service } from '@n8n/di';
+    3 | import { readFileSync } from 'fs';
+    4 | 
+    5 | // eslint-disable-next-line @typescript-eslint/ban-types
+    6 | type Class = Function;
+    7 | type Constructable<T = unknown> = new (rawValue: string) => T;
+    8 | type PropertyKey = string | symbol;
+    9 | type PropertyType = number | boolean | string | Class;
+   10 | interface PropertyMetadata {
+   11 | 	type: PropertyType;
+   12 | 	envName?: string;
+   13 | }
+   14 | 
+   15 | const globalMetadata = new Map<Class, Map<PropertyKey, PropertyMetadata>>();
+   16 | 
+   17 | const readEnv = (envName: string) => {
+   18 | 	if (envName in process.env) return process.env[envName];
+   19 | 
+   20 | 	// Read the value from a file, if "_FILE" environment variable is defined
+   21 | 	const filePath = process.env[`${envName}_FILE`];
+   22 | 	if (filePath) return readFileSync(filePath, 'utf8');
+   23 | 
+   24 | 	return undefined;
+   25 | };
+   26 | 
+   27 | export const Config: ClassDecorator = (ConfigClass: Class) => {
+   28 | 	const factory = function () {
+   29 | 		const config = new (ConfigClass as new () => Record<PropertyKey, unknown>)();
+   30 | 		const classMetadata = globalMetadata.get(ConfigClass);
+   31 | 		if (!classMetadata) {
+   32 | 			// eslint-disable-next-line n8n-local-rules/no-plain-errors
+   33 | 			throw new Error('Invalid config class: ' + ConfigClass.name);
+   34 | 		}
+   35 | 
+   36 | 		for (const [key, { type, envName }] of classMetadata) {
+   37 | 			if (typeof type === 'function' && globalMetadata.has(type)) {
+   38 | 				config[key] = Container.get(type as Constructable);
+   39 | 			} else if (envName) {
+   40 | 				const value = readEnv(envName);
+   41 | 				if (value === undefined) continue;
+   42 | 
+   43 | 				if (type === Number) {
+   44 | 					const parsed = Number(value);
+   45 | 					if (isNaN(parsed)) {
+   46 | 						console.warn(`Invalid number value for ${envName}: ${value}`);
+   47 | 					} else {
+   48 | 						config[key] = parsed;
+   49 | 					}
+   50 | 				} else if (type === Boolean) {
+   51 | 					if (['true', '1'].includes(value.toLowerCase())) {
+   52 | 						config[key] = true;
+   53 | 					} else if (['false', '0'].includes(value.toLowerCase())) {
+   54 | 						config[key] = false;
+   55 | 					} else {
+   56 | 						console.warn(`Invalid boolean value for ${envName}: ${value}`);
+   57 | 					}
+   58 | 				} else if (type === Date) {
+   59 | 					const timestamp = Date.parse(value);
+   60 | 					if (isNaN(timestamp)) {
+   61 | 						console.warn(`Invalid timestamp value for ${envName}: ${value}`);
+   62 | 					} else {
+   63 | 						config[key] = new Date(timestamp);
+   64 | 					}
+   65 | 				} else if (type === String) {
+   66 | 					config[key] = value;
+   67 | 				} else {
+   68 | 					config[key] = new (type as Constructable)(value);
+   69 | 				}
+   70 | 			}
+   71 | 		}
+   72 | 		return config;
+   73 | 	};
+   74 | 	// eslint-disable-next-line @typescript-eslint/no-unsafe-return
+   75 | 	return Service({ factory })(ConfigClass);
+   76 | };
+   77 | 
+   78 | export const Nested: PropertyDecorator = (target: object, key: PropertyKey) => {
+   79 | 	const ConfigClass = target.constructor;
+   80 | 	const classMetadata = globalMetadata.get(ConfigClass) ?? new Map<PropertyKey, PropertyMetadata>();
+   81 | 	const type = Reflect.getMetadata('design:type', target, key) as PropertyType;
+   82 | 	classMetadata.set(key, { type });
+   83 | 	globalMetadata.set(ConfigClass, classMetadata);
+   84 | };
+   85 | 
+   86 | export const Env =
+   87 | 	(envName: string): PropertyDecorator =>
+   88 | 	(target: object, key: PropertyKey) => {
+   89 | 		const ConfigClass = target.constructor;
+   90 | 		const classMetadata =
+   91 | 			globalMetadata.get(ConfigClass) ?? new Map<PropertyKey, PropertyMetadata>();
+   92 | 		const type = Reflect.getMetadata('design:type', target, key) as PropertyType;
+   93 | 		if (type === Object) {
+   94 | 			// eslint-disable-next-line n8n-local-rules/no-plain-errors
+   95 | 			throw new Error(
+   96 | 				`Invalid decorator metadata on key "${key as string}" on ${ConfigClass.name}\n Please use explicit typing on all config fields`,
+   97 | 			);
+   98 | 		}
+   99 | 		classMetadata.set(key, { type, envName });
+  100 | 		globalMetadata.set(ConfigClass, classMetadata);
+  101 | 	};
+```
+
+### File: `packages/@n8n/config/test/config.test.ts` (at 932169194621)
+```
+    1 | import { Container } from '@n8n/di';
+    2 | import fs from 'fs';
+    3 | import { mock } from 'jest-mock-extended';
+    4 | 
+    5 | import { GlobalConfig } from '../src/index';
+    6 | 
+    7 | jest.mock('fs');
+    8 | const mockFs = mock<typeof fs>();
+    9 | fs.readFileSync = mockFs.readFileSync;
+   10 | 
+   11 | const consoleWarnMock = jest.spyOn(console, 'warn').mockImplementation(() => {});
+   12 | 
+   13 | describe('GlobalConfig', () => {
+   14 | 	beforeEach(() => {
+   15 | 		Container.reset();
+   16 | 		jest.clearAllMocks();
+   17 | 	});
+   18 | 
+   19 | 	const originalEnv = process.env;
+   20 | 	afterEach(() => {
+   21 | 		process.env = originalEnv;
+   22 | 	});
+   23 | 
+   24 | 	const defaultConfig: GlobalConfig = {
+   25 | 		path: '/',
+   26 | 		host: 'localhost',
+   27 | 		port: 5678,
+   28 | 		listen_address: '0.0.0.0',
+   29 | 		protocol: 'http',
+   30 | 		database: {
+   31 | 			logging: {
+   32 | 				enabled: false,
+   33 | 				maxQueryExecutionTime: 0,
+   34 | 				options: 'error',
+   35 | 			},
+   36 | 			mysqldb: {
+   37 | 				database: 'n8n',
+   38 | 				host: 'localhost',
+   39 | 				password: '',
+   40 | 				port: 3306,
+   41 | 				user: 'root',
+   42 | 			},
+   43 | 			postgresdb: {
+   44 | 	

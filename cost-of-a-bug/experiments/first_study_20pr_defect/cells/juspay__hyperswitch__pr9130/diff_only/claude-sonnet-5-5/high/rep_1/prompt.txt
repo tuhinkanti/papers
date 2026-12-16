@@ -1,0 +1,275 @@
+# Pull Request Under Review
+- Repository: juspay/hyperswitch
+- Language: Rust
+- PR Number: #9130
+- Title: feat(connector): [Checkout] Add Google Pay Predecrypt Flow
+- Base Commit: b26e845198407f3672a7f80d8eea670419858e0e
+- Review Commit: 0231de6ae6795ef7fa85e5ab87b6fe46a4955333
+
+## Unified Diff
+```diff
+diff --git a/config/config.example.toml b/config/config.example.toml
+index a3b7432..0c5e1f7 100644
+--- a/config/config.example.toml
++++ b/config/config.example.toml
+@@ -471,7 +471,7 @@ force_cookies = true                 # Whether to use only cookies for JWT extra
+ #tokenization configuration which describe token lifetime and payment method for specific connector
+ [tokenization]
+ stripe = { long_lived_token = false, payment_method = "wallet", payment_method_type = { type = "disable_only", list = "google_pay" } }
+-checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization" }
++checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization",google_pay_pre_decrypt_flow = "network_tokenization" }
+ mollie = { long_lived_token = false, payment_method = "card" }
+ stax = { long_lived_token = true, payment_method = "card,bank_debit" }
+ square = { long_lived_token = false, payment_method = "card" }
+diff --git a/config/deployments/integration_test.toml b/config/deployments/integration_test.toml
+index c3b43b9..ce2b874 100644
+--- a/config/deployments/integration_test.toml
++++ b/config/deployments/integration_test.toml
+@@ -841,7 +841,7 @@ redsys = { payment_method = "card" }
+ #tokenization configuration which describe token lifetime and payment method for specific connector
+ [tokenization]
+ braintree = { long_lived_token = false, payment_method = "card" }
+-checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization" }
++checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization", google_pay_pre_decrypt_flow = "network_tokenization" }
+ gocardless = { long_lived_token = true, payment_method = "bank_debit" }
+ hipay = { long_lived_token = false, payment_method = "card" }
+ mollie = { long_lived_token = false, payment_method = "card" }
+diff --git a/config/deployments/production.toml b/config/deployments/production.toml
+index e476068..1f3dfd1 100644
+--- a/config/deployments/production.toml
++++ b/config/deployments/production.toml
+@@ -850,7 +850,7 @@ redsys = { payment_method = "card" }
+ #tokenization configuration which describe token lifetime and payment method for specific connector
+ [tokenization]
+ braintree = { long_lived_token = false, payment_method = "card" }
+-checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization" }
++checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization", google_pay_pre_decrypt_flow = "network_tokenization" }
+ gocardless = { long_lived_token = true, payment_method = "bank_debit" }
+ hipay = { long_lived_token = false, payment_method = "card" }
+ mollie = { long_lived_token = false, payment_method = "card" }
+diff --git a/config/deployments/sandbox.toml b/config/deployments/sandbox.toml
+index ebcfa28..f00d273 100644
+--- a/config/deployments/sandbox.toml
++++ b/config/deployments/sandbox.toml
+@@ -857,7 +857,7 @@ redsys = { payment_method = "card" }
+ #tokenization configuration which describe token lifetime and payment method for specific connector
+ [tokenization]
+ braintree = { long_lived_token = false, payment_method = "card" }
+-checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization" }
++checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization", google_pay_pre_decrypt_flow = "network_tokenization" }
+ gocardless = { long_lived_token = true, payment_method = "bank_debit" }
+ hipay = { long_lived_token = false, payment_method = "card" }
+ mollie = { long_lived_token = false, payment_method = "card" }
+diff --git a/config/development.toml b/config/development.toml
+index fe311ef..2133f88 100644
+--- a/config/development.toml
++++ b/config/development.toml
+@@ -986,7 +986,7 @@ apple_pay = { country = "US,CA,IL,GB", currency = "ILS,USD,EUR" }
+ 
+ [tokenization]
+ stripe = { long_lived_token = false, payment_method = "wallet", payment_method_type = { type = "disable_only", list = "google_pay" } }
+-checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization" }
++checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization", google_pay_pre_decrypt_flow = "network_tokenization"  }
+ stax = { long_lived_token = true, payment_method = "card,bank_debit" }
+ mollie = { long_lived_token = false, payment_method = "card" }
+ square = { long_lived_token = false, payment_method = "card" }
+diff --git a/config/docker_compose.toml b/config/docker_compose.toml
+index fbe2be1..372546d 100644
+--- a/config/docker_compose.toml
++++ b/config/docker_compose.toml
+@@ -392,7 +392,7 @@ workers = 1
+ #tokenization configuration which describe token lifetime and payment method for specific connector
+ [tokenization]
+ stripe = { long_lived_token = false, payment_method = "wallet", payment_method_type = { type = "disable_only", list = "google_pay" } }
+-checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization" }
++checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization", google_pay_pre_decrypt_flow = "network_tokenization" }
+ mollie = { long_lived_token = false, payment_method = "card" }
+ stax = { long_lived_token = true, payment_method = "card,bank_debit" }
+ square = { long_lived_token = false, payment_method = "card" }
+diff --git a/crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs b/crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs
+index 41e56f1..705a91b 100644
+--- a/crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs
++++ b/crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs
+@@ -212,6 +212,19 @@ pub enum PaymentSource {
+     Card(CardSource),
+     Wallets(WalletSource),
+     ApplePayPredecrypt(Box<ApplePayPredecrypt>),
++    GooglePayPredecrypt(Box<GooglePayPredecrypt>),
++}
++
++#[derive(Debug, Serialize)]
++pub struct GooglePayPredecrypt {
++    #[serde(rename = "type")]
++    _type: String,
++    token: cards::CardNumber,
++    token_type: String,
++    expiry_month: Secret<String>,
++    expiry_year: Secret<String>,
++    eci: Option<String>,
++    cryptogram: Secret<String>,
+ }
+ 
+ #[derive(Debug, Serialize)]
+@@ -317,21 +330,55 @@ impl TryFrom<&CheckoutRouterData<&PaymentsAuthorizeRouterData>> for PaymentsRequ
+                 Ok(a)
+             }
+             PaymentMethodData::Wallet(wallet_data) => match wallet_data {
+-                WalletData::GooglePay(_) => Ok(PaymentSource::Wallets(WalletSource {
+-                    source_type: CheckoutSourceTypes::Token,
+-                    token: match item.router_data.get_payment_method_token()? {
+-                        PaymentMethodToken::Token(token) => token,
+-                        PaymentMethodToken::ApplePayDecrypt(_) => Err(
+-                            unimplemented_payment_method!("Apple Pay", "Simplified", "Checkout"),
+-                        )?,
++                WalletData::GooglePay(_) => {
++                    let payment_method_token = item.router_data.get_payment_method_token()?;
++                    match payment_method_token {
++                        PaymentMethodToken::Token(token) => {
++                            Ok(PaymentSource::Wallets(WalletSource {
++                                source_type: CheckoutSourceTypes::Token,
++                                token,
++                            }))
++                        }
++                        PaymentMethodToken::GooglePayDecrypt(google_pay_decrypted_data) => {
++                            let token = google_pay_decrypted_data
++                                .application_primary_account_number
++                                .clone();
++                            let expiry_month = google_pay_decrypted_data
++                                .get_expiry_month()
++                                .change_context(errors::ConnectorError::InvalidDataFormat {
++                                    field_name: "payment_method_data.card.card_exp_month",
++                                })?;
++                            let expiry_year = google_pay_decrypted_data
++                                .get_four_digit_expiry_year()
++                                .change_context(errors::ConnectorError::InvalidDataFormat {
++                                    field_name: "payment_method_data.card.card_exp_year",
++                                })?;
++                            let cryptogram = google_pay_decrypted_data
++                                .cryptogram
++                                .clone()
++                                .ok_or_else(|| errors::ConnectorError::MissingRequiredField {
++                                    field_name: "cryptogram",
++                                })?;
++                            Ok(PaymentSource::GooglePayPredecrypt(Box::new(
++                                GooglePayPredecrypt {
++                                    _type: "network_token".to_string(),
++                                    token,
++                                    token_type: "googlepay".to_string(),
++                                    expiry_month,
++                                    expiry_year,
++                                    eci: Some("06".to_string()),
++                                    cryptogram,
++                                },
++                            )))
++                        }
+                         PaymentMethodToken::PazeDecrypt(_) => {
+                             Err(unimplemented_payment_method!("Paze", "Checkout"))?
+                         }
+-                        PaymentMethodToken::GooglePayDecrypt(_) => {
+-                            Err(unimplemented_payment_method!("Google Pay", "Checkout"))?
++                        PaymentMethodToken::ApplePayDecrypt(_) => {
++                            Err(unimplemented_payment_method!("Apple Pay", "Checkout"))?
+                         }
+-                    },
+-                })),
++                    }
++                }
+                 WalletData::ApplePay(_) => {
+                     let payment_method_token = item.router_data.get_payment_method_token()?;
+                     match payment_method_token {
+diff --git a/crates/router/src/configs/settings.rs b/crates/router/src/configs/settings.rs
+index 84bc63c..d28dabe 100644
+--- a/crates/router/src/configs/settings.rs
++++ b/crates/router/src/configs/settings.rs
+@@ -637,6 +637,7 @@ pub struct PaymentMethodTokenFilter {
+     pub payment_method_type: Option<PaymentMethodTypeTokenFilter>,
+     pub long_lived_token: bool,
+     pub apple_pay_pre_decrypt_flow: Option<ApplePayPreDecryptFlow>,
++    pub google_pay_pre_decrypt_flow: Option<GooglePayPreDecryptFlow>,
+     pub flow: Option<PaymentFlow>,
+ }
+ 
+@@ -654,6 +655,14 @@ pub enum ApplePayPreDecryptFlow {
+     NetworkTokenization,
+ }
+ 
++#[derive(Debug, Deserialize, Clone, Default)]
++#[serde(deny_unknown_fields, rename_all = "snake_case")]
++pub enum GooglePayPreDecryptFlow {
++    #[default]
++    ConnectorTokenization,
++    NetworkTokenization,
++}
++
+ #[derive(Debug, Deserialize, Clone, Default)]
+ pub struct TempLockerEnablePaymentMethodFilter {
+     #[serde(deserialize_with = "deserialize_hashset")]
+diff --git a/crates/router/src/core/payments.rs b/crates/router/src/core/payments.rs
+index 77deaae..03df132 100644
+--- a/crates/router/src/core/payments.rs
++++ b/crates/router/src/core/payments.rs
+@@ -108,7 +108,9 @@ use crate::core::routing::helpers as routing_helpers;
+ #[cfg(all(feature = "v1", feature = "dynamic_routing"))]
+ use crate::types::api::convert_connector_data_to_routable_connectors;
+ use crate::{
+-    configs::settings::{ApplePayPreDecryptFlow, PaymentFlow, PaymentMethodTypeTokenFilter},
++    configs::settings::{
++        ApplePayPreDecryptFlow, GooglePayPreDecryptFlow, PaymentFlow, PaymentMethodTypeTokenFilter,
++    },
+     consts,
+     core::{
+         errors::{self, CustomResult, RouterResponse, RouterResult},
+@@ -6854,6 +6856,11 @@ fn is_payment_method_tokenization_enabled_for_connector(
+                     payment_method_token,
+                     connector_filter.apple_pay_pre_decrypt_flow.clone(),
+                 )
++                && is_google_pay_pre_decrypt_type_connector_tokenization(
++                    payment_method_type,
++                    payment_method_token,
++                    connector_filter.google_pay_pre_decrypt_flow.clone(),
++                )
+                 && is_payment_flow_allowed_for_connector(
+                     mandate_flow_enabled,
+                     connector_filter.flow.clone(),
+@@ -6894,6 +6901,23 @@ fn is_apple_pay_pre_decrypt_type_connector_tokenization(
+     }
+ }
+ 
++fn is_google_pay_pre_decrypt_type_connector_tokenization(
++    payment_method_type: Option<storage::enums::PaymentMethodType>,
++    payment_method_token: Option<&PaymentMethodToken>,
++    google_pay_pre_decrypt_flow_filter: Option<GooglePayPreDecryptFlow>,
++) -> bool {
++    match (payment_method_type, payment_method_token) {
++        (
++            Some(storage::enums::PaymentMethodType::GooglePay),
++            Some(PaymentMethodToken::GooglePayDecrypt(..)),
++        ) => !matches!(
++            google_pay_pre_decrypt_flow_filter,
++            Some(GooglePayPreDecryptFlow::NetworkTokenization)
++        ),
++        _ => true,
++    }
++}
++
+ fn decide_apple_pay_flow(
+     state: &SessionState,
+     payment_method_type: Option<enums::PaymentMethodType>,
+diff --git a/loadtest/config/development.toml b/loadtest/config/development.toml
+index b545322..7b3c84b 100644
+--- a/loadtest/config/development.toml
++++ b/loadtest/config/development.toml
+@@ -680,7 +680,7 @@ apple_pay = { country = "US,CA,IL,GB", currency = "ILS,USD,EUR" }
+ #tokenization configuration which describe token lifetime and payment method for specific connector
+ [tokenization]
+ stripe = { long_lived_token = false, payment_method = "wallet", payment_method_type = { type = "disable_only", list = "google_pay" } }
+-checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization" }
++checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization", google_pay_pre_decrypt_flow = "network_tokenization" }
+ mollie = { long_lived_token = false, payment_method = "card" }
+ braintree = { long_lived_token = false, payment_method = "card" }
+ gocardless = { long_lived_token = true, payment_method = "bank_debit" }
+
+```
+
+
+Review the Pull Request above and return ONLY the JSON object with your findings.

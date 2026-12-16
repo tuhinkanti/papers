@@ -1,0 +1,105 @@
+Pull Request: lvgl__lvgl#pr8164
+
+=== REFERENCE COMMENTS (8) ===
+[REF 0] path=docs/src/details/widgets/animimg.rst lines=34-37 cat=Maintainability and Readability note=The doc update matches the new API split, but wording/signature could be more accurate:
+
+1) Naming/behavior: `lv_animimg_set_src_reverse` in code sets animation values from `num` to `0` (reverse direction). The docs currently say “flip playback”, which reads like a mirroring/ping-pong effect. Consider renaming the description to “reverse playback” / “play frames in reverse order” (or explicitly define what “flip playback” means).
+
+2) Signature accuracy: header uses `const void * dsc[]` (array of pointers). The docs use `dsc[]` without type; consider documenting it as `const void * dsc[]` (or the higher-level expected type if there is one) to help users migrating from the old 4-arg API.
+
+```suggestion
+:cpp:expr:`lv_animimg_set_src(animimg, const void * dsc[], num)`.
+
+To set the image sources for reverse playback of the animation, use
+:cpp:expr:`lv_animimg_set_src_reverse(animimg, const void * dsc[], num)`.
+```
+[REF 1] path=src/widgets/animimage/lv_animimage.c lines=110-125 cat=Maintainability and Readability note=Duplicate setup logic in `lv_animimg_set_src` and `lv_animimg_set_src_reverse` functions should be refactored into a private static helper function to eliminate code duplication while maintaining API compatibility.
+[REF 2] path=src/widgets/animimage/lv_animimage.c lines=110-117 cat=Security Vulnerability note=Buffer/OOB risk from animation range: `lv_anim_set_values(..., 0, (int32_t)num)` allows `idx==num`. `index_change` only clamps `idx >= pic_count` to `pic_count - 1`, so `idx==num` becomes `num-1` (OK) **unless `num==0`**, where it becomes `-1` and then `animimg->dsc[-1]` is accessed. Also in reverse API you start from `(int32_t)num`, which will also become `-1` when `num==0` after clamping. Suggest guarding `num==0` early (set `dsc`, set `pic_count=0`, and return), and ideally use `num-1` as start/end values when `num>0` to avoid ever producing `idx==num`.
+
+```suggestion
+void lv_animimg_set_src(lv_obj_t * obj, const void * dsc[], size_t num)
+{
+    LV_ASSERT_OBJ(obj, MY_CLASS);
+    lv_animimg_t * animimg = (lv_animimg_t *)obj;
+    animimg->dsc = dsc;
+    animimg->pic_count = num;
+
+    if(num == 0) {
+        /* No frames: avoid idx underflow in index_change */
+        return;
+    }
+
+    lv_anim_set_values(&animimg->anim, 0, (int32_t)num - 1);
+}
+
+void lv_animimg_set_src_reverse(lv_obj_t * obj, const void * dsc[], size_t num)
+{
+    LV_ASSERT_OBJ(obj, MY_CLASS);
+    lv_animimg_t * animimg = (lv_animimg_t *)obj;
+    animimg->dsc = dsc;
+    animimg->pic_count = num;
+
+    if(num == 0) {
+        return;
+    }
+
+    lv_anim_set_values(&animimg->anim, (int32_t)num - 1, 0);
+}
+```
+[REF 3] path=src/widgets/animimage/lv_animimage.h lines=76-76 cat=Maintainability and Readability note=**Breaking API Change - This is NOT backwards compatible**
+
+The PR description claims to "ensure backwards compatibility" but this change breaks the existing API. The original function signature was:
+```c
+void lv_animimg_set_src(lv_obj_t * obj, const void * dsc[], size_t num, bool reverse);
+```
+
+Removing the `reverse` parameter means any existing code calling this function with 4 arguments will fail to compile. This is a **breaking change**.
+
+**Suggested Fix:**
+To maintain true backwards compatibility, you should:
+
+1. Keep the original 4-parameter function and mark it as deprecated, OR
+2. Use a macro/inline wrapper to maintain the old signature
+
+For example:
+```c
+// New implementation
+void lv_animimg_set_src(lv_obj_t * obj, const void * dsc[], size_t num);
+void lv_animimg_set_src_reverse(lv_obj_t * obj, const void * dsc[], size_t num);
+
+// Backwards compatibility - deprecated
+static inline void lv_animimg_set_src_legacy(lv_obj_t * obj, const void * dsc[], size_t num, bool reverse) {
+    if(reverse) {
+        lv_animimg_set_src_reverse(obj, dsc, num);
+    } else {
+        lv_animimg_set_src(obj, dsc, num);
+    }
+}
+```
+
+Or consider if the API design should use a single function with flags/options struct instead of two separate functions.
+[REF 4] path=src/widgets/animimage/lv_animimage.h lines=78-84 cat=Maintainability and Readability note=The term "flip playback" is ambiguous and usually implies image mirroring (flipping) rather than playing the animation backwards. "Reverse playback" is the standard term and is clearer. 
+
+Also, there are minor grammatical improvements suggested:
+- "pointer to a series images" -> "pointer to a series of images"
+- "images' number" -> "number of images"
+
+[REF 5] path=docs/src/details/widgets/animimg.rst lines=36-36 cat=Maintainability and Readability note=Grammatical issue: Missing article 'the' before 'animation image'. Should be '...flip playback of the animation image' for proper grammar.
+
+[REF 6] path=docs/src/details/widgets/animimg.rst lines=36-37 cat=Maintainability and Readability note=Grammar issue: 'images source' should be 'image sources' (plural form). This improves consistency and readability of the documentation.
+
+[REF 7] path=src/widgets/animimage/lv_animimage.c lines=118-118 cat=Code Defect note=**Bug: Missing closing brace**
+
+The `lv_animimg_set_src` function is missing its closing brace `}`. This will cause a compilation error.
+
+The function should end with:
+```c
+    lv_anim_set_values(&animimg->anim, 0, (int32_t)num);
+}
+```
+
+=== CANDIDATE FINDINGS (2) ===
+[FINDING 0] path=src/widgets/animimage/lv_animimage.h lines=76-76 cat=Code Defect comment=Removing the fourth parameter makes existing calls to the base revision's public API fail to compile, even when they pass `false`. The updated widget docs list the new signatures but do not explain how to migrate callers that choose the direction at runtime. If the signature change is intentional, document that `false` maps to `lv_animimg_set_src()`, `true` maps to `lv_animimg_set_src_reverse()`, and a runtime flag now requires choosing between the two calls.
+[FINDING 1] path=tests/src/test_cases/widgets/test_animimg.c lines=53-57 cat=Maintainability and Readability comment=This test only checks that the widget pointer is non-null after calling a setter that cannot change that pointer. It would pass if the new setter were a no-op or configured forward playback. Check that the last frame plays first and that playback advances toward the first frame.
+
+Return ONLY the JSON object with semantic matches.

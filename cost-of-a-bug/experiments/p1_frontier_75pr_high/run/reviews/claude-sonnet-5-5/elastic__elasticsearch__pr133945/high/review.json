@@ -1,0 +1,33 @@
+{
+ "model": "claude-sonnet-5-5",
+ "instance_id": "elastic__elasticsearch#pr133945",
+ "arm": "high",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "server/src/main/java/org/elasticsearch/index/codec/vectors/DefaultIVFVectorsReader.java",
+   "start_line": 197,
+   "end_line": 198,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The prefetch buffer was previously a fixed 20% of centroids. It is now `visitRatio * numCentroids * 8`, clamped to `[1, numCentroids]`. For small visit ratios this is much smaller than before (below 20% whenever visitRatio < 0.025). The buffer is the only place where centroids are globally ordered by score across parents. Once it is exhausted, `updateQueue()` refills it from whichever parent was popped next, and those children are not compared with unscored children of other parents. If the search visits more centroids than `visitRatio` predicted, for example with filters or a larger-than-expected k, recall can drop compared with the old behavior. `visitRatio` is also not validated. A NaN value makes `Math.max` and `Math.min` return NaN, so the cast gives `bufferSize == 0`. The `while` loop then never runs, the iterator is empty, and the search returns no results."
+  },
+  {
+   "path": "server/src/main/java/org/elasticsearch/index/codec/vectors/DefaultIVFVectorsReader.java",
+   "start_line": 254,
+   "end_line": 278,
+   "side": "right",
+   "category": "Maintainability and Readability",
+   "severity": "low",
+   "comment": "`updateQueue()` is recursive. It calls itself after `populateOneChildrenGroup` and relies on that call producing at least one child, otherwise it recurses once per remaining parent. With the smaller buffers from this change, refills happen more often, so this path is exercised more. An iterative loop would be clearer and would avoid deep recursion. The queue-capacity semantics should also be documented: `bufferSize` is now only a soft target, since `NeighborQueue.add` can grow the underlying heap."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 9973,
+ "output_tokens": 2220,
+ "reasoning_tokens": 0,
+ "cost_usd_reported": 0.062088000000000004,
+ "seconds": 18.5,
+ "missing_usage": false
+}

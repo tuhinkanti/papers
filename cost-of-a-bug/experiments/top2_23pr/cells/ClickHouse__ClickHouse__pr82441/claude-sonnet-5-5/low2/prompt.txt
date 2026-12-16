@@ -1,0 +1,1253 @@
+# Pull Request Under Review
+- Repository: ClickHouse/ClickHouse
+- Language: C++
+- PR Number: #82441
+- Title: (unavailable)
+- Base Commit: 1c01feef2757648e0b1b801cf1f81c59de527bb6
+- Review Commit: 314352043db0170026d11475bcaf67c7bb4fc311
+
+## Unified Diff
+```diff
+diff --git a/src/Backups/tests/gtest_backup_entries.cpp b/src/Backups/tests/gtest_backup_entries.cpp
+index 5095b248b..f1c1884a6 100644
+--- a/src/Backups/tests/gtest_backup_entries.cpp
++++ b/src/Backups/tests/gtest_backup_entries.cpp
+@@ -1,5 +1,6 @@
+ #include <gtest/gtest.h>
+ 
++#include <Common/JemallocNodumpSTLAllocator.h>
+ #include <Common/tests/gtest_global_context.h>
+ #include <Backups/BackupEntryFromAppendOnlyFile.h>
+ #include <Backups/BackupEntryFromImmutableFile.h>
+@@ -33,7 +34,7 @@ protected:
+         settings->disk_path = "encrypted/";
+ 
+         settings->current_algorithm = FileEncryption::Algorithm::AES_128_CTR;
+-        String key = "1234567890123456";
++        NoDumpString key = "1234567890123456";
+         UInt128 fingerprint = FileEncryption::calculateKeyFingerprint(key);
+         settings->all_keys[fingerprint] = key;
+         settings->current_key = key;
+diff --git a/src/Common/AwsNodumpMemoryManager.cpp b/src/Common/AwsNodumpMemoryManager.cpp
+new file mode 100644
+index 000000000..150f41eec
+--- /dev/null
++++ b/src/Common/AwsNodumpMemoryManager.cpp
+@@ -0,0 +1,24 @@
++#include <Common/AwsNodumpMemoryManager.h>
++
++#if USE_AWS_S3
++#if USE_JEMALLOC
++
++namespace DB
++{
++    void * AwsNodumpMemoryManager::AllocateMemory(std::size_t blockSize, std::size_t alignment, const char * /*allocationTag*/)
++    {
++        return DB::JemallocNodumpAllocatorImpl::instance().allocate(blockSize, alignment);
++    }
++
++    void AwsNodumpMemoryManager::FreeMemory(void * memoryPtr)
++    {
++        DB::JemallocNodumpAllocatorImpl::instance().deallocate(memoryPtr);
++    }
++
++    void AwsNodumpMemoryManager::Begin() {}
++
++    void AwsNodumpMemoryManager::End() {}
++}
++
++#endif
++#endif
+diff --git a/src/Common/AwsNodumpMemoryManager.h b/src/Common/AwsNodumpMemoryManager.h
+new file mode 100644
+index 000000000..c4e9f066c
+--- /dev/null
++++ b/src/Common/AwsNodumpMemoryManager.h
+@@ -0,0 +1,26 @@
++#pragma once
++
++#include "config.h"
++
++#if USE_AWS_S3
++#if USE_JEMALLOC
++
++#include <Common/JemallocNodumpAllocatorImpl.h>
++#include <aws/core/utils/memory/MemorySystemInterface.h>
++
++namespace DB
++{
++
++class AwsNodumpMemoryManager : public Aws::Utils::Memory::MemorySystemInterface
++{
++public:
++    void * AllocateMemory(std::size_t blockSize, std::size_t alignment, const char * /*allocationTag*/) override;
++    void FreeMemory(void * memoryPtr) override;
++    void Begin() override;
++    void End() override;
++};
++
++}
++
++#endif
++#endif
+diff --git a/src/Common/JemallocNodumpAllocatorImpl.cpp b/src/Common/JemallocNodumpAllocatorImpl.cpp
+new file mode 100644
+index 000000000..7fa98d328
+--- /dev/null
++++ b/src/Common/JemallocNodumpAllocatorImpl.cpp
+@@ -0,0 +1,84 @@
++#include <Common/JemallocNodumpAllocatorImpl.h>
++
++#if USE_JEMALLOC
++#include <Poco/Format.h>
++#include <base/errnoToString.h>
++#include <base/defines.h>
++#include <sys/mman.h>
++#include <cstring>
++
++namespace DB
++{
++
++JemallocNodumpAllocatorImpl & JemallocNodumpAllocatorImpl::instance()
++{
++    static JemallocNodumpAllocatorImpl allocator;
++    return allocator;
++}
++
++void * JemallocNodumpAllocatorImpl::allocate(size_t size, size_t alignment) const
++{
++    return mallocx(size, alignment ? flags | MALLOCX_ALIGN(alignment) : flags);
++}
++
++void JemallocNodumpAllocatorImpl::deallocate(void * p) const
++{
++    dallocx(p, flags);
++}
++
++void * JemallocNodumpAllocatorImpl::alloc(
++    extent_hooks_t * extent, void * new_addr, size_t size, size_t alignment, bool * zero, bool * commit, unsigned arena_ind)
++{
++    void * result = original_alloc_(extent, new_addr, size, alignment, zero, commit, arena_ind);
++    if (result != nullptr)
++    {
++#if defined(MADV_DONTDUMP)
++        if (auto ret = madvise(result, size, MADV_DONTDUMP))
++        {
++            throw std::runtime_error(Poco::format("Failed to run madvise: %s", errnoToString(ret)));
++        }
++#elif defined(MADV_NOCORE)
++        if (auto ret = madvise(result, size, MADV_NOCORE))
++        {
++            throw std::runtime_error(Poco::format("Failed to run madvise: %s", errnoToString(ret)));
++        }
++#endif
++    }
++    return result;
++}
++
++JemallocNodumpAllocatorImpl::JemallocNodumpAllocatorImpl()
++{
++    setupArena();
++}
++
++void JemallocNodumpAllocatorImpl::setupArena()
++{
++    size_t len = sizeof(arena_index);
++    if (auto ret = mallctl("arenas.create", &arena_index, &len, nullptr, 0))
++    {
++        throw std::runtime_error(Poco::format("Failed to create jemalloc arena: %s", errnoToString(ret)));
++    }
++    flags = MALLOCX_ARENA(arena_index) | MALLOCX_TCACHE_NONE;
++
++    const std::string key = Poco::format("arena.%u.extent_hooks", arena_index);
++    extent_hooks_t * hooks;
++    len = sizeof(extent_hooks_t *);
++    if (auto ret = mallctl(key.c_str(), &hooks, &len, nullptr, 0))
++    {
++        throw std::runtime_error(Poco::format("Failed to get default extent hooks (arena %u): %s", arena_index, errnoToString(ret)));
++    }
++    chassert(original_alloc_ == nullptr);
++    original_alloc_ = hooks->alloc;
++
++    extent_hooks_ = *hooks;
++    extent_hooks_.alloc = &JemallocNodumpAllocatorImpl::alloc;
++    extent_hooks_t * new_hooks = &extent_hooks_;
++    if (auto ret = mallctl(key.c_str(), nullptr, nullptr, &new_hooks, sizeof(extent_hooks_t *)))
++    {
++        throw std::runtime_error(Poco::format("Failed to set custom extent hooks (arena %u): %s", arena_index, errnoToString(ret)));
++    }
++}
++
++}
++#endif
+diff --git a/src/Common/JemallocNodumpAllocatorImpl.h b/src/Common/JemallocNodumpAllocatorImpl.h
+new file mode 100644
+index 000000000..abd734cf7
+--- /dev/null
++++ b/src/Common/JemallocNodumpAllocatorImpl.h
+@@ -0,0 +1,39 @@
++#pragma once
++
++#include "config.h"
++
++#if USE_JEMALLOC
++#include <jemalloc/jemalloc.h>
++
++namespace DB
++{
++
++class JemallocNodumpAllocatorImpl
++{
++public:
++    static JemallocNodumpAllocatorImpl & instance();
++
++    JemallocNodumpAllocatorImpl(const JemallocNodumpAllocatorImpl &) = delete;
++    JemallocNodumpAllocatorImpl & operator =(const JemallocNodumpAllocatorImpl &) = delete;
++
++    void * allocate(size_t size, size_t alignment = 0) const;
++    void deallocate(void * p) const;
++
++
++private:
++    inline static extent_hooks_t extent_hooks_{};
++    inline static extent_alloc_t * original_alloc_ = nullptr;
++
++    /// Used to allocate extents by jemalloc.
++    static void * alloc(
++        extent_hooks_t * extent, void * new_addr, size_t size, size_t alignment, bool * zero, bool * commit, unsigned arena_ind);
++
++    explicit JemallocNodumpAllocatorImpl();
++
++    void setupArena();
++
++    unsigned arena_index{0};
++    int flags{0};
++};
++}
++#endif
+diff --git a/src/Common/JemallocNodumpSTLAllocator.h b/src/Common/JemallocNodumpSTLAllocator.h
+new file mode 100644
+index 000000000..401915d99
+--- /dev/null
++++ b/src/Common/JemallocNodumpSTLAllocator.h
+@@ -0,0 +1,101 @@
++#pragma once
++
++#include "config.h"
++
++#include <string>
++#include <memory>
++
++#if USE_JEMALLOC
++
++#include <limits>
++#include <new>
++
++#include <jemalloc/jemalloc.h>
++#include <sys/mman.h>
++#include <Poco/Format.h>
++
++#include <Common/JemallocNodumpAllocatorImpl.h>
++
++
++namespace DB
++{
++
++template<typename T>
++class JemallocNodumpSTLAllocator
++{
++public:
++    using value_type = T;
++
++    JemallocNodumpSTLAllocator() noexcept = default;
++
++    template<typename U>
++    explicit JemallocNodumpSTLAllocator(const JemallocNodumpSTLAllocator<U> &) noexcept
++    {
++    }
++
++    T* allocate(std::size_t n)
++    {
++        static constexpr size_t element_size = sizeof(T);
++
++        if (n > std::numeric_limits<std::size_t>::max() / element_size)
++        {
++            throw std::bad_alloc();
++        }
++
++        const std::size_t bytes = n * element_size;
++        void * ptr = JemallocNodumpAllocatorImpl::instance().allocate(bytes);
++        if (!ptr)
++        {
++            throw std::bad_alloc();
++        }
++        return static_cast<T*>(ptr);
++    }
++
++    void deallocate(T* p, std::size_t /*n*/) noexcept
++    {
++        JemallocNodumpAllocatorImpl::instance().deallocate(p);
++    }
++};
++
++template<typename T, typename U>
++bool operator ==(const JemallocNodumpSTLAllocator<T> &, const JemallocNodumpSTLAllocator<U> &) noexcept
++{
++    return true;
++}
++
++template<typename T, typename U>
++bool operator !=(const JemallocNodumpSTLAllocator<T> & a, const JemallocNodumpSTLAllocator<U> & b) noexcept
++{
++    return !(a == b);
++}
++
++}
++#endif
++
++namespace DB
++{
++
++using NoDumpCharAllocator =
++#if USE_JEMALLOC
++    JemallocNodumpSTLAllocator<char>
++#else
++    std::allocator<char>
++#endif
++    ;
++
++/// Use for any sensitive data that needs to be excluded from core dumps.
++using NoDumpString = std::basic_string<
++    char,
++    std::char_traits<char>,
++    NoDumpCharAllocator
++>;
++
++inline NoDumpString toNoDumpString(std::string s)
++{
++    return NoDumpString(
++        s,
++        NoDumpCharAllocator()
++    );
++}
++
++}
+diff --git a/src/Common/NamedCollections/NamedCollectionsMetadataStorage.cpp b/src/Common/NamedCollections/NamedCollectionsMetadataStorage.cpp
+index f4f4c490e..30051fe9d 100644
+--- a/src/Common/NamedCollections/NamedCollectionsMetadataStorage.cpp
++++ b/src/Common/NamedCollections/NamedCollectionsMetadataStorage.cpp
+@@ -12,6 +12,7 @@
+ #include <Parsers/parseQuery.h>
+ #include <base/sort.h>
+ #include <boost/algorithm/hex.hpp>
++#include <Common/JemallocNodumpSTLAllocator.h>
+ #include <Common/NamedCollections/NamedCollectionConfiguration.h>
+ #include <Common/NamedCollections/NamedCollectionsMetadataStorage.h>
+ #include <Common/ZooKeeper/IKeeper.h>
+@@ -427,7 +428,7 @@ public:
+     }
+ 
+ private:
+-    std::string key;
++    NoDumpString key;
+     UInt128 key_fingerprint;
+     FileEncryption::Algorithm algorithm;
+ };
+diff --git a/src/Common/tests/gtest_aws_nodump_memory_manager.cpp b/src/Common/tests/gtest_aws_nodump_memory_manager.cpp
+new file mode 100644
+index 000000000..a74844980
+--- /dev/null
++++ b/src/Common/tests/gtest_aws_nodump_memory_manager.cpp
+@@ -0,0 +1,35 @@
++#include "config.h"
++
++#if USE_AWS_S3
++#if USE_JEMALLOC
++#include <gtest/gtest.h>
++#include <cstdint>
++
++#include <Common/AwsNodumpMemoryManager.h>
++
++using namespace DB;
++
++TEST(AwsNodumpMemoryManagerTest, BasicAllocation)
++{
++    AwsNodumpMemoryManager allocator;
++    void * ptr = allocator.AllocateMemory(128, 0, nullptr);
++    ASSERT_NE(ptr, nullptr);
++    memset(ptr, 0, 128);
++    ASSERT_NO_THROW(allocator.FreeMemory(ptr));
++}
++
++TEST(AwsNodumpMemoryManagerTest, AlignedAllocation)
++{
++    AwsNodumpMemoryManager allocator;
++    const size_t alignment = 64;
++    void * ptr = allocator.AllocateMemory(256, alignment, nullptr);
++
++    ASSERT_NE(ptr, nullptr);
++    uintptr_t ptr_address = reinterpret_cast<uintptr_t>(ptr);
++    EXPECT_EQ(ptr_address % alignment, 0);
++
++    ASSERT_NO_THROW(allocator.FreeMemory(ptr));
++}
++
++#endif
++#endif
+diff --git a/src/Common/tests/gtest_jemalloc_nodump_stl_allocator.cpp b/src/Common/tests/gtest_jemalloc_nodump_stl_allocator.cpp
+new file mode 100644
+index 000000000..724d75265
+--- /dev/null
++++ b/src/Common/tests/gtest_jemalloc_nodump_stl_allocator.cpp
+@@ -0,0 +1,93 @@
++#include "config.h"
++
++#if USE_JEMALLOC
++
++#include <gtest/gtest.h>
++#include <vector>
++#include <string>
++
++#include <Common/JemallocNodumpSTLAllocator.h>
++
++using namespace DB;
++
++TEST(JemallocNodumpSTLAllocatorTest, AllocateAndDeallocateSingleObject)
++{
++    JemallocNodumpSTLAllocator<int> alloc;
++    int * p = nullptr;
++
++    ASSERT_NO_THROW(p = alloc.allocate(1));
++    ASSERT_NE(p, nullptr);
++
++    *p = 42;
++    EXPECT_EQ(*p, 42);
++
++    ASSERT_NO_THROW(alloc.deallocate(p, 1));
++}
++
++TEST(JemallocNodumpSTLAllocatorTest, AllocateArray)
++{
++    JemallocNodumpSTLAllocator<char> allocator;
++    const size_t array_size = 512;
++    char * buffer = nullptr;
++
++    ASSERT_NO_THROW(buffer = allocator.allocate(array_size));
++    ASSERT_NE(buffer, nullptr);
++
++    for (size_t i = 0; i < array_size; ++i)
++    {
++        buffer[i] = static_cast<char>(i % 128);
++    }
++    for (size_t i = 0; i < array_size; ++i)
++    {
++        EXPECT_EQ(buffer[i], static_cast<char>(i % 128));
++    }
++
++    ASSERT_NO_THROW(allocator.deallocate(buffer, array_size));
++}
++
++TEST(JemallocNodumpSTLAllocatorTest, VectorWithInts)
++{
++    std::vector<int, JemallocNodumpSTLAllocator<int>> vec;
++    for (int i = 0; i < 100; ++i)
++    {
++        vec.push_back(i);
++    }
++
++    ASSERT_EQ(vec.size(), 100);
++    for (int i = 0; i < 100; ++i)
++    {
++        EXPECT_EQ(vec[i], i);
++    }
++}
++
++TEST(JemallocNodumpSTLAllocatorTest, VectorWithStrings)
++{
++    std::vector<std::string, JemallocNodumpSTLAllocator<std::string>> vec;
++    vec.push_back("hello");
++    vec.push_back("world");
++
++    ASSERT_EQ(vec.size(), 2);
++    EXPECT_EQ(vec[0], "hello");
++    EXPECT_EQ(vec[1], "world");
++}
++
++TEST(JemallocNodumpSTLAllocatorTest, ThrowsOnTooLargeAllocation)
++{
++    JemallocNodumpSTLAllocator<int> allocator;
++    const size_t too_large_size = std::numeric_limits<std::size_t>::max();
++    EXPECT_THROW(allocator.allocate(too_large_size), std::bad_alloc);
++}
++
++TEST(JemallocNodumpSTLAllocatorTest, EqualityOperators)
++{
++    JemallocNodumpSTLAllocator<int> alloc1;
++    JemallocNodumpSTLAllocator<int> alloc2;
++    JemallocNodumpSTLAllocator<double> alloc3;
++
++    EXPECT_TRUE(alloc1 == alloc2);
++    EXPECT_FALSE(alloc1 != alloc2);
++
++    EXPECT_TRUE(alloc1 == alloc3);
++    EXPECT_FALSE(alloc1 != alloc3);
++}
++#endif
+diff --git a/src/Disks/DiskEncrypted.cpp b/src/Disks/DiskEncrypted.cpp
+index ac41b32fd..5c5f0e871 100644
+--- a/src/Disks/DiskEncrypted.cpp
++++ b/src/Disks/DiskEncrypted.cpp
+@@ -10,7 +10,7 @@
+ #include <boost/algorithm/hex.hpp>
+ #include <Common/quoteString.h>
+ #include <Common/typeid_cast.h>
+-
++#include <Common/JemallocNodumpSTLAllocator.h>
+ 
+ namespace DB
+ {
+@@ -29,6 +29,7 @@ namespace
+ 
+     constexpr Algorithm DEFAULT_ENCRYPTION_ALGORITHM = Algorithm::AES_128_CTR;
+ 
++    template<typename String>
+     String unhexKey(const String & hex)
+     {
+         try
+@@ -43,20 +44,20 @@ namespace
+ 
+     /// Reads encryption keys from the configuration.
+     void getKeysFromConfig(const Poco::Util::AbstractConfiguration & config, const String & config_prefix,
+-                           std::map<UInt64, String> & out_keys_by_id, Strings & out_keys_without_id)
++                           std::map<UInt64, NoDumpString> & out_keys_by_id, std::vector<NoDumpString> & out_keys_without_id)
+     {
+         Strings config_keys;
+         config.keys(config_prefix, config_keys);
+ 
+         for (const std::string & config_key : config_keys)
+         {
+-            String key;
++            NoDumpString key;
+             std::optional<UInt64> key_id;
+ 
+             if ((config_key == "key") || config_key.starts_with("key["))
+             {
+                 String key_path = config_prefix + "." + config_key;
+-                key = config.getString(key_path);
++                key = toNoDumpString(config.getString(key_path));
+                 String key_id_path = key_path + "[@id]";
+                 if (config.has(key_id_path))
+                     key_id = config.getUInt64(key_id_path);
+@@ -64,7 +65,7 @@ namespace
+             else if ((config_key == "key_hex") || config_key.starts_with("key_hex["))
+             {
+                 String key_path = config_prefix + "." + config_key;
+-                key = unhexKey(config.getString(key_path));
++                key = unhexKey(toNoDumpString(config.getString(key_path)));
+                 String key_id_path = key_path + "[@id]";
+                 if (config.has(key_id_path))
+                     key_id = config.getUInt64(key_id_path);
+@@ -94,8 +95,8 @@ namespace
+     }
+ 
+     /// Reads the current encryption key from the configuration.
+-    String getCurrentKeyFromConfig(const Poco::Util::AbstractConfiguration & config, const String & config_prefix,
+-                                   const std::map<UInt64, String> & keys_by_id, const Strings & keys_without_id)
++    NoDumpString getCurrentKeyFromConfig(const Poco::Util::AbstractConfiguration & config, const String & config_prefix,
++                                   const std::map<UInt64, NoDumpString> & keys_by_id, const std::vector<NoDumpString> & keys_without_id)
+     {
+         String key_path = config_prefix + ".current_key";
+         String key_hex_path = config_prefix + ".current_key_hex";
+@@ -104,7 +105,7 @@ namespace
+         if (config.has(key_path) + config.has(key_hex_path) + config.has(key_id_path) > 1)
+             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The current key is specified multiple times");
+ 
+-        auto check_current_key_found = [&](const String & current_key_)
++        auto check_current_key_found = [&](const NoDumpString & current_key_)
+         {
+             for (const auto & [_, key] : keys_by_id)
+             {
+@@ -121,13 +122,13 @@ namespace
+ 
+         if (config.has(key_path))
+         {
+-            String current_key = config.getString(key_path);
++            NoDumpString current_key = toNoDumpString(config.getString(key_path));
+             check_current_key_found(current_key);
+             return current_key;
+         }
+         if (config.has(key_hex_path))
+         {
+-            String current_key = unhexKey(config.getString(key_hex_path));
++            NoDumpString current_key = unhexKey(toNoDumpString(config.getString(key_hex_path)));
+             check_current_key_found(current_key);
+             return current_key;
+         }
+@@ -189,8 +190,8 @@ namespace
+         {
+             auto res = std::make_unique<DiskEncryptedSettings>();
+ 
+-            std::map<UInt64, String> keys_by_id;
+-            Strings keys_without_id;
++            std::map<UInt64, NoDumpString> keys_by_id;
++            std::vector<NoDumpString> keys_without_id;
+             getKeysFromConfig(config, config_prefix, keys_by_id, keys_without_id);
+ 
+             for (const auto & [key_id, key] : keys_by_id)
+@@ -210,7 +211,7 @@ namespace
+                 res->all_keys[fingerprint] = key;
+             }
+ 
+-            String current_key = getCurrentKeyFromConfig(config, config_prefix, keys_by_id, keys_without_id);
++            NoDumpString current_key = getCurrentKeyFromConfig(config, config_prefix, keys_by_id, keys_without_id);
+             res->current_key = current_key;
+             res->current_key_fingerprint = calculateKeyFingerprint(current_key);
+ 
+@@ -376,7 +377,7 @@ std::unique_ptr<ReadBufferFromFileBase> DiskEncrypted::readFile(
+     }
+     auto encryption_settings = current_settings.get();
+     FileEncryption::Header header = readHeader(*buffer);
+-    String key = encryption_settings->findKeyByFingerprint(header.key_fingerprint, path);
++    NoDumpString key = encryption_settings->findKeyByFingerprint(header.key_fingerprint, path);
+     return std::make_unique<ReadBufferFromEncryptedFile>(path, settings.local_fs_buffer_size, std::move(buffer), key, header);
+ }
+ 
+diff --git a/src/Disks/DiskEncryptedTransaction.cpp b/src/Disks/DiskEncryptedTransaction.cpp
+index a528564fd..1f993780e 100644
+--- a/src/Disks/DiskEncryptedTransaction.cpp
++++ b/src/Disks/DiskEncryptedTransaction.cpp
+@@ -39,7 +39,7 @@ FileEncryption::Header readHeader(ReadBufferFromFileBase & read_buffer)
+ 
+ }
+ 
+-String DiskEncryptedSettings::findKeyByFingerprint(UInt128 key_fingerprint, const String & path_for_logs) const
++NoDumpString DiskEncryptedSettings::findKeyByFingerprint(UInt128 key_fingerprint, const String & path_for_logs) const
+ {
+     auto it = all_keys.find(key_fingerprint);
+     if (it == all_keys.end())
+@@ -68,7 +68,7 @@ std::unique_ptr<WriteBufferFromFileBase> DiskEncryptedTransaction::writeFile( //
+ {
+     auto wrapped_path = wrappedPath(path);
+     FileEncryption::Header header;
+-    String key;
++    NoDumpString key;
+     UInt64 old_file_size = 0;
+     if (mode == WriteMode::Append && delegate_disk->existsFile(wrapped_path))
+     {
+diff --git a/src/Disks/DiskEncryptedTransaction.h b/src/Disks/DiskEncryptedTransaction.h
+index 26f4c979b..6bd190ea7 100644
+--- a/src/Disks/DiskEncryptedTransaction.h
++++ b/src/Disks/DiskEncryptedTransaction.h
+@@ -4,6 +4,7 @@
+ 
+ #if USE_SSL
+ 
++#include <Common/JemallocNodumpSTLAllocator.h>
+ #include <Disks/IDiskTransaction.h>
+ #include <Disks/IDisk.h>
+ #include <IO/ReadBufferFromFile.h>
+@@ -18,13 +19,13 @@ struct DiskEncryptedSettings
+ {
+     DiskPtr wrapped_disk;
+     String disk_path;
+-    String current_key;
++    NoDumpString current_key;
+     UInt128 current_key_fingerprint;
+     FileEncryption::Algorithm current_algorithm;
+-    std::unordered_map<UInt128 /* fingerprint */, String /* key */> all_keys;
++    std::unordered_map<UInt128 /* fingerprint */, NoDumpString /* key */> all_keys;
+ 
+     /// Returns an encryption key found by its fingerprint.
+-    String findKeyByFingerprint(UInt128 key_fingerprint, const String & path_for_logs) const;
++    NoDumpString findKeyByFingerprint(UInt128 key_fingerprint, const String & path_for_logs) const;
+ };
+ 
+ 
+diff --git a/src/Disks/tests/gtest_disk_encrypted.cpp b/src/Disks/tests/gtest_disk_encrypted.cpp
+index 1a3579669..aafa97198 100644
+--- a/src/Disks/tests/gtest_disk_encrypted.cpp
++++ b/src/Disks/tests/gtest_disk_encrypted.cpp
+@@ -38,7 +38,7 @@ protected:
+         local_disk.reset();
+     }
+ 
+-    DiskPtr makeEncryptedDisk(FileEncryption::Algorithm algorithm, const String & key, DiskPtr non_encrypted_disk, const String & path = "")
++    DiskPtr makeEncryptedDisk(FileEncryption::Algorithm algorithm, const NoDumpString & key, DiskPtr non_encrypted_disk, const String & path = "")
+     {
+         auto settings = std::make_unique<DiskEncryptedSettings>();
+         settings->wrapped_disk = non_encrypted_disk;
+diff --git a/src/IO/FileEncryptionCommon.cpp b/src/IO/FileEncryptionCommon.cpp
+index d9657bec8..bf4dc6766 100644
+--- a/src/IO/FileEncryptionCommon.cpp
++++ b/src/IO/FileEncryptionCommon.cpp
+@@ -277,7 +277,7 @@ InitVector InitVector::random()
+ }
+ 
+ 
+-Encryptor::Encryptor(Algorithm algorithm_, const String & key_, const InitVector & iv_)
++Encryptor::Encryptor(Algorithm algorithm_, const NoDumpString & key_, const InitVector & iv_)
+     : key(key_)
+     , init_vector(iv_)
+     , evp_cipher(getCipher(algorithm_))
+@@ -451,14 +451,14 @@ void Header::write(WriteBuffer & out) const
+     out.write(zero_bytes, reserved_size);
+ }
+ 
+-UInt128 calculateKeyFingerprint(const String & key)
++UInt128 calculateKeyFingerprint(const NoDumpString & key)
+ {
+     const UInt64 seed0 = 0x4368456E63727970ULL; // ChEncryp
+     const UInt64 seed1 = 0x7465644469736B46ULL; // tedDiskF
+     return sipHash128Keyed(seed0, seed1, key.data(), key.size());
+ }
+ 
+-UInt128 calculateV1KeyFingerprint(const String & key, UInt64 key_id)
++UInt128 calculateV1KeyFingerprint(const NoDumpString & key, UInt64 key_id)
+ {
+     /// In the version 1 we stored {key_id, very_small_hash(key)} instead of a fingerprint.
+     UInt8 small_key_hash = sipHash64(key.data(), key.size()) & 0x0F;
+diff --git a/src/IO/FileEncryptionCommon.h b/src/IO/FileEncryptionCommon.h
+index d77dcfb42..b3c9a710c 100644
+--- a/src/IO/FileEncryptionCommon.h
++++ b/src/IO/FileEncryptionCommon.h
+@@ -3,6 +3,7 @@
+ #include "config.h"
+ 
+ #if USE_SSL
++#include <Common/JemallocNodumpSTLAllocator.h>
+ #include <Core/Types.h>
+ #include <openssl/evp.h>
+ 
+@@ -74,7 +75,7 @@ class Encryptor
+ {
+ public:
+     /// The `key` should have size 16 or 24 or 32 bytes depending on which `algorithm` is specified.
+-    Encryptor(Algorithm algorithm_, const String & key_, const InitVector & iv_);
++    Encryptor(Algorithm algorithm_, const NoDumpString & key_, const InitVector & iv_);
+ 
+     /// Sets the current position in the data stream from the very beginning of data.
+     /// It affects how the data will be encrypted or decrypted because
+@@ -94,7 +95,7 @@ public:
+     void decrypt(const char * data, size_t size, char * out);
+ 
+ private:
+-    const String key;
++    const NoDumpString key;
+     const InitVector init_vector;
+     const EVP_CIPHER * const evp_cipher;
+ 
+@@ -143,10 +144,10 @@ struct Header
+ };
+ 
+ /// Calculates the fingerprint of a passed encryption key.
+-UInt128 calculateKeyFingerprint(const String & key);
++UInt128 calculateKeyFingerprint(const NoDumpString & key);
+ 
+ /// Calculates kind of the fingerprint of a passed encryption key & key ID as it was implemented in version 1.
+-UInt128 calculateV1KeyFingerprint(const String & key, UInt64 key_id);
++UInt128 calculateV1KeyFingerprint(const NoDumpString & key, UInt64 key_id);
+ 
+ }
+ }
+diff --git a/src/IO/ReadBufferFromEncryptedFile.cpp b/src/IO/ReadBufferFromEncryptedFile.cpp
+index 0222aed11..685731969 100644
+--- a/src/IO/ReadBufferFromEncryptedFile.cpp
++++ b/src/IO/ReadBufferFromEncryptedFile.cpp
+@@ -17,7 +17,7 @@ ReadBufferFromEncryptedFile::ReadBufferFromEncryptedFile(
+     const String & file_name_,
+     size_t buffer_size_,
+     std::unique_ptr<ReadBufferFromFileBase> in_,
+-    const String & key_,
++    const NoDumpString & key_,
+     const FileEncryption::Header & header_,
+     size_t offset_)
+     : ReadBufferFromFileBase(buffer_size_, nullptr, 0)
+diff --git a/src/IO/ReadBufferFromEncryptedFile.h b/src/IO/ReadBufferFromEncryptedFile.h
+index 4070eab1a..ce4b5d099 100644
+--- a/src/IO/ReadBufferFromEncryptedFile.h
++++ b/src/IO/ReadBufferFromEncryptedFile.h
+@@ -3,6 +3,7 @@
+ #include "config.h"
+ 
+ #if USE_SSL
++#include <Common/JemallocNodumpSTLAllocator.h>
+ #include <IO/ReadBufferFromFileBase.h>
+ #include <IO/FileEncryptionCommon.h>
+ 
+@@ -18,7 +19,7 @@ public:
+         const String & file_name_,
+         size_t buffer_size_,
+         std::unique_ptr<ReadBufferFromFileBase> in_,
+-        const String & key_,
++        const NoDumpString & key_,
+         const FileEncryption::Header & header_,
+         size_t offset_ = 0);
+ 
+diff --git a/src/IO/S3/Client.cpp b/src/IO/S3/Client.cpp
+index 69c4c15cb..bfa2525d2 100644
+--- a/src/IO/S3/Client.cpp
++++ b/src/IO/S3/Client.cpp
+@@ -987,6 +987,11 @@ ClientFactory::ClientFactory()
+     /// We don't need to initialize TLS, because we use PocoHTTPClientFactory
+     aws_options.ioOptions.tlsConnectionOptions_create_fn = []() { return nullptr; };
+ 
++#if USE_JEMALLOC
++    memory_manager = std::make_unique<AwsNodumpMemoryManager>();
++    aws_options.memoryManagementOptions.memoryManager = memory_manager.get();
++#endif
++
+     Aws::InitAPI(aws_options);
+ }
+ 
+diff --git a/src/IO/S3/Client.h b/src/IO/S3/Client.h
+index 33ae0435e..af9e429d7 100644
+--- a/src/IO/S3/Client.h
++++ b/src/IO/S3/Client.h
+@@ -27,6 +27,7 @@ struct ServerSideEncryptionKMSConfig
+ #include <Common/assert_cast.h>
+ #include <base/scope_guard.h>
+ 
++#include <Common/AwsNodumpMemoryManager.h>
+ #include <IO/S3/URI.h>
+ #include <IO/S3/Requests.h>
+ #include <IO/S3/PocoHTTPClient.h>
+@@ -348,6 +349,10 @@ private:
+ 
+     Aws::SDKOptions aws_options;
+     std::atomic<bool> s3_requests_logging_enabled;
++
++#if USE_JEMALLOC
++    std::unique_ptr<AwsNodumpMemoryManager> memory_manager;
++#endif
+ };
+ 
+ }
+diff --git a/src/IO/WriteBufferFromEncryptedFile.cpp b/src/IO/WriteBufferFromEncryptedFile.cpp
+index 693f422c5..61081b5f2 100644
+--- a/src/IO/WriteBufferFromEncryptedFile.cpp
++++ b/src/IO/WriteBufferFromEncryptedFile.cpp
+@@ -9,7 +9,7 @@ namespace DB
+ WriteBufferFromEncryptedFile::WriteBufferFromEncryptedFile(
+     size_t buffer_size_,
+     std::unique_ptr<WriteBufferFromFileBase> out_,
+-    const String & key_,
++    const NoDumpString & key_,
+     const FileEncryption::Header & header_,
+     size_t old_file_size)
+     : WriteBufferDecorator<WriteBufferFromFileBase>(std::move(out_), buffer_size_, nullptr, 0)
+diff --git a/src/IO/WriteBufferFromEncryptedFile.h b/src/IO/WriteBufferFromEncryptedFile.h
+index 2b59bb468..e8fdbcc3d 100644
+--- a/src/IO/WriteBufferFromEncryptedFile.h
++++ b/src/IO/WriteBufferFromEncryptedFile.h
+@@ -4,6 +4,7 @@
+ #include <Common/assert_cast.h>
+ 
+ #if USE_SSL
++#include <Common/JemallocNodumpSTLAllocator.h>
+ #include <IO/WriteBufferFromFileBase.h>
+ #include <IO/FileEncryptionCommon.h>
+ #include <IO/WriteBufferDecorator.h>
+@@ -20,7 +21,7 @@ public:
+     WriteBufferFromEncryptedFile(
+         size_t buffer_size_,
+         std::unique_ptr<WriteBufferFromFileBase> out_,
+-        const String & key_,
++        const NoDumpString & key_,
+         const FileEncryption::Header & header_,
+         size_t old_file_size = 0);
+ 
+diff --git a/src/IO/tests/gtest_file_encryption.cpp b/src/IO/tests/gtest_file_encryption.cpp
+index cb1a441ac..6e449e200 100644
+--- a/src/IO/tests/gtest_file_encryption.cpp
++++ b/src/IO/tests/gtest_file_encryption.cpp
+@@ -10,6 +10,7 @@
+ #include <IO/ReadBufferFromFile.h>
+ #include <IO/ReadHelpers.h>
+ #include <Common/getRandomASCIIString.h>
++#include <Common/JemallocNodumpSTLAllocator.h>
+ #include <filesystem>
+ 
+ 
+@@ -79,7 +80,7 @@ INSTANTIATE_TEST_SUITE_P(All,
+ struct CipherTestParam
+ {
+     const Algorithm algorithm;
+-    const String key;
++    const NoDumpString key;
+     const InitVector iv;
+     const size_t offset;
+     const String plaintext;
+@@ -181,7 +182,7 @@ INSTANTIATE_TEST_SUITE_P(All,
+         {
+             // #2
+             Algorithm::AES_128_CTR,
+-            String{"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f", 16},
++            NoDumpString{"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f", 16},
+             InitVector{},
+             0,
+             "abcd1234efgh5678ijkl",
+@@ -223,7 +224,7 @@ TEST(FileEncryptionPositionUpdateTest, Decryption)
+     if (std::filesystem::exists(tmp_path))
+         std::filesystem::remove(tmp_path);
+ 
+-    String key = "1234567812345678";
++    NoDumpString key = "1234567812345678";
+     FileEncryption::Header header;
+     header.algorithm = Algorithm::AES_128_CTR;
+     header.key_fingerprint = calculateKeyFingerprint(key);
+diff --git a/src/configure_config.cmake b/src/configure_config.cmake
+index 5b8b24d30..4d249b444 100644
+--- a/src/configure_config.cmake
++++ b/src/configure_config.cmake
+@@ -84,9 +84,11 @@ if (TARGET ch_contrib::datasketches)
+ endif()
+ if (TARGET ch_contrib::aws_s3)
+     set(USE_AWS_S3 1)
++    set(USE_AWS_MEMORY_MANAGEMENT 1)
+ endif()
+ if (TARGET ch_contrib::google_cloud_cpp)
+     set(USE_GOOGLE_CLOUD 1)
++    set(USE_AWS_MEMORY_MANAGEMENT 1)
+ endif()
+ if (TARGET ch_contrib::mariadbclient) # ch::mysqlxx
+     set(USE_MYSQL 1)
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `src/Backups/tests/gtest_backup_entries.cpp` (at 314352043db0)
+```
+    1 | #include <gtest/gtest.h>
+    2 | 
+    3 | #include <Common/JemallocNodumpSTLAllocator.h>
+    4 | #include <Common/tests/gtest_global_context.h>
+    5 | #include <Backups/BackupEntryFromAppendOnlyFile.h>
+    6 | #include <Backups/BackupEntryFromImmutableFile.h>
+    7 | #include <Backups/BackupEntryFromSmallFile.h>
+    8 | 
+    9 | #include <Disks/IDisk.h>
+   10 | #include <Disks/DiskLocal.h>
+   11 | #include <Disks/DiskEncrypted.h>
+   12 | #include <IO/FileEncryptionCommon.h>
+   13 | #include <IO/ReadHelpers.h>
+   14 | #include <IO/WriteHelpers.h>
+   15 | 
+   16 | #include <Poco/TemporaryFile.h>
+   17 | 
+   18 | using namespace DB;
+   19 | 
+   20 | 
+   21 | class BackupEntriesTest : public ::testing::Test
+   22 | {
+   23 | protected:
+   24 |     void SetUp() override
+   25 |     {
+   26 |         /// Make local disk.
+   27 |         temp_dir = std::make_unique<Poco::TemporaryFile>();
+   28 |         temp_dir->createDirectories();
+   29 |         local_disk = std::make_shared<DiskLocal>("local_disk", temp_dir->path() + "/");
+   30 | 
+   31 |         /// Make encrypted disk.
+   32 |         auto settings = std::make_unique<DiskEncryptedSettings>();
+   33 |         settings->wrapped_disk = local_disk;
+   34 |         settings->disk_path = "encrypted/";
+   35 | 
+   36 |         settings->current_algorithm = FileEncryption::Algorithm::AES_128_CTR;
+   37 |         NoDumpString key = "1234567890123456";
+   38 |         UInt128 fingerprint = FileEncryption::calculateKeyFingerprint(key);
+   39 |         settings->all_keys[fingerprint] = key;
+   40 |         settings->current_key = key;
+   41 |         settings->current_key_fingerprint = fingerprint;
+   42 | 
+   43 |         encrypted_disk = std::make_shared<DiskEncrypted>("encrypted_disk", std::move(settings));
+   44 |     }
+   45 | 
+   46 |     void TearDown() override
+   47 |     {
+   48 |         encrypted_disk.reset();
+   49 |         local_disk.reset();
+   50 |     }
+   51 | 
+   52 |     static void writeFile(DiskPtr disk, const String & filepath)
+   53 |     {
+   54 |         auto buf = disk->writeFile(filepath, DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Rewrite, {});
+   55 |         writeString(std::string_view{"Some text"}, *buf);
+   56 |         buf->finalize();
+   57 |     }
+   58 | 
+   59 |     static void writeEmptyFile(DiskPtr disk, const String & filepath)
+   60 |     {
+   61 |         auto buf = disk->writeFile(filepath, DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Rewrite, {});
+   62 |         buf->finalize();
+   63 |     }
+   64 | 
+   65 |     static void appendFile(DiskPtr disk, const String & filepath)
+   66 |     {
+   67 |         auto buf = disk->writeFile(filepath, DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Append, {});
+   68 |         writeString(std::string_view{"Appended"}, *buf);
+   69 |         buf->finalize();
+   70 |     }
+   71 | 
+   72 |     static String getChecksum(const BackupEntryPtr & backup_entry)
+   73 |     {
+   74 |         return getHexUIntUppercase(backup_entry->getChecksum({}));
+   75 |     }
+   76 | 
+   77 |     static const constexpr std::string_view NO_CHECKSUM = "no checksum";
+   78 | 
+   79 |     static String getPartialChecksum(const BackupEntryPtr & backup_entry, UInt64 prefix_length)
+   80 |     {
+   81 |         auto partial_checksum = backup_entry->getPartialChecksum(prefix_length, {});
+   82 |         if (!partial_checksum)
+   83 |             return String{NO_CHECKSUM};
+   84 |         return getHexUIntUppercase(*partial_checksum);
+   85 |     }
+   86 | 
+   87 |     static String readAll(const BackupEntryPtr & backup_entry)
+   88 |     {
+   89 |         auto in = backup_entry->getReadBuffer({});
+   90 |         String str;
+   91 |         readStringUntilEOF(str, *in);
+   92 |         return str;
+   93 |     }
+   94 | 
+   95 |     std::unique_ptr<Poco::TemporaryFile> temp_dir;
+   96 |     std::shared_ptr<DiskLocal> local_disk;
+   97 |     std::shared_ptr<DiskEncrypted> encrypted_disk;
+   98 | };
+   99 | 
+  100 | 
+  101 | static const constexpr std::string_view ZERO_CHECKSUM = "00000000000000000000000000000000";
+  102 | 
+  103 | static const constexpr std::string_view SOME_TEXT_CHECKSUM = "28B5529750AC210952FFD366774363ED";
+  104 | static const constexpr std::string_view S_CHECKSUM = "C27395C39AFB5557BFE47661CC9EB86C";
+  105 | static const constexpr std::string_view SOME_TEX_CHECKSUM = "D00D9BE8D87919A165F14EDD31088A0E";
+  106 | static const constexpr std::string_view SOME_TEXT_APPENDED_CHECKSUM = "5A1F10F638DC7A226231F3FD927D1726";
+  107 | 
+  108 | static const constexpr std::string_view PRECALCULATED_CHECKSUM = "1122334455667788AABBCCDDAABBCCDD";
+  109 | static const constexpr UInt128 PRECALCULATED_CHECKSUM_UINT128 = (UInt128(0x1122334455667788) << 64) | 0xAABBCCDDAABBCCDD;
+  110 | static const size_t PRECALCULATED_SIZE = 123;
+  111 | 
+  112 | TEST_F(BackupEntriesTest, BackupEntryFromImmutableFile)
+  113 | {
+  114 |     writeFile(local_disk, "a.txt");
+  115 | 
+  116 |     auto entry = std::make_shared<BackupEntryFromImmutableFile>(local_disk, "a.txt");
+  117 |     EXPECT_EQ(entry->getSize(), 9);
+  118 |     EXPECT_EQ(getChecksum(entry), SOME_TEXT_CHECKSUM);
+  119 |     EXPECT_EQ(getPartialChecksum(entry, 0), NO_CHECKSUM);
+  120 |     EXPECT_EQ(getPartialChecksum(entry, 1), NO_CHECKSUM);
+  121 |     EXPECT_EQ(getPartialChecksum(entry, 8), NO_CHECKSUM);
+  122 |     EXPECT_EQ(getPartialChecksum(entry, 9), SOME_TEXT_CHECKSUM);
+  123 |     EXPECT_EQ(getPartialChecksum(entry, 1000), SOME_TEXT_CHECKSUM);
+  124 |     EXPECT_EQ(readAll(entry), "Some text");
+  125 | 
+  126 |     writeEmptyFile(local_disk, "empty.txt");
+  127 | 
+  128 |     auto empty_entry = std::make_shared<BackupEntryFromImmutableFile>(local_disk, "empty.txt");
+  129 |     EXPECT_EQ(empty_entry->getSize(), 0);
+  130 |     EXPECT_EQ(getChecksum(empty_entry), ZERO_CHECKSUM);
+  131 |     EXPECT_EQ(getPartialChecksum(empty_entry, 0), ZERO_CHECKSUM);
+  132 |     EXPECT_EQ(getPartialChecksum(empty_entry, 1), ZERO_CHECKSUM);
+  133 |     EXPECT_EQ(getPartialChecksum(empty_entry, 1000), ZERO_CHECKSUM);
+  134 |     EXPECT_EQ(readAll(empty_entry), "");
+  135 | 
+  136 |     auto precalculated_entry = std::make_shared<BackupEntryFromImmutableFile>(local_disk, "a.txt", false, PRECALCULATED_SIZE, PRECALCULATED_CHECKSUM_UINT128);
+  137 |     EXPECT_EQ(precalculated_entry->getSize(), PRECALCULATED_SIZE);
+  138 | 
+  139 |     EXPECT_EQ(getChecksum(precalculated_entry), PRECALCULATED_CHECKSUM);
+  140 |     EXPECT_EQ(getPartialChecksum(precalculated_entry, 0), NO_CHECKSUM);
+  141 |     EXPECT_EQ(getPartialChecksum(precalculated_entry, 1), NO_CHECKSUM);
+  142 |     EXPECT_EQ(getPartialChecksum(precalculated_entry, PRECALCULATED_SIZE - 1), NO_CHECKSUM);
+  143 |     EXPECT_EQ(getPartialChecksum(precalculated_entry, PRECALCULATED_SIZE), PRECALCULATED_CHECKSUM);
+  144 |     EXPECT_EQ(getPartialChecksum(precalculated_entry, 1000), PRECALCULATED_CHECKSUM);
+  145 |     EXPECT_EQ(readAll(precalculated_entry), "Some text");
+  146 | }
+  147 | 
+  148 | TEST_F(BackupEntriesTest, BackupEntryFromAppendOnlyFile)
+  149 | {
+  150 |     writeFile(local_disk, "a.txt");
+  151 | 
+  152 |     auto entry = std::make_shared<BackupEntryFromAppendOnlyFile>(local_disk, "a.txt");
+  153 |     EXPECT_EQ(entry->getSize(), 9);
+  154 |     EXPECT_EQ(getChecksum(entry), SOME_TEXT_CHECKSUM);
+  155 |     EXPECT_EQ(getPartialChecksum(entry, 0), ZERO_CHECKSUM);
+  156 |     EXPECT_EQ(getPartialChecksum(entry, 1), S_CHECKSUM);
+  157 |     EXPECT_EQ(getPartialChecksum(entry, 8), SOME_TEX_CHECKSUM);
+  158 |     EXPECT_EQ(getPartialChecksum(entry, 9), SOME_TEXT_CHECKSUM);
+  159 |     EXPECT_EQ(getPartialChecksum(entry, 1000), SOME_TEXT_CHECKSUM);
+  160 |     EXPECT_EQ(readAll(entry), "Some text");
+  161 | 
+  162 |     appendFile(local_disk, "a.txt");
+  163 | 
+  164 |     EXPECT_EQ(entry->getSize(), 9);
+  165 |     EXPECT_EQ(getChecksum(entry), SOME_TEXT_CHECKSUM);
+  166 |     EXPECT_EQ(getPartialChecksum(entry, 0), ZERO_CHECKSUM);
+  167 |     EXPECT_EQ(getPartialChecksum(entry, 1), S_CHECKSUM);
+  168 |     EXPECT_EQ(getPartialChecksum(entry, 8), SOME_TEX_CHECKSUM);
+  169 |     EXPECT_EQ(getPartialChecksum(entry, 9), SOME_TEXT_CHECKSUM);
+  170 |     EXPECT_EQ(getPartialChecksum(entry, 1000), SOME_TEXT_CHECKSUM);
+  171 |     EXPECT_EQ(readAll(entry), "Some text");
+  172 | 
+  173 |     auto appended_entry = std::make_shared<BackupEntryFromAppendOnlyFile>(local_disk, "a.txt");
+  174 |     EXPECT_EQ(appended_entry->getSize(), 17);
+  175 |     EXPECT_EQ(getChecksum(appended_entry), SOME_TEXT_APPENDED_CHECKSUM);
+  176 |     EXPECT_EQ(getPartialChecksum(appended_entry, 0), ZERO_CHECKSUM);
+  177 |     EXPECT_EQ(getPartialChecksum(appended_entry, 1), S_CHECKSUM);
+  178 |     EXPECT_EQ(getPartialChecksum(appended_entry, 8), SOME_TEX_CHECKSUM);
+  179 |     EXPECT_EQ(getPartialChecksum(appended_entry, 9), SOME_TEXT_CHECKSUM);
+  180 |     EXPECT_EQ(getPartialChecksum(appended_entry, 22), SOME_TEXT_APPENDED_CHECKSUM);
+  181 |     EXPECT_EQ(getPartialChecksum(appended_entry, 1000), SOME_TEXT_APPENDED_CHECKSUM);
+  182 |     EXPECT_EQ(readAll(appended_entry), "Some textAppended");
+  183 | 
+  184 |     writeEmptyFile(local_disk, "empty_appended.txt");
+  185 | 
+  186 |     auto empty_entry = std::make_shared<BackupEntryFromAppendOnlyFile>(local_disk, "empty_appended.txt");
+  187 |     EXPECT_EQ(empty_entry->getSize(), 0);
+  188 |     EXPECT_EQ(getChecksum(empty_entry), ZERO_CHECKSUM);
+  189 |     EXPECT_EQ(getPartialChecksum(empty_entry, 0), ZERO_CHECKSUM);
+  190 |     EXPECT_EQ(getPartialChecksum(empty_entry, 1), ZERO_CHECKSUM);
+  191 |     EXPECT_EQ(getPartialChecksum(empty_entry, 1000), ZERO_CHECKSUM);
+  192 |     EXPECT_EQ(readAll(empty_entry), "");
+  193 | 
+  194 |     appendFile(local_disk, "empty_appended.txt");
+  195 |     EXPECT_EQ(empty_entry->getSize(), 0);
+  196 |     EXPECT_EQ(getChecksum(empty_entry), ZERO_CHECKSUM);
+  197 |     EXPECT_EQ(getPartialChecksum(empty_entry, 0), ZERO_CHECKSUM);
+  198 |     EXPECT_EQ(getPartialChecksum(empty_entry, 1), ZERO_CHECKSUM);
+  199 |     EXPECT_EQ(getPartialChecksum(empty_entry, 1000), ZERO_CHECKSUM);
+  200 |     EXPECT_EQ(readAll(empty_entry), "");
+  201 | }
+  202 | 
+  203 | TEST_F(BackupEntriesTest, PartialChecksumBeforeFullChecksum)
+  204 | {
+  205 |     writeFile(local_disk, "a.txt");
+  206 | 
+  207 |     auto entry = std::make_shared<BackupEntryFromAppendOnlyFile>(local_disk, "a.txt");
+  208 |     EXPECT_EQ(entry->getSize(), 9);
+  209 |     EXPECT_EQ(getPartialChecksum(entry, 0), ZERO_CHECKSUM);
+  210 |     EXPECT_EQ(getChecksum(entry), SOME_TEXT_CHECKSUM);
+  211 |     EXPECT_EQ(readAll(entry), "Some text");
+  212 | 
+  213 |     entry = std::make_shared<BackupEntryFromAppendOnlyFile>(local_disk, "a.txt");
+  214 |     EXPECT_EQ(entry->getSize(), 9);
+  215 |     EXPECT_EQ(getPartialChecksum(entry, 1), S_CHECKSUM);
+  216 |     EXPECT_EQ(getChecksum(entry), SOME_TEXT_CHECKSUM);
+  217 |     EXPECT_EQ(readAll(entry), "Some text");
+  218 | }
+  219 | 
+  220 | TEST_F(BackupEntriesTest, BackupEntryFromSmallFile)
+  221 | {
+  222 |     auto read_settings = getContext().context->getReadSettings();
+  223 |     writeFile(local_disk, "a.txt");
+  224 |     auto entry = std::make_shared<BackupEntryFromSmallFile>(local_disk, "a.txt", read_settings);
+  225 | 
+  226 |     local_disk->removeFile("a.txt");
+  227 | 
+  228 |     EXPECT_EQ(entry->getSize(), 9);
+  229 |     EXPECT_EQ(getChecksum(entry), SOME_TEXT_CHECKSUM);
+  230 |     EXPECT_EQ(getPartialChecksum(entry, 0), ZERO_CHECKSUM);
+  231 |     EXPECT_EQ(getPartialChecksum(entry, 1), S_CHECKSUM);
+  232 |     EXPECT_EQ(getPartialChecksum(entry, 8), SOME_TEX_CHECKSUM);
+  233 |     EXPECT_EQ(getPartialChecksum(entry, 9), SOME_TEXT_CHECKSUM);
+  234 |     EXPECT_EQ(getPartialChecksum(entry, 1000), SOME_TEXT_CHECKSUM);
+  235 |     EXPECT_EQ(readAll(entry), "Some text");
+  236 | }
+  237 | 
+  238 | TEST_F(BackupEntriesTest, DecryptedEntriesFromEncryptedDisk)
+  239 | {
+  240 |     auto read_settings = getContext().context->getReadSettings();
+  241 |     {
+  242 |         writeFile(encrypted_disk, "a.txt");
+  243 |         std::pair<BackupEntryPtr, bool /* partial_checksum_allowed */> test_cases[]
+  244 |             = {{std::make_shared<BackupEntryFromImmutableFile>(encrypted_disk, "a.txt"), false},
+  245 |                {std::make_shared<BackupEntryFromAppendOnlyFile>(encrypted_disk, "a.txt"), true},
+  246 |                {std::make_shared<BackupEntryFromSmallFile>(encrypted_disk, "a.txt", read_settings), true}};
+  247 |         for (const auto & [entry, partial_checksum_allowed] : test_cases)
+  248 |         {
+  249 |             EXPECT_EQ(entry->getSize(), 9);
+  250 |             EXPECT_EQ(getChecksum(entry), SOME_TEXT_CHECKSUM);
+  251 |             EXPECT_EQ(getPartialChecksum(entry, 0), partial_checksum_allowed ? ZERO_CHECKSUM : NO_CHECKSUM);
+  252 |             EXPECT_EQ(getPartialChecksum(entry, 1), partial_checksum_allowed ? S_CHECKSUM : NO_CHECKSUM);
+  253 |             EXPECT_EQ(getPartialChecksum(entry, 8), partial_checksum_allowed ? SOME_TEX_CHECKSUM : NO_CHECKSUM);
+  254 |             EXPECT_EQ(getPartialChecksum(entry, 9), SOME_TEXT_CHECKSUM);
+  255 |             EXPECT_EQ(getPartialChecksum(entry, 1000), SOME_TEXT_CHECKSUM);
+  256 |             EXPECT_EQ(readAll(entry), "Some text");
+  257 |         }
+  258 |     }
+  259 | 
+  260 |     {
+  261 |         writeEmptyFile(encrypted_disk, "empty.txt");
+  262 |         BackupEntryPtr entries[]
+  263 |             = {std::make_shared<BackupEntryFromImmutableFile>(encrypted_disk, "empty.txt"),
+  264 |                std::make_shared<BackupEntryFromAppendOnlyFile>(encrypted_disk, "empty.txt"),
+  265 |                std::make_shared<BackupEntryFromSmallFile>(encrypted_disk, "empty.txt", read_settings)};
+  266 |         for (const auto & entry : entries)
+  267 |         {
+  268 |             EXPECT_EQ(entry->getSize(), 0);
+  269 |             EXPECT_EQ(getChecksum(entry), ZERO_CHECKSUM);
+  270 |             EXPECT_EQ(getPartialChecksum(entry, 0), ZERO_CHECKSUM);
+  271 |             EXPECT_EQ(getPartialChecksum(entry, 1), ZERO_CHECKSUM);
+  272 |             EXPECT_EQ(readAll(entry), "");
+  273 |         }
+  274 |     }
+  275 | 
+  276 |     {
+  277 |         auto precalculated_entry = std::make_shared<BackupEntryFromImmutableFile>(encrypted_disk, "a.txt", false, PRECALCULATED_SIZE, PRECALCULATED_CHECKSUM_UINT128);
+  278 |         EXPECT_EQ(precalculated_entry->getSize(), PRECALCULATED_SIZE);
+  279 |         EXPECT_EQ(getChecksum(precalculated_entry), PRECALCULATED_CHECKSUM);
+  280 |         EXPECT_EQ(getPartialChecksum(precalculated_entry, 0), NO_CHECKSUM);
+  281 |         EXPECT_EQ(getPartialChecksum(precalculated_entry, 1), NO_CHECKSUM);
+  282 |         EXPECT_EQ(getPartialChecksum(precalculated_entry, PRECALCULATED_SIZE), PRECALCULATED_CHECKSUM);
+  283 |         EXPECT_EQ(getPartialChecksum(precalculated_entry, 1000), PRECALCULATED_CHECKSUM);
+  284 |         EXPECT_EQ(readAll(precalculated_entry), "Some text");
+  285 |     }
+  286 | }
+  287 | 
+  288 | TEST_F(BackupEntriesTest, EncryptedEntriesFromEncryptedDisk)
+  289 | {
+  290 |     auto read_settings = getContext().context->getReadSettings();
+  291 |     {
+  292 |         writeFile(encrypted_disk, "a.txt");
+  293 |         BackupEntryPtr entries[]
+  294 |             = {std::make_shared<BackupEntryFromImmutableFile>(encrypted_disk, "a.txt", /* copy_encrypted= */ true),
+  295 |                std::make_shared<BackupEntryFromAppendOnlyFile>(encrypted_disk, "a.txt", /* copy_encrypted= */ true),
+  296 |                std::make_shared<BackupEntryFromSmallFile>(encrypted_disk, "a.txt", read_settings, /* copy_encrypted= */ true)};
+  297 | 
+  298 |         auto encrypted_checksum = getChecksum(entries[0]);
+  299 |         EXPECT_NE(encrypted_checksum, NO_CHECKSUM);
+  300 |         EXPECT_NE(encrypted_checksum, ZERO_CHECKSUM);
+  301 |         EXPECT_NE(encrypted_checksum, SOME_TEXT_CHECKSUM);
+  302 | 
+  303 |         auto partial_checksum = getPartialChecksum(entries[1], 9);
+  304 |         EXPECT_NE(partial_checksum, NO_CHECKSUM);
+  305 |         EXPECT_NE(partial_checksum, ZERO_CHECKSUM);
+  306 |         EXPECT_NE(partial_checksum, SOME_TEXT_CHECKSUM);
+  307 |         EXPECT_NE(partial_checksum, encrypted_checksum);
+  308 | 
+  309 |         auto encrypted_data = readAll(entries[0]);
+  310 |         EXPECT_EQ(encrypted_data.size(), 9 + FileEncryption::Header::kSize);
+  311 | 
+  312 |         for (const auto & entry : entries)
+  313 |         {
+  314 |             EXPECT_EQ(entry->getSize(), 9 + FileEncryption::Header::kSize);
+  315 |             EXPECT_EQ(getChecksum(entry), encrypted_checksum);
+  316 |             auto encrypted_checksum_9 = getPartialChecksum(entry, 9);
+  317 |             EXPECT_TRUE(encrypted_checksum_9 == NO_CHECKSUM || encrypted_checksum_9 == partial_checksum);
+  318 |             EXPECT_EQ(getPartialChecksum(entry, 9 + FileEncryption::Header::kSize), encrypted_checksum);
+  319 |             EXPECT_EQ(getPartialChecksum(entry, 1000), encrypted_checksum);
+  320 |             EXPECT_EQ(readAll(entry), encrypted_data);
+  321 |         }
+  322 |     }
+  323 | 
+  324 |     {
+  325 |         writeEmptyFile(encrypted_disk, "empty.txt");
+  326 |         BackupEntryPtr entries[]
+  327 |             = {std::make_shared<BackupEntryFromImmutableFile>(encrypted_disk, "empty.txt", /* copy_encrypted= */ true),
+  328 |                std::make_shared<BackupEntryFromAppendOnlyFile>(encrypted_disk, "empty.txt", /* copy_encrypted= */ true),
+  329 |                std::make_shared<BackupEntryFromSmallFile>(encrypted_disk, "empty.txt", read_settings, /* copy_encrypted= */ true)};
+  330 |         for (const auto & entry : entries)
+  331 |         {
+  332 |             EXPECT_EQ(entry->getSize(), 0);
+  333 |             EXPECT_EQ(getChecksum(entry), ZERO_CHECKSUM);
+  334 |             EXPECT_EQ(g

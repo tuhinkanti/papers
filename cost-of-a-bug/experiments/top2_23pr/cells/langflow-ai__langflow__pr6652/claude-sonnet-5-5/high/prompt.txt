@@ -1,0 +1,862 @@
+# Pull Request Under Review
+- Repository: langflow-ai/langflow
+- Language: Python
+- PR Number: #6652
+- Title: (unavailable)
+- Base Commit: a8f6ee4af97fe594eb2c84b655abc549f6d7c741
+- Review Commit: 623929065f9ae45792afce2eb3185dad353df78e
+
+## Unified Diff
+```diff
+diff --git a/src/backend/base/langflow/components/processing/__init__.py b/src/backend/base/langflow/components/processing/__init__.py
+index 4895546..bb243a3 100644
+--- a/src/backend/base/langflow/components/processing/__init__.py
++++ b/src/backend/base/langflow/components/processing/__init__.py
+@@ -9,6 +9,7 @@ from .merge_data import MergeDataComponent
+ from .message_to_data import MessageToDataComponent
+ from .parse_data import ParseDataComponent
+ from .parse_json_data import ParseJSONDataComponent
++from .parser import ParserComponent
+ from .select_data import SelectDataComponent
+ from .split_text import SplitTextComponent
+ from .update_data import UpdateDataComponent
+@@ -26,6 +27,7 @@ __all__ = [
+     "ParseDataComponent",
+     "ParseDataFrameComponent",
+     "ParseJSONDataComponent",
++    "ParserComponent",
+     "SelectDataComponent",
+     "SplitTextComponent",
+     "UpdateDataComponent",
+diff --git a/src/backend/base/langflow/components/processing/parser.py b/src/backend/base/langflow/components/processing/parser.py
+new file mode 100644
+index 0000000..723d7fd
+--- /dev/null
++++ b/src/backend/base/langflow/components/processing/parser.py
+@@ -0,0 +1,181 @@
++from typing import Any
++
++from langflow.custom import Component
++from langflow.io import (
++    BoolInput,
++    HandleInput,
++    MessageTextInput,
++    MultilineInput,
++    Output,
++)
++from langflow.schema import Data, DataFrame
++from langflow.schema.message import Message
++
++
++class ParserComponent(Component):
++    display_name = "Parser"
++    description = (
++        "Format a DataFrame or Data object into text using a template. "
++        "Enable 'Stringify' to convert input into a readable string instead."
++    )
++    icon = "braces"
++    name = "Parser"
++
++    inputs = [
++        BoolInput(
++            name="stringify",
++            display_name="Stringify",
++            info="Enable to convert input to a string instead of using a template.",
++            value=False,
++            real_time_refresh=True,
++        ),
++        MultilineInput(
++            name="template",
++            display_name="Template",
++            info=(
++                "Use variables within curly brackets to extract column values for DataFrames "
++                "or key values for Data."
++                "For example: `Name: {Name}, Age: {Age}, Country: {Country}`"
++            ),
++            value="Text: {text}",  # Example default
++            dynamic=True,
++            show=True,
++            required=True,
++        ),
++        HandleInput(
++            name="input_data",
++            display_name="Data or DataFrame",
++            input_types=["DataFrame", "Data"],
++            info="Accepts either a DataFrame or a Data object.",
++            required=True,
++        ),
++        MessageTextInput(
++            name="sep",
++            display_name="Separator",
++            advanced=True,
++            value="\n",
++            info="String used to separate rows/items.",
++        ),
++    ]
++
++    outputs = [
++        Output(
++            display_name="Parsed Text",
++            name="parsed_text",
++            info="Formatted text output.",
++            method="parse_combined_text",
++        ),
++    ]
++
++    def update_build_config(self, build_config, field_value, field_name=None):
++        """Dynamically hide/show `template` and enforce requirement based on `stringify`."""
++        if field_name == "stringify":
++            build_config["template"]["show"] = not field_value
++            build_config["template"]["required"] = not field_value
++            if field_value:
++                clean_data = BoolInput(
++                    name="clean_data",
++                    display_name="Clean Data",
++                    info=(
++                        "Enable to clean the data by removing empty rows and lines "
++                        "in each cell of the DataFrame/ Data object."
++                    ),
++                    value=True,
++                    advanced=True,
++                    required=False,
++                )
++                build_config["clean_data"] = clean_data.to_dict()
++            else:
++                build_config.pop("clean_data", None)
++
++        return build_config
++
++    def _clean_args(self):
++        """Prepare arguments based on input type."""
++        input_data = self.input_data
++        if isinstance(input_data, list) and all(isinstance(item, Data) for item in input_data):
++            msg = "List of Data objects is not supported."
++            raise ValueError(msg)
++        if isinstance(input_data, DataFrame):
++            return input_data, None, self.template, self.sep, self.stringify
++        if isinstance(input_data, Data):
++            return None, input_data, self.template, self.sep, self.stringify
++        if isinstance(input_data, dict) and "data" in input_data:
++            try:
++                if "columns" in input_data:  # Likely a DataFrame
++                    return DataFrame.from_dict(input_data), None, self.template, self.sep, self.stringify
++                # Likely a Data object
++                return None, Data(**input_data), self.template, self.sep, self.stringify
++            except (TypeError, ValueError, KeyError) as e:
++                msg = f"Invalid structured input provided: {e!s}"
++                raise ValueError(msg) from e
++        else:
++            msg = f"Unsupported input type: {type(input_data)}. Expected DataFrame or Data."
++            raise ValueError(msg)
++
++    def parse_combined_text(self) -> Message:
++        """Parse all rows/items into a single text or convert input to string if `stringify` is enabled."""
++        df, data, template, sep, stringify = self._clean_args()
++
++        if stringify:
++            return self.convert_to_string()
++
++        lines = []
++
++        if df is not None:
++            for _, row in df.iterrows():
++                formatted_text = template.format(**row.to_dict())
++                lines.append(formatted_text)
++        elif data is not None:
++            formatted_text = template.format(text=data.get_text())
++            lines.append(formatted_text)
++
++        combined_text = sep.join(lines)
++        self.status = combined_text
++        return Message(text=combined_text)
++
++    def _validate_input(self) -> None:
++        """Validate the input data and raise ValueError if invalid."""
++        if self.input_data is None:
++            msg = "Input data cannot be None"
++            raise ValueError(msg)
++        if not isinstance(self.input_data, Data | DataFrame | Message | str | list):
++            msg = f"Expected Data or DataFrame or Message or str, got {type(self.input_data).__name__}"
++            raise TypeError(msg)
++
++    def _safe_convert(self, data: Any) -> str:
++        """Safely convert input data to string."""
++        try:
++            if isinstance(data, str):
++                return data
++            if isinstance(data, Message):
++                return data.get_text()
++            if isinstance(data, Data):
++                if data.get_text() is None:
++                    msg = "Empty Data object"
++                    raise ValueError(msg)
++                return data.get_text()
++            if isinstance(data, DataFrame):
++                if hasattr(self, "clean_data") and self.clean_data:
++                    # Remove empty rows
++                    data = data.dropna(how="all")
++                    # Remove empty lines in each cell
++                    data = data.replace(r"^\s*$", "", regex=True)
++                    # Replace multiple newlines with a single newline
++                    data = data.replace(r"\n+", "\n", regex=True)
++                return data.to_markdown(index=False)
++            return str(data)
++        except (ValueError, TypeError, AttributeError) as e:
++            msg = f"Error converting data: {e!s}"
++            raise ValueError(msg) from e
++
++    def convert_to_string(self) -> Message:
++        """Convert input data to string with proper error handling."""
++        self._validate_input()
++        result = ""
++        if isinstance(self.input_data, list):
++            result = "\n".join([self._safe_convert(item) for item in self.input_data])
++        else:
++            result = self._safe_convert(self.input_data)
++        self.log(f"Converted to string with length: {len(result)}")
++        return Message(text=result)
+diff --git a/src/backend/tests/unit/components/processing/test_parser_component.py b/src/backend/tests/unit/components/processing/test_parser_component.py
+new file mode 100644
+index 0000000..e663edb
+--- /dev/null
++++ b/src/backend/tests/unit/components/processing/test_parser_component.py
+@@ -0,0 +1,212 @@
++import pytest
++from langflow.components.processing.parser import ParserComponent
++from langflow.schema import Data, DataFrame
++from langflow.schema.message import Message
++
++from tests.base import ComponentTestBaseWithoutClient
++
++
++class TestParserComponent(ComponentTestBaseWithoutClient):
++    @pytest.fixture
++    def component_class(self):
++        """Return the component class to test."""
++        return ParserComponent
++
++    @pytest.fixture
++    def default_kwargs(self):
++        """Return the default kwargs for the component."""
++        return {
++            "input_data": DataFrame({"Name": ["John"], "Age": [30], "Country": ["USA"]}),
++            "template": "Name: {Name}, Age: {Age}, Country: {Country}",
++            "sep": "\n",
++            "stringify": False,
++            "clean_data": False,
++        }
++
++    @pytest.fixture
++    def file_names_mapping(self):
++        """Return an empty list since this component doesn't have version-specific files."""
++        return []
++
++    def test_parse_dataframe(self, component_class, default_kwargs):
++        # Arrange
++        component = component_class(**default_kwargs)
++
++        # Act
++        result = component.parse_combined_text()
++
++        # Assert
++        assert isinstance(result, Message)
++        assert result.text == "Name: John, Age: 30, Country: USA"
++
++    def test_parse_data_object(self, component_class):
++        # Arrange
++        data = Data(text="Hello World")
++        kwargs = {
++            "input_data": data,
++            "template": "text: {text}",
++            "sep": "\n",
++            "stringify": False,
++        }
++        component = component_class(**kwargs)
++
++        # Act
++        result = component.parse_combined_text()
++
++        # Assert
++        assert isinstance(result, Message)
++        assert result.text == "text: Hello World"
++
++    def test_stringify_dataframe(self, component_class):
++        # Arrange
++        data_frame = DataFrame({"Name": ["John", "Jane"], "Age": [30, 25]})
++        kwargs = {
++            "input_data": data_frame,
++            "stringify": True,
++            "clean_data": False,
++        }
++        component = component_class(**kwargs)
++
++        # Act
++        result = component.parse_combined_text()
++
++        # Assert
++        assert isinstance(result, Message)
++        assert "| Name   |   Age |" in result.text
++        assert "| John   |    30 |" in result.text
++        assert "| Jane   |    25 |" in result.text
++
++    def test_stringify_data_object(self, component_class):
++        # Arrange
++        data = Data(text="Hello\nWorld\nMultiline\nText")
++        kwargs = {
++            "input_data": data,
++            "stringify": True,
++            "clean_data": True,
++        }
++        component = component_class(**kwargs)
++
++        # Act
++        result = component.parse_combined_text()
++
++        # Assert
++        assert isinstance(result, Message)
++        assert "Hello" in result.text
++        assert "World" in result.text
++        assert "Multiline" in result.text
++        assert "Text" in result.text
++
++    def test_stringify_message_object(self, component_class):
++        # Arrange
++        message = Message(text="Test message content")
++        kwargs = {
++            "input_data": message,
++            "stringify": True,
++        }
++        component = component_class(**kwargs)
++
++        # Act
++        result = component.parse_combined_text()
++
++        # Assert
++        assert isinstance(result, Message)
++        assert result.text == "Test message content"
++
++    def test_clean_data_with_stringify(self, component_class):
++        # Arrange
++        data_frame = DataFrame(
++            {"Name": ["John", "Jane\n", "\nBob"], "Age": [30, None, 25], "Notes": ["Good\n\nPerson", "", "Nice\n"]}
++        )
++        kwargs = {
++            "input_data": data_frame,
++            "stringify": True,
++            "clean_data": True,
++        }
++        component = component_class(**kwargs)
++
++        # Act
++        result = component.parse_combined_text()
++
++        # Assert
++        assert isinstance(result, Message)
++        # Check for table structure
++        assert "| Name" in result.text
++        assert "|   Age" in result.text
++        assert "| Notes" in result.text
++        # Check for cleaned data
++        assert "| John" in result.text
++        assert "| Jane" in result.text
++        assert "| Bob" in result.text
++        assert "| Good" in result.text
++        assert "| Person" in result.text
++        assert "| Nice" in result.text
++        # Verify data is cleaned
++        assert "Jane\n" not in result.text
++        assert "\nBob" not in result.text
++        assert "Good\n\nPerson" not in result.text
++        assert "Nice\n" not in result.text
++
++    def test_invalid_input_type(self, component_class):
++        # Arrange
++        kwargs = {
++            "input_data": 123,  # Invalid input type
++            "template": "{value}",
++            "sep": "\n",
++        }
++        component = component_class(**kwargs)
++
++        # Act & Assert
++        with pytest.raises(ValueError, match="Unsupported input type: <class 'int'>. Expected DataFrame or Data."):
++            component.parse_combined_text()
++
++    def test_none_input(self, component_class):
++        # Arrange
++        kwargs = {
++            "input_data": None,
++            "template": "{value}",
++            "sep": "\n",
++        }
++        component = component_class(**kwargs)
++
++        # Act & Assert
++        with pytest.raises(ValueError, match="Unsupported input type: <class 'NoneType'>. Expected DataFrame or Data."):
++            component.parse_combined_text()
++
++    def test_invalid_template(self, component_class):
++        # Arrange
++        data_frame = DataFrame({"Name": ["John"]})
++        kwargs = {
++            "input_data": data_frame,
++            "template": "{InvalidColumn}",  # Invalid column name
++            "sep": "\n",
++            "stringify": False,
++        }
++        component = component_class(**kwargs)
++
++        # Act & Assert
++        with pytest.raises(KeyError):
++            component.parse_combined_text()
++
++    def test_multiple_rows_with_custom_separator(self, component_class):
++        # Arrange
++        data_frame = DataFrame(
++            {
++                "Name": ["John", "Jane", "Bob"],
++                "Age": [30, 25, 35],
++            }
++        )
++        kwargs = {
++            "input_data": data_frame,
++            "template": "{Name} is {Age} years old",
++            "sep": " | ",
++            "stringify": False,
++        }
++        component = component_class(**kwargs)
++
++        # Act
++        result = component.parse_combined_text()
++
++        # Assert
++        assert isinstance(result, Message)
++        expected = "John is 30 years old | Jane is 25 years old | Bob is 35 years old"
++        assert result.text == expected
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `src/backend/base/langflow/components/processing/__init__.py` (at 623929065f9a)
+```
+    1 | from .alter_metadata import AlterMetadataComponent
+    2 | from .combine_text import CombineTextComponent
+    3 | from .create_data import CreateDataComponent
+    4 | from .extract_key import ExtractDataKeyComponent
+    5 | from .filter_data_values import DataFilterComponent
+    6 | from .json_cleaner import JSONCleaner
+    7 | from .llm_router import LLMRouterComponent
+    8 | from .merge_data import MergeDataComponent
+    9 | from .message_to_data import MessageToDataComponent
+   10 | from .parse_data import ParseDataComponent
+   11 | from .parse_json_data import ParseJSONDataComponent
+   12 | from .parser import ParserComponent
+   13 | from .select_data import SelectDataComponent
+   14 | from .split_text import SplitTextComponent
+   15 | from .update_data import UpdateDataComponent
+   16 | 
+   17 | __all__ = [
+   18 |     "AlterMetadataComponent",
+   19 |     "CombineTextComponent",
+   20 |     "CreateDataComponent",
+   21 |     "DataFilterComponent",
+   22 |     "ExtractDataKeyComponent",
+   23 |     "JSONCleaner",
+   24 |     "LLMRouterComponent",
+   25 |     "MergeDataComponent",
+   26 |     "MessageToDataComponent",
+   27 |     "ParseDataComponent",
+   28 |     "ParseDataFrameComponent",
+   29 |     "ParseJSONDataComponent",
+   30 |     "ParserComponent",
+   31 |     "SelectDataComponent",
+   32 |     "SplitTextComponent",
+   33 |     "UpdateDataComponent",
+   34 | ]
+```
+
+### File: `src/backend/base/langflow/components/processing/parser.py` (at 623929065f9a)
+```
+    1 | from typing import Any
+    2 | 
+    3 | from langflow.custom import Component
+    4 | from langflow.io import (
+    5 |     BoolInput,
+    6 |     HandleInput,
+    7 |     MessageTextInput,
+    8 |     MultilineInput,
+    9 |     Output,
+   10 | )
+   11 | from langflow.schema import Data, DataFrame
+   12 | from langflow.schema.message import Message
+   13 | 
+   14 | 
+   15 | class ParserComponent(Component):
+   16 |     display_name = "Parser"
+   17 |     description = (
+   18 |         "Format a DataFrame or Data object into text using a template. "
+   19 |         "Enable 'Stringify' to convert input into a readable string instead."
+   20 |     )
+   21 |     icon = "braces"
+   22 |     name = "Parser"
+   23 | 
+   24 |     inputs = [
+   25 |         BoolInput(
+   26 |             name="stringify",
+   27 |             display_name="Stringify",
+   28 |             info="Enable to convert input to a string instead of using a template.",
+   29 |             value=False,
+   30 |             real_time_refresh=True,
+   31 |         ),
+   32 |         MultilineInput(
+   33 |             name="template",
+   34 |             display_name="Template",
+   35 |             info=(
+   36 |                 "Use variables within curly brackets to extract column values for DataFrames "
+   37 |                 "or key values for Data."
+   38 |                 "For example: `Name: {Name}, Age: {Age}, Country: {Country}`"
+   39 |             ),
+   40 |             value="Text: {text}",  # Example default
+   41 |             dynamic=True,
+   42 |             show=True,
+   43 |             required=True,
+   44 |         ),
+   45 |         HandleInput(
+   46 |             name="input_data",
+   47 |             display_name="Data or DataFrame",
+   48 |             input_types=["DataFrame", "Data"],
+   49 |             info="Accepts either a DataFrame or a Data object.",
+   50 |             required=True,
+   51 |         ),
+   52 |         MessageTextInput(
+   53 |             name="sep",
+   54 |             display_name="Separator",
+   55 |             advanced=True,
+   56 |             value="\n",
+   57 |             info="String used to separate rows/items.",
+   58 |         ),
+   59 |     ]
+   60 | 
+   61 |     outputs = [
+   62 |         Output(
+   63 |             display_name="Parsed Text",
+   64 |             name="parsed_text",
+   65 |             info="Formatted text output.",
+   66 |             method="parse_combined_text",
+   67 |         ),
+   68 |     ]
+   69 | 
+   70 |     def update_build_config(self, build_config, field_value, field_name=None):
+   71 |         """Dynamically hide/show `template` and enforce requirement based on `stringify`."""
+   72 |         if field_name == "stringify":
+   73 |             build_config["template"]["show"] = not field_value
+   74 |             build_config["template"]["required"] = not field_value
+   75 |             if field_value:
+   76 |                 clean_data = BoolInput(
+   77 |                     name="clean_data",
+   78 |                     display_name="Clean Data",
+   79 |                     info=(
+   80 |                         "Enable to clean the data by removing empty rows and lines "
+   81 |                         "in each cell of the DataFrame/ Data object."
+   82 |                     ),
+   83 |                     value=True,
+   84 |                     advanced=True,
+   85 |                     required=False,
+   86 |                 )
+   87 |                 build_config["clean_data"] = clean_data.to_dict()
+   88 |             else:
+   89 |                 build_config.pop("clean_data", None)
+   90 | 
+   91 |         return build_config
+   92 | 
+   93 |     def _clean_args(self):
+   94 |         """Prepare arguments based on input type."""
+   95 |         input_data = self.input_data
+   96 |         if isinstance(input_data, list) and all(isinstance(item, Data) for item in input_data):
+   97 |             msg = "List of Data objects is not supported."
+   98 |             raise ValueError(msg)
+   99 |         if isinstance(input_data, DataFrame):
+  100 |             return input_data, None, self.template, self.sep, self.stringify
+  101 |         if isinstance(input_data, Data):
+  102 |             return None, input_data, self.template, self.sep, self.stringify
+  103 |         if isinstance(input_data, dict) and "data" in input_data:
+  104 |             try:
+  105 |                 if "columns" in input_data:  # Likely a DataFrame
+  106 |                     return DataFrame.from_dict(input_data), None, self.template, self.sep, self.stringify
+  107 |                 # Likely a Data object
+  108 |                 return None, Data(**input_data), self.template, self.sep, self.stringify
+  109 |             except (TypeError, ValueError, KeyError) as e:
+  110 |                 msg = f"Invalid structured input provided: {e!s}"
+  111 |                 raise ValueError(msg) from e
+  112 |         else:
+  113 |             msg = f"Unsupported input type: {type(input_data)}. Expected DataFrame or Data."
+  114 |             raise ValueError(msg)
+  115 | 
+  116 |     def parse_combined_text(self) -> Message:
+  117 |         """Parse all rows/items into a single text or convert input to string if `stringify` is enabled."""
+  118 |         df, data, template, sep, stringify = self._clean_args()
+  119 | 
+  120 |         if stringify:
+  121 |             return self.convert_to_string()
+  122 | 
+  123 |         lines = []
+  124 | 
+  125 |         if df is not None:
+  126 |             for _, row in df.iterrows():
+  127 |                 formatted_text = template.format(**row.to_dict())
+  128 |                 lines.append(formatted_text)
+  129 |         elif data is not None:
+  130 |             formatted_text = template.format(text=data.get_text())
+  131 |             lines.append(formatted_text)
+  132 | 
+  133 |         combined_text = sep.join(lines)
+  134 |         self.status = combined_text
+  135 |         return Message(text=combined_text)
+  136 | 
+  137 |     def _validate_input(self) -> None:
+  138 |         """Validate the input data and raise ValueError if invalid."""
+  139 |         if self.input_data is None:
+  140 |             msg = "Input data cannot be None"
+  141 |             raise ValueError(msg)
+  142 |         if not isinstance(self.input_data, Data | DataFrame | Message | str | list):
+  143 |             msg = f"Expected Data or DataFrame or Message or str, got {type(self.input_data).__name__}"
+  144 |             raise TypeError(msg)
+  145 | 
+  146 |     def _safe_convert(self, data: Any) -> str:
+  147 |         """Safely convert input data to string."""
+  148 |         try:
+  149 |             if isinstance(data, str):
+  150 |                 return data
+  151 |             if isinstance(data, Message):
+  152 |                 return data.get_text()
+  153 |             if isinstance(data, Data):
+  154 |                 if data.get_text() is None:
+  155 |                     msg = "Empty Data object"
+  156 |                     raise ValueError(msg)
+  157 |                 return data.get_text()
+  158 |             if isinstance(data, DataFrame):
+  159 |                 if hasattr(self, "clean_data") and self.clean_data:
+  160 |                     # Remove empty rows
+  161 |                     data = data.dropna(how="all")
+  162 |                     # Remove empty lines in each cell
+  163 |                     data = data.replace(r"^\s*$", "", regex=True)
+  164 |                     # Replace multiple newlines with a single newline
+  165 |                     data = data.replace(r"\n+", "\n", regex=True)
+  166 |                 return data.to_markdown(index=False)
+  167 |             return str(data)
+  168 |         except (ValueError, TypeError, AttributeError) as e:
+  169 |             msg = f"Error converting data: {e!s}"
+  170 |             raise ValueError(msg) from e
+  171 | 
+  172 |     def convert_to_string(self) -> Message:
+  173 |         """Convert input data to string with proper error handling."""
+  174 |         self._validate_input()
+  175 |         result = ""
+  176 |         if isinstance(self.input_data, list):
+  177 |             result = "\n".join([self._safe_convert(item) for item in self.input_data])
+  178 |         else:
+  179 |             result = self._safe_convert(self.input_data)
+  180 |         self.log(f"Converted to string with length: {len(result)}")
+  181 |         return Message(text=result)
+```
+
+### File: `src/backend/tests/unit/components/processing/test_parser_component.py` (at 623929065f9a)
+```
+    1 | import pytest
+    2 | from langflow.components.processing.parser import ParserComponent
+    3 | from langflow.schema import Data, DataFrame
+    4 | from langflow.schema.message import Message
+    5 | 
+    6 | from tests.base import ComponentTestBaseWithoutClient
+    7 | 
+    8 | 
+    9 | class TestParserComponent(ComponentTestBaseWithoutClient):
+   10 |     @pytest.fixture
+   11 |     def component_class(self):
+   12 |         """Return the component class to test."""
+   13 |         return ParserComponent
+   14 | 
+   15 |     @pytest.fixture
+   16 |     def default_kwargs(self):
+   17 |         """Return the default kwargs for the component."""
+   18 |         return {
+   19 |             "input_data": DataFrame({"Name": ["John"], "Age": [30], "Country": ["USA"]}),
+   20 |             "template": "Name: {Name}, Age: {Age}, Country: {Country}",
+   21 |             "sep": "\n",
+   22 |             "stringify": False,
+   23 |             "clean_data": False,
+   24 |         }
+   25 | 
+   26 |     @pytest.fixture
+   27 |     def file_names_mapping(self):
+   28 |         """Return an empty list since this component doesn't have version-specific files."""
+   29 |         return []
+   30 | 
+   31 |     def test_parse_dataframe(self, component_class, default_kwargs):
+   32 |         # Arrange
+   33 |         component = component_class(**default_kwargs)
+   34 | 
+   35 |         # Act
+   36 |         result = component.parse_combined_text()
+   37 | 
+   38 |         # Assert
+   39 |         assert isinstance(result, Message)
+   40 |         assert result.text == "Name: John, Age: 30, Country: USA"
+   41 | 
+   42 |     def test_parse_data_object(self, component_class):
+   43 |         # Arrange
+   44 |         data = Data(text="Hello World")
+   45 |         kwargs = {
+   46 |             "input_data": data,
+   47 |             "template": "text: {text}",
+   48 |             "sep": "\n",
+   49 |             "stringify": False,
+   50 |         }
+   51 |         component = component_class(**kwargs)
+   52 | 
+   53 |         # Act
+   54 |         result = component.parse_combined_text()
+   55 | 
+   56 |         # Assert
+   57 |         assert isinstance(result, Message)
+   58 |         assert result.text == "text: Hello World"
+   59 | 
+   60 |     def test_stringify_dataframe(self, component_class):
+   61 |         # Arrange
+   62 |         data_frame = DataFrame({"Name": ["John", "Jane"], "Age": [30, 25]})
+   63 |         kwargs = {
+   64 |             "input_data": data_frame,
+   65 |             "stringify": True,
+   66 |             "clean_data": False,
+   67 |         }
+   68 |         component = component_class(**kwargs)
+   69 | 
+   70 |         # Act
+   71 |         result = component.parse_combined_text()
+   72 | 
+   73 |         # Assert
+   74 |         assert isinstance(result, Message)
+   75 |         assert "| Name   |   Age |" in result.text
+   76 |         assert "| John   |    30 |" in result.text
+   77 |         assert "| Jane   |    25 |" in result.text
+   78 | 
+   79 |     def test_stringify_data_object(self, component_class):
+   80 |         # Arrange
+   81 |         data = Data(text="Hello\nWorld\nMultiline\nText")
+   82 |         kwargs = {
+   83 |             "input_data": data,
+   84 |             "stringify": True,
+   85 |             "clean_data": True,
+   86 |         }
+   87 |         component = component_class(**kwargs)
+   88 | 
+   89 |         # Act
+   90 |         result = component.parse_combined_text()
+   91 | 
+   92 |         # Assert
+   93 |         assert isinstance(result, Message)
+   94 |         assert "Hello" in result.text
+   95 |         assert "World" in result.text
+   96 |         assert "Multiline" in result.text
+   97 |         assert "Text" in result.text
+   98 | 
+   99 |     def test_stringify_message_object(self, component_class):
+  100 |         # Arrange
+  101 |         message = Message(text="Test message content")
+  102 |         kwargs = {
+  103 |             "input_data": message,
+  104 |             "stringify": True,
+  105 |         }
+  106 |         component = component_class(**kwargs)
+  107 | 
+  108 |         # Act
+  109 |         result = component.parse_combined_text()
+  110 | 
+  111 |         # Assert
+  112 |         assert isinstance(result, Message)
+  113 |         assert result.text == "Test message content"
+  114 | 
+  115 |     def test_clean_data_with_stringify(self, component_class):
+  116 |         # Arrange
+  117 |         data_frame = DataFrame(
+  118 |             {"Name": ["John", "Jane\n", "\nBob"], "Age": [30, None, 25], "Notes": ["Good\n\nPerson", "", "Nice\n"]}
+  119 |         )
+  120 |         kwargs = {
+  121 |             "input_data": data_frame,
+  122 |             "stringify": True,
+  123 |             "clean_data": True,
+  124 |         }
+  125 |         component = component_class(**kwargs)
+  126 | 
+  127 |         # Act
+  128 |         result = component.parse_combined_text()
+  129 | 
+  130 |         # Assert
+  131 |         assert isinstance(result, Message)
+  132 |         # Check for table structure
+  133 |         assert "| Name" in result.text
+  134 |         assert "|   Age" in result.text
+  135 |         assert "| Notes" in result.text
+  136 |         # Check for cleaned data
+  137 |         assert "| John" in result.text
+  138 |         assert "| Jane" in result.text
+  139 |         assert "| Bob" in result.text
+  140 |         assert "| Good" in result.text
+  141 |         assert "| Person" in result.text
+  142 |         assert "| Nice" in result.text
+  143 |         # Verify data is cleaned
+  144 |         assert "Jane\n" not in result.text
+  145 |         assert "\nBob" not in result.text
+  146 |         assert "Good\n\nPerson" not in result.text
+  147 |         assert "Nice\n" not in result.text
+  148 | 
+  149 |     def test_invalid_input_type(self, component_class):
+  150 |         # Arrange
+  151 |         kwargs = {
+  152 |             "input_data": 123,  # Invalid input type
+  153 |             "template": "{value}",
+  154 |             "sep": "\n",
+  155 |         }
+  156 |         component = component_class(**kwargs)
+  157 | 
+  158 |         # Act & Assert
+  159 |         with pytest.raises(ValueError, match="Unsupported input type: <class 'int'>. Expected DataFrame or Data."):
+  160 |             component.parse_combined_text()
+  161 | 
+  162 |     def test_none_input(self, component_class):
+  163 |         # Arrange
+  164 |         kwargs = {
+  165 |             "input_data": None,
+  166 |             "template": "{value}",
+  167 |             "sep": "\n",
+  168 |         }
+  169 |         component = component_class(**kwargs)
+  170 | 
+  171 |         # Act & Assert
+  172 |         with pytest.raises(ValueError, match="Unsupported input type: <class 'NoneType'>. Expected DataFrame or Data."):
+  173 |             component.parse_combined_text()
+  174 | 
+  175 |     def test_invalid_template(self, component_class):
+  176 |         # Arrange
+  177 |         data_frame = DataFrame({"Name": ["John"]})
+  178 |         kwargs = {
+  179 |             "input_data": data_frame,
+  180 |             "template": "{InvalidColumn}",  # Invalid column name
+  181 |             "sep": "\n",
+  182 |             "stringify": False,
+  183 |         }
+  184 |         component = component_class(**kwargs)
+  185 | 
+  186 |         # Act & Assert
+  187 |         with pytest.raises(KeyError):
+  188 |             component.parse_combined_text()
+  189 | 
+  190 |     def test_multiple_rows_with_custom_separator(self, component_class):
+  191 |         # Arrange
+  192 |         data_frame = DataFrame(
+  193 |             {
+  194 |                 "Name": ["John", "Jane", "Bob"],
+  195 |                 "Age": [30, 25, 35],
+  196 |             }
+  197 |         )
+  198 |      

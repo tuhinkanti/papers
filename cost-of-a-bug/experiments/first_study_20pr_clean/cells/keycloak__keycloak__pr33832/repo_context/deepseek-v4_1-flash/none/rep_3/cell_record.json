@@ -1,0 +1,77 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.00075655,
+  "effort": "none",
+  "elapsed_seconds": 7.482,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "readSequence subtracts `bytes.length` from `length`, but readNext() returns bytes that include the tag and length octets (via mark/reset), so for definite-length content this can terminate the loop early or loop incorrectly. More critically, readLength() can return -1 for indefinite-length encoding, and this while loop (`while (length > 0)`) is skipped for -1, silently producing an empty sequence instead of erroring, which then causes asn1derToConcatenatedRS to fail incorrectly.",
+      "end_line": 63,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Decoder.java",
+      "severity": "high",
+      "side": "right",
+      "start_line": 49
+    },
+    {
+      "category": "Code Defect",
+      "comment": "read(int length) allocates `new byte[length]` without validating that `length` is non-negative. If readLength() returned -1 (indefinite length) and somehow reaches read(), new byte[-1] throws NegativeArraySizeException rather than a proper IOException. Also the bounds check in readLength uses `length >= limit` against the total buffer size rather than remaining bytes, which is imprecise for nested reads.",
+      "end_line": 182,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Decoder.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 169
+    },
+    {
+      "category": "Code Defect",
+      "comment": "concatenatedRSToASN1DER creates and discards two ASN1Encoder instances at lines 114-115 (their encoded output is never used), then re-encodes r and s again for the sequence. This dead code is harmless but confusing; more importantly it is inconsistent with the intended single-path encoding and should be removed.",
+      "end_line": 122,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 103
+    },
+    {
+      "category": "Code Defect",
+      "comment": "getBouncyCastleProvider() returns the default KeyStore provider (typically SunJCE) rather than a BouncyCastleProvider. Callers of getBouncyCastleProvider expecting BC will get the JVM default keystore provider, which is misleading/incorrect. If BC is not intended to be supported here, this should clearly return null or a documented provider rather than silently returning the wrong provider.",
+      "end_line": 67,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 61
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "Most CryptoProvider methods throw UnsupportedOperationException. Because this provider is registered via ServiceLoader (META-INF/services) and is selected globally via CryptoIntegration.init in AuthzClient.create, any other code path that resolves crypto via CryptoIntegration in an application using authz-client may now get this provider and hit UnsupportedOperationException at runtime (e.g. getSignature, getPemUtils, getX509CertFactory). Registering a mostly-unsupported provider as the global crypto provider is risky.",
+      "end_line": 225,
+      "path": "authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 58
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "The test adds JUnit/Hamcrest dependencies, but this module's pom declares artifactId `keycloak-authz-client-tests` and its description says it is used only in the testsuite. The new production code (AuthzClientCryptoProvider, ASN1Encoder/Decoder) is placed here; if the intended shipped artifact is `keycloak-authz-client`, the new crypto classes may not be packaged into the artifact that 3rd-party applications actually consume.",
+      "end_line": 71,
+      "path": "authz/client/pom.xml",
+      "severity": "low",
+      "side": "right",
+      "start_line": 62
+    }
+  ],
+  "input_tokens": 51712,
+  "instance_id": "keycloak__keycloak#pr33832",
+  "language": "Java",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 6,
+  "output_tokens": 971,
+  "pack_sha256": "a53e6001dba9842c3ffe947f62245bd358103d32f8e06f70e2adc195ad483fa5",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-12-01T12:15:40.678023Z",
+  "replicate": 3,
+  "status": "DELIVERED"
+}

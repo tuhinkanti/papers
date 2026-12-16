@@ -1,0 +1,131 @@
+{
+  "context": "diff_only",
+  "cost_usd_reported": 0.11570259999999999,
+  "effort": "high",
+  "elapsed_seconds": 65.707,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "The `except RuntimeError` block never re-raises. If the error message matches, the code only logs it. If it doesn't match, the error is silently swallowed. Either way `loss` is never assigned, so `loss.backward()` then raises an `UnboundLocalError` that hides the original error. The handler should log and then re-raise.",
+      "end_line": 51,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 46
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The default for `lora_dtype` is \"bf32\", which is not one of the allowed options [\"bf16\", \"fp32\"]. This looks like a typo. The frontend may reject the default, or `string_to_torch_dtype` may fail to resolve it.",
+      "end_line": 347,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 344
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`existing_steps` is parsed with `int(existing_lora.split(\"_steps_\")[0].split(\"_\")[-1])`, which assumes the file was named by SaveLoRA. Picking any other LoRA from the list (e.g. `my_style.safetensors`) raises a `ValueError` and the node crashes. The parse should be guarded with a fallback to 0.",
+      "end_line": 405,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 400
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Alpha and dora_scale are looked up as `{n}.weight.alpha` and `{n}.weight.dora_scale`. However, `lora_sd` saves alpha as `{n}.alpha` (from `named_parameters` of LoraDiff). When training continues from an existing LoRA, the stored alpha is never found and always falls back to 1.0.",
+      "end_line": 417,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 414
+    },
+    {
+      "category": "Code Defect",
+      "comment": "When `existing_lora` is given, only the low-rank adapters are restored. The `.diff` and `.diff_b` tensors from the existing file are ignored and re-created as zeros, so previously trained bias/1D diffs are lost and overwritten on save. Separately, `BiasDiff` is built twice (one instance goes to `add_weight_wrapper`, a different one to `all_weight_adapters`), so the module that is tracked is not the one actually registered.",
+      "end_line": 460,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 442
+    },
+    {
+      "category": "Code Defect",
+      "comment": "A random subset of `batch_size` images is picked and encoded once, before the loop. Every training step then reuses that same batch. With a dataset larger than `batch_size`, the remaining images are never used for training.",
+      "end_line": 386,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 381
+    },
+    {
+      "category": "Code Defect",
+      "comment": "A seeded `torch.Generator` is created but never used. `torch.randperm`, `torch.rand` (sigma sampling) and `kaiming_uniform_` (LoRA init) all use the global RNG. The tooltip says the seed controls LoRA initialization, but training is not reproducible from it.",
+      "end_line": 395,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 393
+    },
+    {
+      "category": "Code Defect",
+      "comment": "LoraDiff fails for conv LoRAs, so continuing from an existing conv LoRA crashes:\n- Conv layers are created without the required `kernel_size`, which raises a TypeError.\n- `convdim = mid.ndim - 2` picks the wrong class (a 4D Conv2d mid selects Conv3d).\n- `layer(mid, rank, ...)` passes a tensor as `in_channels`.\n- With no mid but a 4D `mat2`, `Linear.weight.copy_(mat2)` fails on the shape mismatch.",
+      "end_line": 37,
+      "path": "comfy/weight_adapter/lora.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 22
+    },
+    {
+      "category": "Security Vulnerability",
+      "comment": "The output path is hardcoded as relative `models/loras/...`. It resolves against the process CWD instead of using `folder_paths`, so it breaks when ComfyUI runs from another directory or uses custom model paths. The user-supplied `prefix` is also interpolated without sanitization, so values like `../../x` can write files outside the loras directory.",
+      "end_line": 602,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 596
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`(l - min_loss) / (max_loss - min_loss)` raises ZeroDivisionError when all loss values are equal, for example when training with `steps=1`. The unused `draw_loss_graph` function has the same issue.",
+      "end_line": 638,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 637
+    },
+    {
+      "category": "Code Defect",
+      "comment": "LoadImageSetNode declares its input as `images`, but `load_images` takes `input_files`, so calling it raises a TypeError. With `INPUT_IS_LIST`, `resize_method` also arrives as a list and never matches the string comparisons. The class is also not registered in NODE_CLASS_MAPPINGS, so this is broken dead code.",
+      "end_line": 172,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 163
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The \"Pad\" resize option just does a LANCZOS resize, the same as \"Stretch\", so no padding happens. \"Crop\" crops from the top-left corner and fills with black when the image is smaller than the first one.",
+      "end_line": 112,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 111
+    }
+  ],
+  "input_tokens": 21688,
+  "instance_id": "comfyanonymous__ComfyUI#pr8446",
+  "language": "Python",
+  "model": "claude-sonnet-5-5",
+  "n_findings": 12,
+  "output_tokens": 10612,
+  "pack_sha256": "ee511fee7539762bcc6a80a5e39eb07370bb9087156a0d3cace22589ab00ef46",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 8484,
+  "recorded_at": "2026-11-30T02:05:13.958484Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

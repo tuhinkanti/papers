@@ -1,0 +1,86 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.0094863,
+  "effort": "medium",
+  "elapsed_seconds": 86.711,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "The prompt text returned by the server is wrapped with JSON.stringify before being handed to the `submit_prompt` action. Since `submit_prompt.content` is a plain string that is submitted to the model, JSON.stringify adds surrounding double quotes and escapes embedded newlines/quotes (e.g. `\"line1\\nline2\"`). This corrupts the actual prompt content the model receives. The raw `result.messages[0].content.text` should be passed instead.",
+      "end_line": 146,
+      "path": "packages/cli/src/ui/commands/promptCommands.ts",
+      "severity": "high",
+      "side": "right",
+      "start_line": 146
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The slash command name is taken directly from `prompt.name` with no namespacing or collision handling. Two MCP servers exposing a prompt with the same name will produce two `SlashCommand` objects with identical `name` values, and a prompt named e.g. `help`, `mcp`, or `quit` will collide with an existing builtin command. Duplicate names lead to ambiguous dispatch (one silently shadowing the other). The command name should be disambiguated (e.g. by server name) and checked against already-registered commands.",
+      "end_line": 30,
+      "path": "packages/cli/src/ui/commands/promptCommands.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 28
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Only `result.messages[0]` is used. MCP `prompts/get` can return multiple messages that together form the prompt conversation; everything after the first message is silently dropped, so multi-message prompts produce incomplete results. All returned messages/content blocks should be assembled (and non-text blocks handled) rather than just the first one.",
+      "end_line": 147,
+      "path": "packages/cli/src/ui/commands/promptCommands.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 135
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`invokeMcpPrompt` is typed to return `GetPromptResult`, which per the MCP schema has `description`/`messages` and no `error` property; protocol failures are thrown, not returned. This `result.error` check is therefore dead code (or a TypeScript error if the type is strict), and real invocation failures are only handled by the surrounding catch. The error handling should rely on the thrown exception and the `messages` check.",
+      "end_line": 133,
+      "path": "packages/cli/src/ui/commands/promptCommands.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 127
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`createPromptCommands` is invoked once from `BuiltinCommandLoader.loadCommands` and reads `getMCPServerPrompts(serverName)`, whose backing map is only populated asynchronously by `connectAndDiscover`/`discoverPrompts`. If command loading happens before MCP prompt discovery completes (or before a server reconnects), the loop sees an empty map and no prompt commands are registered. Because commands are built once and never refreshed, prompts discovered after load never become available. Prompt commands should be derived lazily/refreshed after discovery rather than snapshotted at load time.",
+      "end_line": 27,
+      "path": "packages/cli/src/ui/commands/promptCommands.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 24
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The completion builds suggestions by concatenating `partialArg` with `--argName=\"\"`, e.g. when `partialArg` is `--foo=bar` it returns `--foo=bar--argName=\"\"` with no separating space. The `usedArgNames` regex `/--([^=]+)/g` also captures trailing spaces and subsequent text up to the next `=`, so already-used detection is unreliable. Suggestions should be produced against the current token only (and with proper spacing).",
+      "end_line": 171,
+      "path": "packages/cli/src/ui/commands/promptCommands.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 164
+    },
+    {
+      "category": "Code Defect",
+      "comment": "For a DISCONNECTED server that has neither tools nor prompts, the new first branch (`No tools or prompts available`) returns without appending the OAuth hint. Previously the `No tools available` branch appended `(type: \"/mcp auth <server>\")` for disconnected servers needing auth, so this is a regression: empty disconnected OAuth servers no longer surface the authentication hint. Also, when `serverTools.length === 0` but `serverPrompts.length > 0`, the message still prints `No tools available`, which is misleading given prompts exist.",
+      "end_line": 281,
+      "path": "packages/cli/src/ui/commands/mcpCommand.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 270
+    }
+  ],
+  "input_tokens": 33486,
+  "instance_id": "google-gemini__gemini-cli#pr4828",
+  "language": "TypeScript",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 7,
+  "output_tokens": 7439,
+  "pack_sha256": "3f66237fc799d3377acda42ddb40327060e446dc9453f12b86b4892ed79d390d",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 25961,
+  "reasoning_tokens": 6308,
+  "recorded_at": "2026-11-30T04:03:59.238638Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

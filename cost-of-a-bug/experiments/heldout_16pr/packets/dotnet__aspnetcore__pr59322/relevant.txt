@@ -1,0 +1,338 @@
+# Pull Request Under Review
+- Repository: dotnet/aspnetcore
+- Language: C#
+- PR Number: #59322
+- Title: (unavailable)
+- Base Commit: 7ba02e8ac71eeba562476953d5ff6030b8eda765
+- Review Commit: 8ac940ff581aa344ab8f859874f6d4c0ecaec6b6
+
+## Unified Diff
+```diff
+diff --git a/src/DataProtection/DataProtection/src/KeyManagement/KeyRingBasedDataProtector.cs b/src/DataProtection/DataProtection/src/KeyManagement/KeyRingBasedDataProtector.cs
+index ed0e20cd..58a962de 100644
+--- a/src/DataProtection/DataProtection/src/KeyManagement/KeyRingBasedDataProtector.cs
++++ b/src/DataProtection/DataProtection/src/KeyManagement/KeyRingBasedDataProtector.cs
+@@ -2,6 +2,8 @@
+ // The .NET Foundation licenses this file to you under the MIT license.
+ 
+ using System;
++using System.Buffers.Binary;
++using System.Buffers;
+ using System.Collections.Generic;
+ using System.Diagnostics;
+ using System.Diagnostics.CodeAnalysis;
+@@ -14,6 +16,7 @@ using Microsoft.AspNetCore.DataProtection.AuthenticatedEncryption;
+ using Microsoft.AspNetCore.DataProtection.KeyManagement.Internal;
+ using Microsoft.AspNetCore.Shared;
+ using Microsoft.Extensions.Logging;
++using System.Buffers.Text;
+ 
+ namespace Microsoft.AspNetCore.DataProtection.KeyManagement;
+ 
+@@ -317,37 +320,6 @@ internal sealed unsafe class KeyRingBasedDataProtector : IDataProtector, IPersis
+     {
+         private byte[] _aadTemplate;
+ 
+-        public AdditionalAuthenticatedDataTemplate(IEnumerable<string> purposes)
+-        {
+-            const int MEMORYSTREAM_DEFAULT_CAPACITY = 0x100; // matches MemoryStream.EnsureCapacity
+-            var ms = new MemoryStream(MEMORYSTREAM_DEFAULT_CAPACITY);
+-
+-            // additionalAuthenticatedData := { magicHeader (32-bit) || keyId || purposeCount (32-bit) || (purpose)* }
+-            // purpose := { utf8ByteCount (7-bit encoded) || utf8Text }
+-
+-            using (var writer = new PurposeBinaryWriter(ms))
+-            {
+-                writer.WriteBigEndian(MAGIC_HEADER_V0);
+-                Debug.Assert(ms.Position == sizeof(uint));
+-                var posPurposeCount = writer.Seek(sizeof(Guid), SeekOrigin.Current); // skip over where the key id will be stored; we'll fill it in later
+-                writer.Seek(sizeof(uint), SeekOrigin.Current); // skip over where the purposeCount will be stored; we'll fill it in later
+-
+-                uint purposeCount = 0;
+-                foreach (string purpose in purposes)
+-                {
+-                    Debug.Assert(purpose != null);
+-                    writer.Write(purpose); // prepends length as a 7-bit encoded integer
+-                    purposeCount++;
+-                }
+-
+-                // Once we have written all the purposes, go back and fill in 'purposeCount'
+-                writer.Seek(checked((int)posPurposeCount), SeekOrigin.Begin);
+-                writer.WriteBigEndian(purposeCount);
+-            }
+-
+-            _aadTemplate = ms.ToArray();
+-        }
+-
+         public byte[] GetAadForKey(Guid keyId, bool isProtecting)
+         {
+             // Multiple threads might be trying to read and write the _aadTemplate field
+@@ -381,6 +353,118 @@ internal sealed unsafe class KeyRingBasedDataProtector : IDataProtector, IPersis
+             }
+         }
+ 
++#if NET10_0_OR_GREATER
++        public AdditionalAuthenticatedDataTemplate(string[] purposes)
++        {
++            // additionalAuthenticatedData := { magicHeader (32-bit) || keyId || purposeCount (32-bit) || (purpose)* }
++            // purpose := { utf8ByteCount (7-bit encoded) || utf8Text }
++
++            var keySize = sizeof(Guid);
++            int totalPurposeLen = 4 + keySize + 4;
++
++            var purposeLengthsPool = ArrayPool<int>.Shared.Rent(purposes.Length);
++            for (int i = 0; i < purposes.Length; i++)
++            {
++                string purpose = purposes[i];
++
++                int purposeLength = EncodingUtil.SecureUtf8Encoding.GetByteCount(purpose);
++                purposeLengthsPool[i] = purposeLength;
++
++                var encoded7BitUIntLength = Measure7BitEncodedUIntLength((uint)purposeLength);
++                totalPurposeLen += purposeLength /* length of actual string */ + encoded7BitUIntLength /* length of 'string length' 7-bit encoded int */;
++            }
++
++            byte[] targetArr = new byte[totalPurposeLen];
++            var targetSpan = targetArr.AsSpan();
++
++            // index 0: magic header
++            BinaryPrimitives.WriteUInt32BigEndian(targetSpan.Slice(0), MAGIC_HEADER_V0);
++            // index 4: key (skipped for now, will be populated in `GetAadForKey()`)
++            // index 4 + keySize: purposeCount
++            BinaryPrimitives.WriteInt32BigEndian(targetSpan.Slice(4 + keySize), purposes.Length);
++
++            int index = 4 + keySize + 4; // starting from first purpose
++            for (int i = 0; i < purposes.Length; i++)
++            {
++                string purpose = purposes[i];
++
++                // writing `utf8ByteCount (7-bit encoded integer) || utf8Text`
++                // we have already calculated the lengths of the purpose strings, so just get it from the pool
++                index += Write7BitEncodedInt(purposeLengthsPool[i], targetSpan.Slice(index));
++                index += EncodingUtil.SecureUtf8Encoding.GetBytes(purpose.AsSpan(), targetSpan.Slice(index));
++            }
++
++            ArrayPool<int>.Shared.Return(purposeLengthsPool);
++            Debug.Assert(index == targetArr.Length);
++
++            _aadTemplate = targetArr;
++        }
++
++        private static int Measure7BitEncodedUIntLength(uint value)
++        {
++            return ((31 - System.Numerics.BitOperations.LeadingZeroCount(value | 1)) / 7) + 1;
++
++            // does the same as the following code:
++            // int count = 1;
++            // while ((value >>= 7) != 0)
++            // {
++            //     count++;
++            // }
++            // return count;
++        }
++
++        private static int Write7BitEncodedInt(int value, Span<byte> target)
++        {
++            uint uValue = (uint)value;
++
++            // Write out an int 7 bits at a time. The high bit of the byte,
++            // when on, tells reader to continue reading more bytes.
++            //
++            // Using the constants 0x7F and ~0x7F below offers smaller
++            // codegen than using the constant 0x80.
++
++            int index = 0;
++            while (uValue > 0x7Fu)
++            {
++                target[index++] = (byte)(uValue | ~0x7Fu);
++                uValue >>= 7;
++            }
++
++            target[index++] = (byte)uValue;
++            return index;
++        }
++#else
++        public AdditionalAuthenticatedDataTemplate(IEnumerable<string> purposes)
++        {
++            const int MEMORYSTREAM_DEFAULT_CAPACITY = 0x100; // matches MemoryStream.EnsureCapacity
++            var ms = new MemoryStream(MEMORYSTREAM_DEFAULT_CAPACITY);
++
++            // additionalAuthenticatedData := { magicHeader (32-bit) || keyId || purposeCount (32-bit) || (purpose)* }
++            // purpose := { utf8ByteCount (7-bit encoded) || utf8Text }
++
++            using (var writer = new PurposeBinaryWriter(ms))
++            {
++                writer.WriteBigEndian(MAGIC_HEADER_V0);
++                Debug.Assert(ms.Position == sizeof(uint));
++                var posPurposeCount = writer.Seek(sizeof(Guid), SeekOrigin.Current); // skip over where the key id will be stored; we'll fill it in later
++                writer.Seek(sizeof(uint), SeekOrigin.Current); // skip over where the purposeCount will be stored; we'll fill it in later
++
++                uint purposeCount = 0;
++                foreach (string purpose in purposes)
++                {
++                    Debug.Assert(purpose != null);
++                    writer.Write(purpose); // prepends length as a 7-bit encoded integer
++                    purposeCount++;
++                }
++
++                // Once we have written all the purposes, go back and fill in 'purposeCount'
++                writer.Seek(checked((int)posPurposeCount), SeekOrigin.Begin);
++                writer.WriteBigEndian(purposeCount);
++            }
++
++            _aadTemplate = ms.ToArray();
++        }
++
+         private sealed class PurposeBinaryWriter : BinaryWriter
+         {
+             public PurposeBinaryWriter(MemoryStream stream) : base(stream, EncodingUtil.SecureUtf8Encoding, leaveOpen: true) { }
+@@ -395,6 +479,7 @@ internal sealed unsafe class KeyRingBasedDataProtector : IDataProtector, IPersis
+                 outStream.WriteByte((byte)(value));
+             }
+         }
++#endif
+     }
+ 
+     private enum UnprotectStatus
+
+```
+
+## Source excerpt: src/DataProtection/DataProtection/src/KeyManagement/KeyRingBasedDataProtector.cs (line 1)
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+
+using System;
+using System.Buffers.Binary;
+using System.Buffers;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+using System.IO;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading;
+using Microsoft.AspNetCore.Cryptography;
+using Microsoft.AspNetCore.DataProtection.AuthenticatedEncryption;
+using Microsoft.AspNetCore.DataProtection.KeyManagement.Internal;
+using Microsoft.AspNetCore.Shared;
+using Microsoft.Extensions.Logging;
+using System.Buffers.Text;
+
+namespace Microsoft.AspNetCore.DataProtection.KeyManagement;
+
+internal sealed unsafe class KeyRingBasedDataProtector : IDataProtector, IPersistedDataProtector
+{
+    // This magic header identifies a v0 protected data blob. It's the high 28 bits of the SHA1 hash of
+    // "Microsoft.AspNet.DataProtection.KeyManagement.KeyRingBasedDataProtector" [US-ASCII], big-endian.
+    // The last nibble reserved for version information. There's also the nice property that "F0 C9"
+    // can never appear in a well-formed UTF8 sequence, so attempts to treat a protected payload as a
+    // UTF8-encoded string will fail, and devs can catch the mistake early.
+    private const uint MAGIC_HEADER_V0 = 0x09F0C9F0;
+
+    private AdditionalAuthenticatedDataTemplate _aadTemplate;
+    private readonly IKeyRingProvider _keyRingProvider;
+    private readonly ILogger? _logger;
+
+    public KeyRingBasedDataProtector(IKeyRingProvider keyRingProvider, ILogger? logger, string[]? originalPurposes, string newPurpose)
+    {
+        Debug.Assert(keyRingProvider != null);
+
+        Purposes = ConcatPurposes(originalPurposes, newPurpose);
+        _logger = logger; // can be null
+        _keyRingProvider = keyRingProvider;
+        _aadTemplate = new AdditionalAuthenticatedDataTemplate(Purposes);
+    }
+
+    internal string[] Purposes { get; }
+
+    private static string[] ConcatPurposes(string[]? originalPurposes, string newPurpose)
+    {
+        if (originalPurposes != null && originalPurposes.Length > 0)
+        {
+            var newPurposes = new string[originalPurposes.Length + 1];
+            Array.Copy(originalPurposes, 0, newPurposes, 0, originalPurposes.Length);
+            newPurposes[originalPurposes.Length] = newPurpose;
+            return newPurposes;
+        }
+        else
+        {
+            return new string[] { newPurpose };
+        }
+    }
+
+    public IDataProtector CreateProtector(string purpose)
+    {
+        ArgumentNullThrowHelper.ThrowIfNull(purpose);
+
+        return new KeyRingBasedDataProtector(
+            logger: _logger,
+            keyRingProvider: _keyRingProvider,
+            originalPurposes: Purposes,
+            newPurpose: purpose);
+    }
+
+    private static string JoinPurposesForLog(IEnumerable<string> purposes)
+    {
+        return "(" + String.Join(", ", purposes.Select(p => "'" + p + "'")) + ")";
+    }
+
+    // allows decrypting payloads whose keys have been revoked
+    public byte[] DangerousUnprotect(byte[] protectedData, bool ignoreRevocationErrors, out bool requiresMigration, out bool wasRevoked)
+    {
+        // argument & state checking
+        ArgumentNullThrowHelper.ThrowIfNull(protectedData);
+
+        UnprotectStatus status;
+        var retVal = UnprotectCore(protectedData, ignoreRevocationErrors, status: out status);
+        requiresMigration = (status != UnprotectStatus.Ok);
+        wasRevoked = (status == UnprotectStatus.DecryptionKeyWasRevoked);
+        return retVal;
+    }
+
+    public byte[] Protect(byte[] plaintext)
+    {
+        ArgumentNullThrowHelper.ThrowIfNull(plaintext);
+
+        try
+        {
+            // Perform the encryption operation using the current default encryptor.
+            var currentKeyRing = _keyRingProvider.GetCurrentKeyRing();
+            var defaultKeyId = currentKeyRing.DefaultKeyId;
+            var defaultEncryptorInstance = currentKeyRing.DefaultAuthenticatedEncryptor;
+            CryptoUtil.Assert(defaultEncryptorInstance != null, "defaultEncryptorInstance != null");
+
+            if (_logger.IsDebugLevelEnabled())
+            {
+                _logger.PerformingProtectOperationToKeyWithPurposes(defaultKeyId, JoinPurposesForLog(Purposes));
+            }
+
+            // We'll need to apply the default key id to the template if it hasn't already been applied.
+            // If the default key id has been updated since the last call to Protect, also write back the updated template.
+            var aad = _aadTemplate.GetAadForKey(defaultKeyId, isProtecting: true);
+
+            // We allocate a 20-byte pre-buffer so that we can inject the magic header and key id into the return value.
+            var retVal = defaultEncryptorInstance.Encrypt(
+                plaintext: new ArraySegment<byte>(plaintext),
+                additionalAuthenticatedData: new ArraySegment<byte>(aad),
+                preBufferSize: (uint)(sizeof(uint) + sizeof(Guid)),
+                postBufferSize: 0);
+            CryptoUtil.Assert(retVal != null && retVal.Length >= sizeof(uint) + sizeof(Guid), "retVal != null && retVal.Length >= sizeof(uint) + sizeof(Guid)");
+
+            // At this point: retVal := { 000..000 || encryptorSpecificProtectedPayload },
+            // where 000..000 is a placeholder for our magic header and key id.
+
+            // Write out the magic header and key id
+            fixed (byte* pbRetVal = retVal)
+            {
+                WriteBigEndianInteger(pbRetVal, MAGIC_HEADER_V0);
+                WriteGuid(&pbRetVal[sizeof(uint)], defaultKeyId);
+            }
+
+            // At this point, retVal := { magicHeader || keyId || encryptorSpecificProtectedPayload }
+            // And we're done!
+            return retVal;
+        }
+        catch (Exception ex) when (ex.RequiresHomogenization())
+        {
+            // homogenize all errors to CryptographicException
+            throw Error.Common_Enc

@@ -1,0 +1,45 @@
+{
+ "status": "DELIVERED",
+ "text": "{\"findings\": [{\"path\": \"src/backend/base/langflow/graph/vertex/base.py\", \"start_line\": 637, \"end_line\": 637, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"Deadlock on the vertex's own non-reentrant asyncio.Lock. The existing `get_result` (around lines 621-622) runs `await self._get_result(...)` inside `async with self._lock:`. `_get_result` now does `await self._log_transaction_async(..., source=self, ...)` (line 677 and the matching ComponentVertex call sites in vertex_types.py), and `_log_transaction_async` acquires `async with self._lock:` again at line 637. Since `source` is `self`, the same `asyncio.Lock` is re-acquired by the same task, which can never release it, so the coroutine waits forever whenever `flow_id` is set. The fix is to avoid acquiring `self._lock` inside the logging helper when it is reached from code already holding the lock, or to use a lock-free path for logging.\"}, {\"path\": \"src/backend/base/langflow/graph/vertex/base.py\", \"start_line\": 643, \"end_line\": 643, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"`await asyncio.gather(*tasks)` is called without `return_exceptions=True`. If any previously scheduled `log_transaction` task raised, the exception is re-raised here and propagates out of `_log_transaction_async` into `_get_result`. A logging failure would then fail result retrieval for an unrelated edge or component. Before this change, logging ran fire-and-forget and could not affect the result path. Logging errors should be isolated from result delivery, for example by using `gather(..., return_exceptions=True)` and logging the failures, or by not awaiting logging tasks in the result path at all.\"}]}",
+ "seconds": 18.4,
+ "stop": "end_turn",
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 700,
+  "cache_read_input_tokens": 9114,
+  "output_tokens": 3843,
+  "output_tokens_details": {
+   "thinking_tokens": 3224
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 700,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 3843,
+    "cache_read_input_tokens": 9114,
+    "cache_creation_input_tokens": 700,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 700
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "input_tokens": 9816,
+ "output_tokens": 3843,
+ "models": [
+  "claude-haiku-5-5"
+ ]
+}

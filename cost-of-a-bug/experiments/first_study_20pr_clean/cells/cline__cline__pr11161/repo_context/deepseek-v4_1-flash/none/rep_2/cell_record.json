@@ -1,0 +1,95 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.00097887,
+  "effort": "none",
+  "elapsed_seconds": 11.016,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "resolveSkillDirectories is called synchronously inside createSkillsConfigDefinition, but resolveAgentPluginSkillDirectories -> collectPluginSkillRootCandidates does synchronous existsSync/statSync/readFileSync filesystem probing on every directory discovered through resolvePluginConfigSearchPaths. Because createUserInstructionConfigService is now invoked with includePluginSkills: true in CLI main.ts, config commands, and settings-service, every startup will synchronously walk plugin roots and stat every ancestor directory, adding synchronous IO and latency to startup paths that previously did no plugin discovery. This is also inconsistent with the surrounding code which has async discoverManagedPluginRoots for this purpose.",
+      "end_line": 150,
+      "path": "sdk/packages/core/src/extensions/config/user-instruction-config-loader.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 120
+    },
+    {
+      "category": "Code Defect",
+      "comment": "In sandboxed mode, pluginPaths is taken from `descriptors.map(d => d.pluginPath)` rather than the loaded/active set. In local-runtime-bootstrap, only plugins whose manifest targeting matches the provider/model should contribute their bundled skills (per the new test 'reports only provider and model compatible active plugin paths' which asserts loaded.pluginPaths is filtered). If descriptors includes targeted-out plugins, sandboxed skill discovery would include skills from plugins filtered out for the current model.",
+      "end_line": 310,
+      "path": "sdk/packages/core/src/extensions/plugin/plugin-config-loader.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 280
+    },
+    {
+      "category": "Code Defect",
+      "comment": "When input.pluginSkillDirectories is provided (even an empty array from local-runtime-bootstrap when plugins loaded but none have skills), `pluginSkillDirectories` takes precedence over `pluginPaths` in resolveSkillDirectories, so a config.pluginPaths list isn't re-resolved. This is intentional per the added test, but note that if callers pass pluginSkillDirectories but forget configExtensions includes 'plugins', plugin skills silently won't be included; and if 'plugins' is disabled (pluginsEnabled false) the pluginSkillDirectories is set undefined, which then falls back into the includePluginSkills branch only when pluginsEnabled true, so this case is handled. No blocking defect; flagging the interdependence.",
+      "end_line": 343,
+      "path": "sdk/packages/core/src/runtime/orchestration/runtime-builder.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 329
+    },
+    {
+      "category": "Code Defect",
+      "comment": "readDeclaredPluginEntryPaths / packageDeclaresPluginEntry read and JSON.parse package.json for every ancestor directory on each plugin path, with no caching. resolveAgentPluginSkillDirectories is invoked on each config command, settings load, and startup, so this can repeatedly parse the same package.json files. Consider memoizing within a single resolution call, but note the function currently dedupes candidates only (dedupePaths on collected results), not package reads.",
+      "end_line": 160,
+      "path": "sdk/packages/core/src/extensions/plugin/plugin-config-loader.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 110
+    },
+    {
+      "category": "Code Defect",
+      "comment": "resolveSkillDirectories returns `options.directories` when supplied, and only appends pluginSkillDirectories/includePluginSkills results afterwards. When callers supply `directories`, plugin skill dirs are appended without normalization consistency; also, unlike createSkillsConfigDefinition, when `directories` is present, resolveSkillsConfigSearchPaths is not used, so `managedRoot` may be deduped against resolved entries but plugin entries added after may not be normalized relative to managedRoot if they use symlinks. Minor.",
+      "end_line": 134,
+      "path": "sdk/packages/core/src/extensions/config/user-instruction-config-loader.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 120
+    },
+    {
+      "category": "Code Defect",
+      "comment": "resolveSkillDirectories is invoked synchronously in createSkillsConfigDefinition. The surrounding code (discoverManagedPluginRoots is async) suggests this loader was intended to be async; the new sync resolveAgentPluginSkillDirectories reads the filesystem synchronously. In the CLI `--json config` path this is fine, but it also runs during `createUserInstructionConfigService` construction on every CLI run (main.ts) and in settings-service before the user interacts. Recommend at least lazy resolution or making the directory list dynamic so it refreshes when plugins are installed after startup. Otherwise skills bundled by plugins installed after the service has started won't be discovered.",
+      "end_line": 134,
+      "path": "sdk/packages/core/src/extensions/config/user-instruction-config-loader.ts",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 120
+    },
+    {
+      "category": "Performance",
+      "comment": "resolvePluginSkillDirectoriesFromPaths is computed eagerly even when the runtime builder may not be built or when skillsEnabled is false; the directory list is computed unconditionally when plugins are enabled. Filesystem walk happens even if not used. Minor.",
+      "end_line": 390,
+      "path": "sdk/packages/core/src/services/local-runtime-bootstrap.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 386
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "userInstructionService parameter is still accepted by runAgent and buildUserInputMessage but is no longer forwarded via localRuntime to the session start. If the intent of this PR is to have the runtime builder own the user instruction service (via pluginSkillDirectories), the now-unused parameter should be removed, or its remaining consumers (buildUserInputMessage) will still use a different service than the one the runtime uses, potentially yielding inconsistent skills between the prompt builder and the agent runtime. Same for session-runtime.ts and interactive/session-runtime.ts which now ignore `input.userInstructionService` despite still accepting it.",
+      "end_line": 292,
+      "path": "sdk/apps/cli/src/runtime/run-agent.ts",
+      "severity": "low",
+      "side": "right",
+      "start_line": 290
+    }
+  ],
+  "input_tokens": 74265,
+  "instance_id": "cline__cline#pr11161",
+  "language": "TypeScript",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 8,
+  "output_tokens": 1254,
+  "pack_sha256": "e54b219eb20bc938ed051a6bb9c9b8bf44f38a7dc60bfa055594fc6d9ff249a2",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-12-01T10:47:21.159416Z",
+  "replicate": 2,
+  "status": "DELIVERED"
+}

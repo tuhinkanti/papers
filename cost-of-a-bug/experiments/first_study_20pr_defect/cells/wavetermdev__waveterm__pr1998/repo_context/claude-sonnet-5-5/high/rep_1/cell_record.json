@@ -1,0 +1,68 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.0459284,
+  "effort": "high",
+  "elapsed_seconds": 21.975,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "If `destClient.Stat` returns an error wrapping `fs.ErrNotExist`, the code does not return early, so `destInfo` may be nil. Line 150 is safe because `err == nil` short-circuits. Line 156 is not: it reads `destInfo.IsDir` directly, which dereferences a nil pointer and panics whenever the destination doesn't exist and the client reports that as an error. Use something like `destExists && destInfo.IsDir` instead.",
+      "end_line": 158,
+      "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 149
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`srcPath` is now the raw `srcConn.Path`. Before this PR it went through `CleanPathPrefix`. `PrefixCopyInternal` passes this value to `listEntriesPrefix`, `pathtree.NewTree` and `copyFunc` as an S3 key / wavefs prefix. A source path with a leading `/` or `./..` segments therefore no longer matches stored keys: listing returns nothing, or the copy reads or writes the wrong key.",
+      "end_line": 138,
+      "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 137
+    },
+    {
+      "category": "Code Defect",
+      "comment": "When the source is a single file and the destination is a not-yet-existing 'directory' written with a trailing slash (e.g. `s3://bucket/newdir/`), the basename is no longer appended, because `srcInfo.IsDir` is false and `destInfo.IsDir` is false. `CleanPathPrefix` drops the trailing slash, so the file is written to the object `newdir` instead of `newdir/<file>`. The previous code honored `destHasSlash`; this is a regression for prefix filesystems, where empty directories don't exist.",
+      "end_line": 159,
+      "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 155
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The check that refused to move a directory without the `recursive` flag was removed. Cross-host moves now copy a directory and then call `Delete(srcConn, srcIsDir)`, which recursively deletes the source even when the caller did not set `opts.Recursive`. `MoveInternal` in s3fs and wavefs has the same problem: it deletes with `isDir`. The user's `recursive` option is silently ignored for a destructive operation.",
+      "end_line": 136,
+      "path": "pkg/remote/fileshare/fileshare.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 131
+    },
+    {
+      "category": "Performance",
+      "comment": "Debug `log.Printf` calls run on every `tree.Add` call: one per object listed during a directory copy or tar stream, often several per entry. s3fs `Delete` and `ReadTarStream` also now log every object. For large prefixes this floods the logs and slows the operation. These look like leftover debugging statements.",
+      "end_line": 93,
+      "path": "pkg/remote/fileshare/pathtree/pathtree.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 52
+    }
+  ],
+  "input_tokens": 77946,
+  "instance_id": "wavetermdev__waveterm#pr1998",
+  "language": "Go",
+  "model": "claude-sonnet-5-5",
+  "n_findings": 5,
+  "output_tokens": 3072,
+  "pack_sha256": "50a9179ea6e47c8757effb97bf42cfca543afca7a0bf6064fd8cf9f9c553fc04",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 1958,
+  "recorded_at": "2026-11-30T02:07:31.517075Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

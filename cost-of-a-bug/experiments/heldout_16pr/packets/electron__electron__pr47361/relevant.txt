@@ -1,0 +1,508 @@
+# Pull Request Under Review
+- Repository: electron/electron
+- Language: C++
+- PR Number: #47361
+- Title: (unavailable)
+- Base Commit: a42afaa8665b6d1b3a344918c60853184a97060e
+- Review Commit: 6084595c5608226e961d251bfb5ec138de8022ca
+
+## Unified Diff
+```diff
+diff --git a/shell/browser/api/electron_api_session.cc b/shell/browser/api/electron_api_session.cc
+index dcb8914..01873a0 100644
+--- a/shell/browser/api/electron_api_session.cc
++++ b/shell/browser/api/electron_api_session.cc
+@@ -84,6 +84,7 @@
+ #include "shell/common/gin_converters/time_converter.h"
+ #include "shell/common/gin_converters/usb_protected_classes_converter.h"
+ #include "shell/common/gin_converters/value_converter.h"
++#include "shell/common/gin_helper/cleaned_up_at_exit.h"
+ #include "shell/common/gin_helper/dictionary.h"
+ #include "shell/common/gin_helper/error_thrower.h"
+ #include "shell/common/gin_helper/object_template_builder.h"
+@@ -198,9 +199,9 @@ std::vector<std::string> GetDataTypesFromMask(
+ 
+ // Represents a task to clear browsing data for the `clearData` API method.
+ //
+-// This type manages its own lifetime, deleting itself once the task finishes
+-// completely.
+-class ClearDataTask {
++// This type manages its own lifetime through gin_helper::CleanedUpAtExit,
++// ensuring it's destroyed before the node environment shuts down.
++class ClearDataTask : public gin_helper::CleanedUpAtExit {
+  public:
+   // Starts running a task. This function will return before the task is
+   // finished, but will resolve or reject the |promise| when it finishes.
+@@ -211,7 +212,7 @@ class ClearDataTask {
+       std::vector<url::Origin> origins,
+       BrowsingDataFilterBuilder::Mode filter_mode,
+       BrowsingDataFilterBuilder::OriginMatchingMode origin_matching_mode) {
+-    std::shared_ptr<ClearDataTask> task(new ClearDataTask(std::move(promise)));
++    auto* task = new ClearDataTask(std::move(promise));
+ 
+     // This method counts as an operation. This is important so we can call
+     // `OnOperationFinished` at the end of this method as a fallback if all the
+@@ -255,42 +256,36 @@ class ClearDataTask {
+     }
+ 
+     // This static method counts as an operation.
+-    task->OnOperationFinished(std::nullopt);
++    task->OnOperationFinished(nullptr, std::nullopt);
+   }
+ 
+  private:
+   // An individual |content::BrowsingDataRemover::Remove...| operation as part
+-  // of a full |ClearDataTask|. This class manages its own lifetime, cleaning
+-  // itself up after the operation completes and notifies the task of the
+-  // result.
++  // of a full |ClearDataTask|. This class is owned by ClearDataTask and cleaned
++  // up either when the operation completes or when ClearDataTask is destroyed.
+   class ClearDataOperation : private BrowsingDataRemover::Observer {
+    public:
+-    static void Run(std::shared_ptr<ClearDataTask> task,
+-                    BrowsingDataRemover* remover,
+-                    BrowsingDataRemover::DataType data_type_mask,
+-                    std::unique_ptr<BrowsingDataFilterBuilder> filter_builder) {
+-      auto* operation = new ClearDataOperation(task, remover);
++    ClearDataOperation(ClearDataTask* task, BrowsingDataRemover* remover)
++        : task_(task) {
++      observation_.Observe(remover);
++    }
+ 
++    void Start(BrowsingDataRemover* remover,
++               BrowsingDataRemover::DataType data_type_mask,
++               std::unique_ptr<BrowsingDataFilterBuilder> filter_builder) {
+       remover->RemoveWithFilterAndReply(base::Time::Min(), base::Time::Max(),
+                                         data_type_mask, kClearOriginTypeAll,
+-                                        std::move(filter_builder), operation);
++                                        std::move(filter_builder), this);
+     }
+ 
+     // BrowsingDataRemover::Observer:
+     void OnBrowsingDataRemoverDone(
+         BrowsingDataRemover::DataType failed_data_types) override {
+-      task_->OnOperationFinished(failed_data_types);
+-      delete this;
++      task_->OnOperationFinished(this, failed_data_types);
+     }
+ 
+    private:
+-    ClearDataOperation(std::shared_ptr<ClearDataTask> task,
+-                       BrowsingDataRemover* remover)
+-        : task_(task) {
+-      observation_.Observe(remover);
+-    }
+-
+-    std::shared_ptr<ClearDataTask> task_;
++    raw_ptr<ClearDataTask> task_;
+     base::ScopedObservation<BrowsingDataRemover, BrowsingDataRemover::Observer>
+         observation_{this};
+   };
+@@ -298,19 +293,23 @@ class ClearDataTask {
+   explicit ClearDataTask(gin_helper::Promise<void> promise)
+       : promise_(std::move(promise)) {}
+ 
++  ~ClearDataTask() override { operations_.clear(); }
++
+   static void StartOperation(
+-      std::shared_ptr<ClearDataTask> task,
++      ClearDataTask* task,
+       BrowsingDataRemover* remover,
+       BrowsingDataRemover::DataType data_type_mask,
+       std::unique_ptr<BrowsingDataFilterBuilder> filter_builder) {
+     // Track this operation
+     task->operations_running_ += 1;
+ 
+-    ClearDataOperation::Run(task, remover, data_type_mask,
+-                            std::move(filter_builder));
++    auto operation = std::make_unique<ClearDataOperation>(task, remover);
++    operation->Start(remover, data_type_mask, std::move(filter_builder));
++    task->operations_.push_back(std::move(operation));
+   }
+ 
+   void OnOperationFinished(
++      ClearDataOperation* operation,
+       std::optional<BrowsingDataRemover::DataType> failed_data_types) {
+     DCHECK_GT(operations_running_, 0);
+     operations_running_ -= 1;
+@@ -319,6 +318,16 @@ class ClearDataTask {
+       failed_data_types_ |= failed_data_types.value();
+     }
+ 
++    if (operation) {
++      operations_.erase(
++          std::remove_if(
++              operations_.begin(), operations_.end(),
++              [operation](const std::unique_ptr<ClearDataOperation>& op) {
++                return op.get() == operation;
++              }),
++          operations_.end());
++    }
++
+     // If this is the last operation, then the task is finished
+     if (operations_running_ == 0) {
+       OnTaskFinished();
+@@ -346,11 +355,14 @@ class ClearDataTask {
+ 
+       promise_.Reject(error);
+     }
++
++    delete this;
+   }
+ 
+   int operations_running_ = 0;
+   BrowsingDataRemover::DataType failed_data_types_ = 0ULL;
+   gin_helper::Promise<void> promise_;
++  std::vector<std::unique_ptr<ClearDataOperation>> operations_;
+ };
+ 
+ base::Value::Dict createProxyConfig(ProxyPrefs::ProxyMode proxy_mode,
+
+```
+
+## Source excerpt: shell/browser/api/electron_api_session.cc (line 54)
+#include "net/http/http_cache.h"
+#include "net/http/http_util.h"
+#include "services/network/network_service.h"
+#include "services/network/public/cpp/features.h"
+#include "services/network/public/cpp/request_destination.h"
+#include "services/network/public/mojom/clear_data_filter.mojom.h"
+#include "shell/browser/api/electron_api_app.h"
+#include "shell/browser/api/electron_api_cookies.h"
+#include "shell/browser/api/electron_api_data_pipe_holder.h"
+#include "shell/browser/api/electron_api_download_item.h"
+#include "shell/browser/api/electron_api_net_log.h"
+#include "shell/browser/api/electron_api_protocol.h"
+#include "shell/browser/api/electron_api_service_worker_context.h"
+#include "shell/browser/api/electron_api_web_frame_main.h"
+#include "shell/browser/api/electron_api_web_request.h"
+#include "shell/browser/browser.h"
+#include "shell/browser/electron_browser_context.h"
+#include "shell/browser/electron_browser_main_parts.h"
+#include "shell/browser/electron_permission_manager.h"
+#include "shell/browser/javascript_environment.h"
+#include "shell/browser/media/media_device_id_salt.h"
+#include "shell/browser/net/cert_verifier_client.h"
+#include "shell/browser/net/resolve_host_function.h"
+#include "shell/browser/session_preferences.h"
+#include "shell/common/gin_converters/callback_converter.h"
+#include "shell/common/gin_converters/content_converter.h"
+#include "shell/common/gin_converters/file_path_converter.h"
+#include "shell/common/gin_converters/gurl_converter.h"
+#include "shell/common/gin_converters/media_converter.h"
+#include "shell/common/gin_converters/net_converter.h"
+#include "shell/common/gin_converters/time_converter.h"
+#include "shell/common/gin_converters/usb_protected_classes_converter.h"
+#include "shell/common/gin_converters/value_converter.h"
+#include "shell/common/gin_helper/cleaned_up_at_exit.h"
+#include "shell/common/gin_helper/dictionary.h"
+#include "shell/common/gin_helper/error_thrower.h"
+#include "shell/common/gin_helper/object_template_builder.h"
+#include "shell/common/gin_helper/promise.h"
+#include "shell/common/node_includes.h"
+#include "shell/common/node_util.h"
+#include "shell/common/options_switches.h"
+#include "third_party/abseil-cpp/absl/strings/str_format.h"
+#include "third_party/blink/public/common/storage_key/storage_key.h"
+#include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
+#include "ui/base/l10n/l10n_util.h"
+#include "url/origin.h"
+
+#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
+#include "shell/browser/api/electron_api_extensions.h"
+#endif
+
+#if BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
+#include "chrome/browser/spellchecker/spellcheck_factory.h"  // nogncheck
+#include "chrome/browser/spellchecker/spellcheck_service.h"  // nogncheck
+#include "components/spellcheck/browser/pref_names.h"
+#include "components/spellcheck/common/spellcheck_common.h"
+
+#if BUILDFLAG(USE_BROWSER_SPELLCHECKER)
+#include "components/spellcheck/browser/spellcheck_platform.h"
+#include "components/spellcheck/common/spellcheck_features.h"
+#endif
+#endif
+
+using content::BrowserThread;
+using content::BrowsingDataFilterBuilder;
+using content::BrowsingDataRemover;
+using content::StoragePartition;
+
+namespace {
+
+struct ClearStorageDataOptions {
+  blink::StorageKey storage_key;
+  uint32_t storage_types = StoragePartition::REMOVE_DATA_MASK_ALL;
+  uint32_t quota_types = StoragePartition::QUOTA_MANAGED_STORAGE_MASK_ALL;
+};
+
+uint32_t GetStorageMask(const std::vector<std::string>& storage_types) {
+  static constexpr auto Lookup =
+      base::MakeFixedFlatMap<std::string_view, uint32_t>(
+          {{"cookies", StoragePartition::REMOVE_DATA_MASK_COOKIES},
+           {"filesystem", StoragePartition::REMOVE_DATA_MASK_FILE_SYSTEMS},
+           {"indexdb", StoragePartition::REMOVE_DATA_MASK_INDEXEDDB},
+           {"localstorage", StoragePartition::REMOVE_DATA_MASK_LOCAL_STORAGE},
+           {"shadercache", StoragePartition::REMOVE_DATA_MASK_SHADER_CACHE},
+           {"serviceworkers",
+            StoragePartition::REMOVE_DATA_MASK_SERVICE_WORKERS},
+           {"cachestorage", StoragePartition::REMOVE_DATA_MASK_CACHE_STORAGE}});
+
+  uint32_t storage_mask = 0;
+  for (const auto& it : storage_types) {
+    if (const uint32_t* val = base::FindOrNull(Lookup, base::ToLowerASCII(it)))
+      storage_mask |= *val;
+  }
+  return storage_mask;
+}
+
+uint32_t GetQuotaMask(const std::vector<std::string>& quota_types) {
+  uint32_t quota_mask = 0;
+  for (const auto& it : quota_types) {
+    auto type = base::ToLowerASCII(it);
+    if (type == "temporary")
+      quota_mask |= StoragePartition::QUOTA_MANAGED_STORAGE_MASK_TEMPORARY;
+  }
+  return quota_mask;
+}
+
+constexpr BrowsingDataRemover::DataType kClearDataTypeAll =
+    ~0ULL & ~BrowsingDataRemover::DATA_TYPE_AVOID_CLOSING_CONNECTIONS;
+constexpr BrowsingDataRemover::OriginType kClearOriginTypeAll =
+    BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB |
+    BrowsingDataRemover::ORIGIN_TYPE_PROTECTED_WEB;
+
+constexpr auto kDataTypeLookup =
+    base::MakeFixedFlatMap<std::string_view, BrowsingDataRemover::DataType>({
+        {"backgroundFetch", BrowsingDataRemover::DATA_TYPE_BACKGROUND_FETCH},
+        {"cache", BrowsingDataRemover::DATA_TYPE_CACHE |
+                      BrowsingDataRemover::DATA_TYPE_CACHE_STORAGE},
+        {"cookies", BrowsingDataRemover::DATA_TYPE_COOKIES},
+        {"downloads", BrowsingDataRemover::DATA_TYPE_DOWNLOADS},
+        {"fileSystems", BrowsingDataRemover::DATA_TYPE_FILE_SYSTEMS},
+        {"indexedDB", BrowsingDataRemover::DATA_TYPE_INDEXED_DB},
+        {"localStorage", BrowsingDataRemover::DATA_TYPE_LOCAL_STORAGE},
+        {"serviceWorkers", BrowsingDataRemover::DATA_TYPE_SERVICE_WORKERS},
+    });
+
+BrowsingDataRemover::DataType GetDataTypeMask(
+    const std::vector<std::string>& data_types) {
+  BrowsingDataRemover::DataType mask = 0u;
+  for (const auto& type : data_types) {
+    if (const auto* val = base::FindOrNull(kDataTypeLookup, type))
+      mask |= *val;
+  }
+  return mask;
+}
+
+std::vector<std::string> GetDataTypesFromMask(
+    BrowsingDat
+## Source excerpt: shell/browser/api/electron_api_session.h (line 1)
+// Copyright (c) 2015 GitHub, Inc.
+// Use of this source code is governed by the MIT license that can be
+// found in the LICENSE file.
+
+#ifndef ELECTRON_SHELL_BROWSER_API_ELECTRON_API_SESSION_H_
+#define ELECTRON_SHELL_BROWSER_API_ELECTRON_API_SESSION_H_
+
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
+#include "base/memory/weak_ptr.h"
+#include "base/values.h"
+#include "content/public/browser/download_manager.h"
+#include "electron/buildflags/buildflags.h"
+#include "gin/wrappable.h"
+#include "services/network/public/mojom/host_resolver.mojom-forward.h"
+#include "services/network/public/mojom/ssl_config.mojom-forward.h"
+#include "shell/browser/api/ipc_dispatcher.h"
+#include "shell/browser/event_emitter_mixin.h"
+#include "shell/browser/net/resolve_proxy_helper.h"
+#include "shell/common/gin_helper/cleaned_up_at_exit.h"
+#include "shell/common/gin_helper/constructible.h"
+#include "shell/common/gin_helper/pinnable.h"
+
+#if BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
+#include "chrome/browser/spellchecker/spellcheck_hunspell_dictionary.h"  // nogncheck
+#endif
+
+class GURL;
+
+namespace base {
+class FilePath;
+}
+
+namespace gin {
+class Arguments;
+template <typename T>
+class Handle;
+}  // namespace gin
+
+namespace gin_helper {
+class Dictionary;
+class ErrorThrower;
+}  // namespace gin_helper
+
+namespace net {
+class ProxyConfig;
+}
+
+namespace electron {
+
+class ElectronBrowserContext;
+struct PreloadScript;
+
+namespace api {
+
+class Session final : public gin::Wrappable<Session>,
+                      public gin_helper::Pinnable<Session>,
+                      public gin_helper::Constructible<Session>,
+                      public gin_helper::EventEmitterMixin<Session>,
+                      public gin_helper::CleanedUpAtExit,
+                      public IpcDispatcher<Session>,
+#if BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
+                      private SpellcheckHunspellDictionary::Observer,
+#endif
+                      private content::DownloadManager::Observer {
+ public:
+  // Gets or creates Session from the |browser_context|.
+  static gin::Handle<Session> CreateFrom(
+      v8::Isolate* isolate,
+      ElectronBrowserContext* browser_context);
+  static gin::Handle<Session> New();  // Dummy, do not use!
+
+  static Session* FromBrowserContext(content::BrowserContext* context);
+
+  // Gets the Session of |partition|.
+  static gin::Handle<Session> FromPartition(v8::Isolate* isolate,
+                                            const std::string& partition,
+                                            base::Value::Dict options = {});
+
+  // Gets the Session based on |path|.
+  static std::optional<gin::Handle<Session>> FromPath(
+      v8::Isolate* isolate,
+      const base::FilePath& path,
+      base::Value::Dict options = {});
+
+  ElectronBrowserContext* browser_context() const {
+    return &browser_context_.get();
+  }
+
+  // gin::Wrappable
+  static gin::WrapperInfo kWrapperInfo;
+  static void FillObjectTemplate(v8::Isolate*, v8::Local<v8::ObjectTemplate>);
+  static const char* GetClassName() { return "Session"; }
+  const char* GetTypeName() override;
+
+  // gin_helper::CleanedUpAtExit
+  void WillBeDestroyed() override;
+
+  // Methods.
+  v8::Local<v8::Promise> ResolveHost(
+      std::string host,
+      std::optional<network::mojom::ResolveHostParametersPtr> params);
+  v8::Local<v8::Promise> ResolveProxy(gin::Arguments* args);
+  v8::Local<v8::Promise> GetCacheSize();
+  v8::Local<v8::Promise> ClearCache();
+  v8::Local<v8::Promise> ClearStorageData(gin::Arguments* args);
+  void FlushStorageData();
+  v8::Local<v8::Promise> SetProxy(gin::Arguments* args);
+  v8::Local<v8::Promise> ForceReloadProxyConfig();
+  void SetDownloadPath(const base::FilePath& path);
+  void EnableNetworkEmulation(const gin_helper::Dictionary& options);
+  void DisableNetworkEmulation();
+  void SetCertVerifyProc(v8::Local<v8::Value> proc, gin::Arguments* args);
+  void SetPermissionRequestHandler(v8::Local<v8::Value> val,
+                                   gin::Arguments* args);
+  void SetPermissionCheckHandler(v8::Local<v8::Value> val,
+                                 gin::Arguments* args);
+  void SetDevicePermissionHandler(v8::Local<v8::Value> val,
+                                  gin::Arguments* args);
+  void SetUSBProtectedClassesHandler(v8::Local<v8::Value> val,
+                                     gin::Arguments* args);
+  void SetBluetoothPairingHandler(v8::Local<v8::Value> val,
+                                  gin::Arguments* args);
+  v8::Local<v8::Promise> ClearHostResolverCache(gin::Arguments* args);
+  v8::Local<v8::Promise> ClearAuthCache();
+  void AllowNTLMCredentialsForDomains(const std::string& domains);
+  void SetUserAgent(const std::string& user_agent, gin::Arguments* args);
+  std::string GetUserAgent();
+  void SetSSLConfig(network::mojom::SSLConfigPtr config);
+  bool IsPersistent();
+  v8::Local<v8::Promise> GetBlobData(v8::Isolate* isolate,
+                                     const std::string& uuid);
+  void DownloadURL(const GURL& url, gin::Arguments* args);
+  void CreateInterruptedDownload(const gin_helper::Dictionary& options);
+  std::string RegisterPreloadScript(gin_helper::ErrorThrower thrower,
+                                    const PreloadScript& new_preload_script);
+  void UnregisterPreloadScript(gin_helper::ErrorThrower thrower,
+                               const std::string& script_id);
+  std::vector<PreloadScript> GetPreloadScripts() const;
+  v8::Local<v8::Promise> GetSharedDictionaryInfo(
+      const gin_helper::Dictionary& options);
+  v8::Local<v8::Promise> GetSharedDictionaryUsageInfo();
+  v8::Local<v8::Promise> ClearSharedDictionaryCache();
+  v8::Local<v8::Promise> ClearSharedDictionaryCacheForIsolationKey(
+      const gin_helper::Dictionary& options);
+  v8::Local<v8::Value> Cookies(v8::Isolate* isolate);
+  v8::Local<v8::Value> Extensions(v8::Isolate* isolate);
+  v8::Local<v8::Value> Protocol(v8::Isolate* isolate);
+  v8::Local<v8::Value> ServiceWorkerContext
+## Source excerpt: shell/common/gin_helper/arguments.h (line 1)
+// Copyright 2019 The Chromium Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE.chromium file.
+
+#ifndef ELECTRON_SHELL_COMMON_GIN_HELPER_ARGUMENTS_H_
+#define ELECTRON_SHELL_COMMON_GIN_HELPER_ARGUMENTS_H_
+
+#include <string_view>
+
+#include "gin/arguments.h"
+
+namespace gin_helper {
+
+// Provides additional APIs to the gin::Arguments class.
+class Arguments : public gin::Arguments {
+ public:
+  // Get the next argument, if conversion to T fails then state is unchanged.
+  //
+  // This is difference from gin::Arguments::GetNext which always advances the
+  // |next_| counter no matter whether the conversion succeeds.
+  template <typename T>
+  bool GetNext(T* out) {
+    v8::Local<v8::Value> val = PeekNext();
+    if (val.IsEmpty())
+      return false;
+    if (!gin::ConvertFromV8(isolate(), val, out))
+      return false;
+    Skip();
+    return true;
+  }
+
+  // Gin always returns true when converting V8 value to boolean, we do not want
+  // this behavior when parsing parameters.
+  bool GetNext(bool* out) {
+    v8::Local<v8::Value> val = PeekNext();
+    if (val.IsEmpty() || !val->IsBoolean())
+      return false;
+    *out = val->BooleanValue(isolate());
+    Skip();
+    return true;
+  }
+
+  // Throw error with custom error message.
+  void ThrowError() const;
+  void ThrowError(std::string_view message) const;
+
+ private:
+  // MUST NOT ADD ANY DATA MEMBER.
+};
+
+}  // namespace gin_helper
+
+#endif  // ELECTRON_SHELL_COMMON_GIN_HELPER_ARGUMENTS_H_

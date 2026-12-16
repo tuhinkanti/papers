@@ -1,0 +1,484 @@
+diff --git a/enterprise/backend/src/metabase_enterprise/metabot_analytics/api.clj b/enterprise/backend/src/metabase_enterprise/metabot_analytics/api.clj
+index cd63b724a821..c8ba65a9e528 100644
+--- a/enterprise/backend/src/metabase_enterprise/metabot_analytics/api.clj
++++ b/enterprise/backend/src/metabase_enterprise/metabot_analytics/api.clj
+@@ -114,8 +114,11 @@
+ 
+ (def ^:private LlmCallTiming
+   "Schema for the timing of one LLM call attempt of a reply. `:duration_ms` is nil while the attempt runs.
+-   `:trace_id` is the OpenTelemetry trace the attempt ran in, nil when tracing was off."
++   `:trace_id` is the OpenTelemetry trace the attempt ran in, nil when tracing was off. `:tokens` are the input and
++   output tokens not served from the provider cache, `:cached_tokens` the cache read tokens, the same split as the
++   conversation's `:uncached_tokens` and `:cache_read_tokens`; both are nil when the attempt has no usage record."
+   [:map
++   [:id             ms/PositiveInt]
+    [:iteration      [:maybe :int]]
+    [:attempt        ms/PositiveInt]
+    [:provider       [:maybe :string]]
+@@ -125,14 +128,18 @@
+    [:duration_ms    [:maybe ms/IntGreaterThanOrEqualToZero]]
+    [:error_class    [:maybe :string]]
+    [:retry_delay_ms [:maybe :int]]
+-   [:trace_id       [:maybe :string]]])
++   [:trace_id       [:maybe :string]]
++   [:tokens         [:maybe ms/IntGreaterThanOrEqualToZero]]
++   [:cached_tokens  [:maybe ms/IntGreaterThanOrEqualToZero]]])
+ 
+ (def ^:private ToolCallTiming
+   "Schema for the timing of one tool call of a reply. `:call_id` is the id of the tool call in the message parts.
+    `:wait_ms` is the time from the submit of the call to its start, `:duration_ms` the time it ran; both are nil for
+-   a call that did not start. `:trace_id` is the OpenTelemetry trace the tool ran in, nil when tracing was off."
++   a call that did not start. `:trace_id` is the OpenTelemetry trace the tool ran in, nil when tracing was off.
++   `:llm_call_id` is the `:id` of the LLM call attempt that asked for the tool call."
+   [:map
+    [:call_id     :string]
++   [:llm_call_id [:maybe ms/PositiveInt]]
+    [:tool_name   :string]
+    [:status      ::metabot.schema/metabot-tool-call.status]
+    [:created_at  ms/TemporalInstant]
+diff --git a/enterprise/backend/src/metabase_enterprise/metabot_analytics/db.clj b/enterprise/backend/src/metabase_enterprise/metabot_analytics/db.clj
+index 2d8c836c2079..e38f65b438bc 100644
+--- a/enterprise/backend/src/metabase_enterprise/metabot_analytics/db.clj
++++ b/enterprise/backend/src/metabase_enterprise/metabot_analytics/db.clj
+@@ -183,15 +183,25 @@
+   (t2/select :model/MetabotMessage :conversation_id conversation-id {:order-by [[:created_at :asc] [:id :asc]]}))
+ 
+ (mu/defn llm-calls-for-messages
+-  "The MetabotLlmCalls of the MetabotMessages with `message-ids`."
++  "The MetabotLlmCalls of the MetabotMessages with `message-ids`, each with the tokens of its `ai_usage_log` row:
++  `:tokens`, the tokens not served from the provider cache as [[uncached-tokens-expr]] counts them, and
++  `:cached_tokens`, the cache read tokens. Both are nil for a call with no usage row."
+   [message-ids :- [:sequential ms/PositiveInt]]
+-  (mdb/select-batched #(t2/select :model/MetabotLlmCall :message_id [:in %]) message-ids))
++  (mdb/select-batched
++   #(t2/query {:select    [:llm.*
++                           [(uncached-tokens-expr :aul.prompt_tokens :aul.cache_read_tokens :aul.completion_tokens)
++                            :tokens]
++                           [:aul.cache_read_tokens :cached_tokens]]
++               :from      [[(t2/table-name :model/MetabotLlmCall) :llm]]
++               :left-join [[(t2/table-name :model/AiUsageLog) :aul] [:= :aul.id :llm.usage_log_id]]
++               :where     [:in :llm.message_id %]})
++   message-ids))
+ 
+ (mu/defn tool-calls-for-messages
+   "The MetabotToolCalls of the MetabotMessages with `message-ids`, without their input and output."
+   [message-ids :- [:sequential ms/PositiveInt]]
+-  (mdb/select-batched #(t2/select [:model/MetabotToolCall :id :message_id :tool_call_id :tool_name :created_at
+-                                   :started_at :finished_at :status :error_class :trace_id]
++  (mdb/select-batched #(t2/select [:model/MetabotToolCall :id :message_id :llm_call_id :tool_call_id :tool_name
++                                   :created_at :started_at :finished_at :status :error_class :trace_id]
+                                   :message_id [:in %])
+                       message-ids))
+ 
+diff --git a/enterprise/backend/src/metabase_enterprise/metabot_analytics/timings.clj b/enterprise/backend/src/metabase_enterprise/metabot_analytics/timings.clj
+index d689000f6ac6..0342f1c91ab0 100644
+--- a/enterprise/backend/src/metabase_enterprise/metabot_analytics/timings.clj
++++ b/enterprise/backend/src/metabase_enterprise/metabot_analytics/timings.clj
+@@ -18,9 +18,11 @@
+     (max 0 (t/time-between (t/instant start) (t/instant end) :millis))))
+ 
+ (defn- llm-call-timing
+-  "The timing of the MetabotLlmCall `llm-call`. An attempt with no end has no `:duration_ms`."
+-  [{:keys [iteration attempt provider model status started_at finished_at error_class retry_delay_ms trace_id]}]
+-  {:iteration      iteration
++  "The timing and the tokens of the MetabotLlmCall `llm-call`. An attempt with no end has no `:duration_ms`."
++  [{:keys [id iteration attempt provider model status started_at finished_at error_class retry_delay_ms trace_id
++           tokens cached_tokens]}]
++  {:id             id
++   :iteration      iteration
+    :attempt        attempt
+    :provider       provider
+    :model          model
+@@ -29,13 +31,16 @@
+    :duration_ms    (ms-between started_at finished_at)
+    :error_class    error_class
+    :retry_delay_ms retry_delay_ms
+-   :trace_id       trace_id})
++   :trace_id       trace_id
++   :tokens         (some-> tokens long)
++   :cached_tokens  (some-> cached_tokens long)})
+ 
+ (defn- tool-call-timing
+   "The timing of the MetabotToolCall `tool-call`: `:wait_ms` from its submit to its start, `:duration_ms` from its
+   start to its end. A call that never started, as a skipped one, has neither."
+-  [{:keys [tool_call_id tool_name status created_at started_at finished_at error_class trace_id]}]
++  [{:keys [llm_call_id tool_call_id tool_name status created_at started_at finished_at error_class trace_id]}]
+   {:call_id     tool_call_id
++   :llm_call_id llm_call_id
+    :tool_name   tool_name
+    :status      status
+    :created_at  created_at
+diff --git a/enterprise/backend/test/metabase_enterprise/metabot_analytics/api_test.clj b/enterprise/backend/test/metabase_enterprise/metabot_analytics/api_test.clj
+index 593142820e67..bfbd43be7068 100644
+--- a/enterprise/backend/test/metabase_enterprise/metabot_analytics/api_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/metabot_analytics/api_test.clj
+@@ -547,7 +547,7 @@
+                                                  (format "ee/metabot-analytics/conversations/%s" conversation-id))]
+       (try
+         (insert-conversation! {:conversation-id conversation-id :user-id user-id :created-at (day 1)})
+-        (thunk {:user-id user-id :day day :insert! insert! :fetch fetch})
++        (thunk {:conversation-id conversation-id :user-id user-id :day day :insert! insert! :fetch fetch})
+         (finally
+           (delete-conversations! [conversation-id]))))))
+ 
+@@ -704,16 +704,53 @@
+             (is (= 10500 duration_ms))
+             (is (=? [{:message_id  "reply-1"
+                       :duration_ms 10500
+-                      :llm_calls   [{:attempt 1 :status "error" :duration_ms 1000 :error_class "ExceptionInfo"
+-                                     :retry_delay_ms 500 :trace_id nil}
+-                                    {:attempt 2 :status "ok" :duration_ms 4250 :model "m" :provider "anthropic"
++                      :llm_calls   [{:id failed :attempt 1 :status "error" :duration_ms 1000
++                                     :error_class "ExceptionInfo" :retry_delay_ms 500 :trace_id nil}
++                                    {:id ok :attempt 2 :status "ok" :duration_ms 4250 :model "m" :provider "anthropic"
+                                      :trace_id "0af7651916cd43dd8448eb211c80319c"}]
+-                      :tool_calls  [{:call_id "call-1" :tool_name "search" :status "ok" :wait_ms 100
++                      :tool_calls  [{:call_id "call-1" :llm_call_id ok :tool_name "search" :status "ok" :wait_ms 100
+                                      :duration_ms 2000 :trace_id "4bf92f3577b34da6a3ce929d0e0e4736"}
+-                                    {:call_id "call-2" :tool_name "run_query" :status "skipped" :wait_ms nil
+-                                     :duration_ms nil :trace_id nil}]}]
++                                    {:call_id "call-2" :llm_call_id ok :tool_name "run_query" :status "skipped"
++                                     :wait_ms nil :duration_ms nil :trace_id nil}]}]
+                     timings))))))))
+ 
++(deftest get-conversation-detail-llm-call-tokens-test
++  (testing "each LLM call attempt has the tokens of its usage row, split as the conversation's token sums"
++    (with-detail-conversation!
++      (fn [{:keys [conversation-id insert! fetch]}]
++        (let [at        #(offset-date-time (format "2026-01-02T00:00:%sZ" %))
++              usage!    (fn [row]
++                          (t2/insert-returning-pk! :model/AiUsageLog
++                                                   (merge {:conversation_id conversation-id
++                                                           :source          "agent"
++                                                           :model           "anthropic/claude-sonnet-4-6"
++                                                           :total_tokens    (+ (:prompt_tokens row)
++                                                                               (:completion_tokens row))}
++                                                          row)))
++              reply-id  (insert! {:created-at (at "01") :finished-at (at "09") :role "assistant"
++                                  :profile-id "internal" :total-tokens 1 :external-id "reply-1"
++                                  :data [{:type "text" :text "a"}]})
++              cached    (usage! {:prompt_tokens 1500 :completion_tokens 220 :cache_read_tokens 1200})
++              pre-cache (usage! {:prompt_tokens 300 :completion_tokens 40})
++              call      (fn [attempt status usage-log-id]
++                          {:message_id reply-id :iteration 1 :attempt attempt :provider "anthropic"
++                           :model "anthropic/claude-sonnet-4-6" :status status :usage_log_id usage-log-id
++                           :started_at (at (format "0%d" attempt)) :finished_at (at (format "0%d" (inc attempt)))})]
++          (t2/insert! :model/MetabotLlmCall [(call 1 "error" nil) (call 2 "ok" cached) (call 3 "ok" pre-cache)])
++          (let [{:keys [timings uncached_tokens cache_read_tokens]} (fetch)
++                llm-calls (-> timings first :llm_calls)]
++            (testing "an attempt with no usage row has no tokens"
++              (is (=? {:attempt 1 :tokens nil :cached_tokens nil} (first llm-calls))))
++            (testing "tokens are the input tokens minus the cache reads plus the output tokens"
++              (is (=? {:attempt 2 :tokens 520 :cached_tokens 1200} (second llm-calls))))
++            (testing "a usage row from before the cache columns has no cached tokens"
++              (is (=? {:attempt 3 :tokens 340 :cached_tokens nil} (nth llm-calls 2))))
++            (testing "the attempts add up to the conversation's token sums when every usage row has an attempt"
++              (is (= [860 1200] [uncached_tokens cache_read_tokens]))
++              (is (= [uncached_tokens cache_read_tokens]
++                     [(transduce (keep :tokens) + llm-calls)
++                      (transduce (keep :cached_tokens) + llm-calls)])))))))))
++
+ (deftest get-conversation-detail-no-timings-test
+   (testing "a reply with no recorded end and no call records has no timing"
+     (with-detail-conversation!
+diff --git a/enterprise/frontend/src/metabase-enterprise/monitor/ai-auditing/metabot-analytics/components/ConversationDetailPage/ConversationDetailPage.tsx b/enterprise/frontend/src/metabase-enterprise/monitor/ai-auditing/metabot-analytics/components/ConversationDetailPage/ConversationDetailPage.tsx
+index 4ac184951186..11bad4cbdb56 100644
+--- a/enterprise/frontend/src/metabase-enterprise/monitor/ai-auditing/metabot-analytics/components/ConversationDetailPage/ConversationDetailPage.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/monitor/ai-auditing/metabot-analytics/components/ConversationDetailPage/ConversationDetailPage.tsx
+@@ -1,5 +1,5 @@
+ import { useElementSize } from "@mantine/hooks";
+-import { useEffect, useMemo, useRef, useState } from "react";
++import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+ import { t } from "ttag";
+ 
+ import {
+@@ -57,18 +57,25 @@ import type {
+   ConversationDetail,
+   ConversationFeedback,
+   GeneratedQuery,
++  LlmCallTiming,
+ } from "metabase-enterprise/monitor/ai-auditing/metabot-analytics/types";
+ import * as Lib from "metabase-lib";
+ import type { DatasetQuery, VisualizationDisplay } from "metabase-types/api";
+ 
+ import { ConversationDownloadButton } from "./ConversationDownloadButton";
+ import { ConversationHeader } from "./ConversationHeader";
+-import { TimelineEntry, ToolCallRowTiming } from "./ConversationTimeline";
++import {
++  LlmCallRow,
++  TimelineEntry,
++  ToolCallRowTiming,
++} from "./ConversationTimeline";
+ import TimelineS from "./ConversationTimeline.module.css";
+ import { ForkBoundary } from "./ForkBoundary";
+ import { ToolCallDetailsSidebar } from "./ToolCallDetailsSidebar";
+ import {
+   type TimelineRow,
++  getLlmCallRowKey,
++  getLlmCallsByRowKey,
+   getTimelinePassRow,
+   getTimelineRowKey,
+   getTimelineRows,
+@@ -151,6 +158,13 @@ export function ConversationDetailPage() {
+         : new Map<string, TimelineRow>(),
+     [messages, conversation],
+   );
++  const llmCallsByRowKey = useMemo(
++    () =>
++      conversation
++        ? getLlmCallsByRowKey(messages, conversation)
++        : new Map<string, LlmCallTiming[]>(),
++    [messages, conversation],
++  );
+ 
+   if (isLoading || error) {
+     return (
+@@ -275,10 +289,26 @@ export function ConversationDetailPage() {
+                   conversationId={convoId}
+                   onToolCallSelect={handleToolCallSelect}
+                   renderPartAside={(message, part) => {
+-                    const row = timelineRows.get(
+-                      getTimelineRowKey(message.id, part?.id),
++                    const rowKey = getTimelineRowKey(message.id, part?.id);
++                    const row = timelineRows.get(rowKey);
++                    return (
++                      <>
++                        {llmCallsByRowKey.get(rowKey)?.map((call) => {
++                          const llmCallRow = timelineRows.get(
++                            getLlmCallRowKey(message.id, call.id),
++                          );
++                          return (
++                            <Fragment key={call.id}>
++                              {llmCallRow && <TimelineEntry row={llmCallRow} />}
++                              <Box className={TimelineS.content}>
++                                <LlmCallRow call={call} />
++                              </Box>
++                            </Fragment>
++                          );
++                        })}
++                        {row && <TimelineEntry row={row} />}
++                      </>
+                     );
+-                    return row && <TimelineEntry row={row} />;
+                   }}
+                   renderToolCallRightSection={(part) => {
+                     const timing = toolCallTimingByCallId.get(part.id);
+diff --git a/enterprise/frontend/src/metabase-enterprise/monitor/ai-auditing/metabot-analytics/components/ConversationDetailPage/ConversationDetailPage.unit.spec.tsx b/enterprise/frontend/src/metabase-enterprise/monitor/ai-auditing/metabot-analytics/components/ConversationDetailPage/ConversationDetailPage.unit.spec.tsx
+index e802ad2c0f80..d933d8a8bcd6 100644
+--- a/enterprise/frontend/src/metabase-enterprise/monitor/ai-auditing/metabot-analytics/components/ConversationDetailPage/ConversationDetailPage.unit.spec.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/monitor/ai-auditing/metabot-analytics/components/ConversationDetailPage/ConversationDetailPage.unit.spec.tsx
+@@ -21,6 +21,7 @@ import {
+ import { Route } from "metabase/router";
+ import * as Urls from "metabase/urls";
+ import { openSaveDialog } from "metabase/utils/dom";
++import { formatDurationLong } from "metabase/utils/formatting/duration";
+ import { defer } from "metabase/utils/promise";
+ import type {
+   ConversationDetail,
+@@ -126,8 +127,11 @@ function toolCallPart(id: string): AgentMessagePart {
+   });
+ }
+ 
++let nextLlmCallId = 1;
++
+ function createLlmCallTiming(opts: Partial<LlmCallTiming>): LlmCallTiming {
+   return {
++    id: nextLlmCallId++,
+     iteration: 1,
+     attempt: 1,
+     provider: "anthropic",
+@@ -138,6 +142,8 @@ function createLlmCallTiming(opts: Partial<LlmCallTiming>): LlmCallTiming {
+     error_class: null,
+     retry_delay_ms: null,
+     trace_id: null,
++    tokens: null,
++    cached_tokens: null,
+     ...opts,
+   };
+ }
+@@ -146,6 +152,7 @@ function createToolCallTiming(
+   opts: Partial<ToolCallTiming> & Pick<ToolCallTiming, "call_id">,
+ ): ToolCallTiming {
+   return {
++    llm_call_id: null,
+     tool_name: "search",
+     status: "ok",
+     created_at: at(7),
+@@ -554,6 +561,7 @@ describe("ConversationDetailPage", () => {
+             tool_calls: [
+               {
+                 call_id: "a1-tool-call",
++                llm_call_id: null,
+                 tool_name: "search",
+                 status: "ok",
+                 created_at: "2026-01-01T00:00:07Z",
+@@ -897,6 +905,188 @@ describe("ConversationDetailPage", () => {
+       ]);
+     });
+ 
++    describe("LLM calls", () => {
++      const MODEL = "anthropic/claude-sonnet-5-5";
++
++      function llmCallConversation(
++        llmCalls: Partial<LlmCallTiming>[],
++      ): ConversationDetail {
++        const calls = llmCalls.map((opts) =>
++          createLlmCallTiming({ model: MODEL, ...opts }),
++        );
++        return {
++          ...TIMED_CONVERSATION,
++          timings: [
++            createMessageTiming({
++              message_id: "a1",
++              llm_calls: calls,
++              tool_calls: [
++                createToolCallTiming({
++                  call_id: "a1-tool-call",
++                  created_at: at(7),
++                  llm_call_id: calls[0].id,
++                }),
++              ],
++            }),
++          ],
++        };
++      }
++
++      it("shows an entry per LLM call before the rows of what it wrote", async () => {
++        setup({
++          conversation: llmCallConversation([
++            { iteration: 1, started_at: at(4), duration_ms: 2500 },
++            { iteration: 2, started_at: at(9.5), duration_ms: 2000 },
++          ]),
++        });
++
++        expect(await screen.findByText("found 3 orders")).toBeInTheDocument();
++        expect(getTimelineEntries()).toEqual([
++          { kind: "user", time: formatTimelineTime(at(3)) },
++          { kind: "llm", time: formatTimelineTime(at(4)) },
++          { kind: "reply", time: formatTimelineTime(at(7)) },
++          { kind: "tool", time: formatTimelineTime(at(7)) },
++          { kind: "llm", time: formatTimelineTime(at(9.5)) },
++          { kind: "reply", time: formatTimelineTime(at(11.5)) },
++        ]);
++        expect(
++          screen.getByTitle(formatTimelineDateTime(at(4))),
++        ).toBeInTheDocument();
++      });
++
++      it("shows the model, the tokens and the time an LLM call took in its row", async () => {
++        setup({
++          conversation: llmCallConversation([
++            {
++              iteration: 1,
++              tokens: 520,
++              cached_tokens: 1200,
++              duration_ms: 4000,
++            },
++            { iteration: 2, tokens: 1, cached_tokens: 0, duration_ms: 3200 },
++            { iteration: 3, tokens: null, cached_tokens: null, model: null },
++          ]),
++        });
++
++        const [first, second, third] =
++          await screen.findAllByTestId("llm-call-row");
++        expect(within(first).getByTestId("llm-call-model")).toHaveTextContent(
++          MODEL,
++        );
++        expect(within(first).getByTitle(MODEL)).toBeInTheDocument();
++        expect(
++          within(first).getByText("claude-sonnet-5-5"),
++        ).toBeInTheDocument();
++        expect(within(first).getByTestId("llm-call-tokens")).toHaveTextContent(
++          "520 tokens · 1,200 cached",
++        );
++        expect(
++          within(first).getByTestId("llm-call-row-timing"),
++        ).toHaveTextContent(`Took ${formatDurationLong(4000)}`);
++        expect(within(second).getByTestId("llm-call-tokens")).toHaveTextContent(
++          /^1 token$/,
++        );
++        expect(within(third).getByTestId("llm-call-model")).toHaveTextContent(
++          "anthropic",
++        );
++        expect(
++          within(third).queryByTestId("llm-call-tokens"),
++        ).not.toBeInTheDocument();
++      });
++
++      it("shows the logo of the provider of an LLM call, or the AI icon when the provider is unknown", async () => {
++        setup({
++          conversation: llmCallConversation([
++            { iteration: 1, provider: "openrouter" },
++            { iteration: 2, provider: null },
++          ]),
++        });
++
++        const [withProvider, withoutProvider] =
++          await screen.findAllByTestId("llm-call-row");
++        expect(
++          within(withProvider).getByRole("presentation"),
++        ).toBeInTheDocument();
++        expect(
+
+[... file diff clipped ...]
+diff --git a/enterprise/frontend/src/metabase-enterprise/monitor/ai-auditing/metabot-analytics/components/ConversationDetailPage/ConversationTimeline.module.css b/enterprise/frontend/src/metabase-enterprise/monitor/ai-auditing/metabot-analytics/components/ConversationDetailPage/ConversationTimeline.module.css
+index bfe527fe9f3e..f58e398d3780 100644
+--- a/enterprise/frontend/src/metabase-enterprise/monitor/ai-auditing/metabot-analytics/components/ConversationDetailPage/ConversationTimeline.module.css
++++ b/enterprise/frontend/src/metabase-enterprise/monitor/ai-auditing/metabot-analytics/components/ConversationDetailPage/ConversationTimeline.module.css
+@@ -37,7 +37,8 @@
+     --timeline-marker-y: 0.75rem;
+   }
+ 
+-  &[data-kind="tool"] {
++  &[data-kind="tool"],
++  &[data-kind="llm"] {
+     align-items: center;
+   }
+ 
+@@ -69,7 +70,7 @@
+   gap: var(--mantine-spacing-sm);
+   height: var(--timeline-head-height);
+ 
+-  .entry:not([data-kind="tool"]) > & {
++  .entry:not([data-kind="tool"], [data-kind="llm"]) > & {
+     margin-top: calc(
+       var(--timeline-marker-y) - var(--timeline-head-height) / 2
+     );
+@@ -100,8 +101,37 @@
+     border-color: var(--mb-color-text-primary);
+     background: var(--mb-color-text-primary);
+   }
++
++  .entry[data-kind="llm"] & {
++    border-color: var(--mb-color-core-brand);
++  }
++}
++
++.toolCallTiming,
++.nowrap {
++  white-space: nowrap;
++}
++
++.llmCall {
++  min-width: 0;
++}
++
++/* The provider gives way before the model name when the row is narrow. */
++.llmCallProvider {
++  flex: 0 100 auto;
+ }
+ 
+-.toolCallTiming {
++.llmCallModel {
++  flex: 0 1 auto;
++}
++
++/*
++ * A tool call row keeps room for its copy action, a small ActionIcon after a
++ * small gap, to the right of its time. The same room here puts both times in
++ * one column.
++ */
+
+[... file diff clipped ...]
+
+[Bounded packet: showing portions of 7 of 14 changed files.]

@@ -1,0 +1,1252 @@
+# Pull Request Under Review
+- Repository: keycloak/keycloak
+- Language: Java
+- PR Number: #33832
+- Title: Add AuthzClientCryptoProvider to authz-client in keycloak main reposi…
+- Base Commit: 10aca5552314d6e5c9226f3c6d0107861c38c693
+- Review Commit: 79d11c4890cc4792e3dc3535af59e4e5f7a2739d
+
+## Unified Diff
+```diff
+diff --git a/authz/client/pom.xml b/authz/client/pom.xml
+index 08b43880..05889a05 100644
+--- a/authz/client/pom.xml
++++ b/authz/client/pom.xml
+@@ -58,6 +58,17 @@
+             <artifactId>jackson-annotations</artifactId>
+             <scope>provided</scope>
+         </dependency>
++
++        <dependency>
++            <groupId>junit</groupId>
++            <artifactId>junit</artifactId>
++            <scope>test</scope>
++        </dependency>
++        <dependency>
++            <groupId>org.hamcrest</groupId>
++            <artifactId>hamcrest</artifactId>
++            <scope>test</scope>
++        </dependency>
+     </dependencies>
+ 
+     <build>
+diff --git a/authz/client/src/main/java/org/keycloak/authorization/client/AuthzClient.java b/authz/client/src/main/java/org/keycloak/authorization/client/AuthzClient.java
+index f3768ed7..d20c227e 100644
+--- a/authz/client/src/main/java/org/keycloak/authorization/client/AuthzClient.java
++++ b/authz/client/src/main/java/org/keycloak/authorization/client/AuthzClient.java
+@@ -30,6 +30,7 @@ import org.keycloak.authorization.client.resource.AuthorizationResource;
+ import org.keycloak.authorization.client.resource.ProtectionResource;
+ import org.keycloak.authorization.client.util.Http;
+ import org.keycloak.authorization.client.util.TokenCallable;
++import org.keycloak.common.crypto.CryptoIntegration;
+ import org.keycloak.common.util.KeycloakUriBuilder;
+ import org.keycloak.representations.AccessTokenResponse;
+ import org.keycloak.util.SystemPropertiesJsonParserFactory;
+@@ -91,6 +92,7 @@ public class AuthzClient {
+      * @return a new instance
+      */
+     public static AuthzClient create(Configuration configuration) {
++        CryptoIntegration.init(AuthzClient.class.getClassLoader());
+         return new AuthzClient(configuration);
+     }
+ 
+diff --git a/authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Decoder.java b/authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Decoder.java
+new file mode 100644
+index 00000000..01ea3bc4
+--- /dev/null
++++ b/authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Decoder.java
+@@ -0,0 +1,203 @@
++/*
++ * Copyright 2024 Red Hat, Inc. and/or its affiliates
++ *  and other contributors as indicated by the @author tags.
++ *
++ *  Licensed under the Apache License, Version 2.0 (the "License");
++ *  you may not use this file except in compliance with the License.
++ *  You may obtain a copy of the License at
++ *
++ *  http://www.apache.org/licenses/LICENSE-2.0
++ *
++ *  Unless required by applicable law or agreed to in writing, software
++ *  distributed under the License is distributed on an "AS IS" BASIS,
++ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ *
++ *  See the License for the specific language governing permissions and
++ *  limitations under the License.
++ *
++ */
++
++package org.keycloak.authorization.client.util.crypto;
++
++import java.io.ByteArrayInputStream;
++import java.io.EOFException;
++import java.io.IOException;
++import java.math.BigInteger;
++import java.util.ArrayList;
++import java.util.List;
++
++/**
++ *
++ * @author rmartinc
++ */
++class ASN1Decoder {
++
++    private final ByteArrayInputStream is;
++    private final int limit;
++    private int count;
++
++    ASN1Decoder(byte[] bytes) {
++        is = new ByteArrayInputStream(bytes);
++        count = 0;
++        limit = bytes.length;
++    }
++
++    public static ASN1Decoder create(byte[] bytes) {
++        return new ASN1Decoder(bytes);
++    }
++
++    public List<byte[]> readSequence() throws IOException {
++        int tag = readTag();
++        int tagNo = readTagNumber(tag);
++        if (tagNo != ASN1Encoder.SEQUENCE) {
++            throw new IOException("Invalid Sequence tag " + tagNo);
++        }
++        int length = readLength();
++        List<byte[]> result = new ArrayList<>();
++        while (length > 0) {
++            byte[] bytes = readNext();
++            result.add(bytes);
++            length = length - bytes.length;
++        }
++        return result;
++    }
++
++    public BigInteger readInteger() throws IOException {
++        int tag = readTag();
++        int tagNo = readTagNumber(tag);
++        if (tagNo != ASN1Encoder.INTEGER) {
++            throw new IOException("Invalid Integer tag " + tagNo);
++        }
++        int length = readLength();
++        byte[] bytes = read(length);
++        return new BigInteger(bytes);
++    }
++
++    byte[] readNext() throws IOException {
++        mark();
++        int tag = readTag();
++        readTagNumber(tag);
++        int length = readLength();
++        length += reset();
++        return read(length);
++    }
++
++    int readTag() throws IOException {
++        int tag = read();
++        if (tag < 0) {
++            throw new EOFException("EOF found inside tag value.");
++        }
++        return tag;
++    }
++
++    int readTagNumber(int tag) throws IOException {
++        int tagNo = tag & 0x1f;
++
++        //
++        // with tagged object tag number is bottom 5 bits, or stored at the start of the content
++        //
++        if (tagNo == 0x1f) {
++            tagNo = 0;
++
++            int b = read();
++
++            // X.690-0207 8.1.2.4.2
++            // "c) bits 7 to 1 of the first subsequent octet shall not all be zero."
++            if ((b & 0x7f) == 0) // Note: -1 will pass
++            {
++                throw new IOException("corrupted stream - invalid high tag number found");
++            }
++
++            while ((b >= 0) && ((b & 0x80) != 0)) {
++                tagNo |= (b & 0x7f);
++                tagNo <<= 7;
++                b = read();
++            }
++
++            if (b < 0) {
++                throw new EOFException("EOF found inside tag value.");
++            }
++
++            tagNo |= (b & 0x7f);
++        }
++
++        return tagNo;
++    }
++
++    int readLength() throws IOException {
++        int length = read();
++        if (length < 0) {
++            throw new EOFException("EOF found when length expected");
++        }
++
++        if (length == 0x80) {
++            return -1;      // indefinite-length encoding
++        }
++
++        if (length > 127) {
++            int size = length & 0x7f;
++
++            // Note: The invalid long form "0xff" (see X.690 8.1.3.5c) will be caught here
++            if (size > 4) {
++                throw new IOException("DER length more than 4 bytes: " + size);
++            }
++
++            length = 0;
++            for (int i = 0; i < size; i++) {
++                int next = read();
++
++                if (next < 0) {
++                    throw new EOFException("EOF found reading length");
++                }
++
++                length = (length << 8) + next;
++            }
++
++            if (length < 0) {
++                throw new IOException("corrupted stream - negative length found");
++            }
++
++            if (length >= limit) // after all we must have read at least 1 byte
++            {
++                throw new IOException("corrupted stream - out of bounds length found");
++            }
++        }
++
++        return length;
++    }
++
++    byte[] read(int length) throws IOException {
++        byte[] bytes = new byte[length];
++        int totalBytesRead = 0;
++
++        while (totalBytesRead < length) {
++            int bytesRead = is.read(bytes, totalBytesRead, length - totalBytesRead);
++            if (bytesRead == -1) {
++                throw new IOException(String.format("EOF found reading %d bytes", length));
++            }
++            totalBytesRead += bytesRead;
++        }
++        count += length;
++        return bytes;
++    }
++
++    void mark() {
++        count = 0;
++        is.mark(is.available());
++    }
++
++    int reset() {
++        int tmp = count;
++        is.reset();
++        return tmp;
++    }
++
++    int read() {
++        int tmp = is.read();
++        if (tmp >= 0) {
++            count++;
++        }
++        return tmp;
++    }
++}
++
+diff --git a/authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Encoder.java b/authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Encoder.java
+new file mode 100644
+index 00000000..2bfda3a7
+--- /dev/null
++++ b/authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Encoder.java
+@@ -0,0 +1,101 @@
++/*
++ * Copyright 2024 Red Hat, Inc. and/or its affiliates
++ *  and other contributors as indicated by the @author tags.
++ *
++ *  Licensed under the Apache License, Version 2.0 (the "License");
++ *  you may not use this file except in compliance with the License.
++ *  You may obtain a copy of the License at
++ *
++ *  http://www.apache.org/licenses/LICENSE-2.0
++ *
++ *  Unless required by applicable law or agreed to in writing, software
++ *  distributed under the License is distributed on an "AS IS" BASIS,
++ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ *
++ *  See the License for the specific language governing permissions and
++ *  limitations under the License.
++ *
++ */
++
++package org.keycloak.authorization.client.util.crypto;
++
++import java.io.ByteArrayOutputStream;
++import java.io.IOException;
++import java.math.BigInteger;
++
++/**
++ *
++ * @author rmartinc
++ */
++class ASN1Encoder {
++
++    static final int INTEGER = 0x02;
++    static final int SEQUENCE = 0x10;
++    static final int CONSTRUCTED = 0x20;
++
++    private final ByteArrayOutputStream os;
++
++    private ASN1Encoder() {
++        this.os = new ByteArrayOutputStream();
++    }
++
++    static public ASN1Encoder create() {
++        return new ASN1Encoder();
++    }
++
++    public ASN1Encoder write(BigInteger value) throws IOException {
++        writeEncoded(INTEGER, value.toByteArray());
++        return this;
++    }
++
++    public ASN1Encoder writeDerSeq(ASN1Encoder... objects) throws IOException {
++        writeEncoded(CONSTRUCTED | SEQUENCE, concatenate(objects));
++        return this;
++    }
++
++    public byte[] toByteArray() {
++        return os.toByteArray();
++    }
++
++    void writeEncoded(int tag, byte[] bytes) throws IOException {
++        write(tag);
++        writeLength(bytes.length);
++        write(bytes);
++    }
++
++    void writeLength(int length) throws IOException {
++        if (length > 127) {
++            int size = 1;
++            int val = length;
++
++            while ((val >>>= 8) != 0) {
++                size++;
++            }
++
++            write((byte) (size | 0x80));
++
++            for (int i = (size - 1) * 8; i >= 0; i -= 8) {
++                write((byte) (length >> i));
++            }
++        } else {
++            write((byte) length);
++        }
++    }
++
++    void write(byte[] bytes) throws IOException {
++        os.write(bytes);
++    }
++
++    void write(int b) throws IOException {
++        os.write(b);
++    }
++
++    byte[] concatenate(ASN1Encoder... objects) throws IOException {
++        ByteArrayOutputStream tmp = new ByteArrayOutputStream();
++        for (ASN1Encoder object : objects) {
++            tmp.write(object.toByteArray());
++        }
++        return tmp.toByteArray();
++    }
++}
++
+diff --git a/authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java b/authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java
+new file mode 100644
+index 00000000..90c9c813
+--- /dev/null
++++ b/authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java
+@@ -0,0 +1,226 @@
++/*
++ * Copyright 2024 Red Hat, Inc. and/or its affiliates
++ *  and other contributors as indicated by the @author tags.
++ *
++ *  Licensed under the Apache License, Version 2.0 (the "License");
++ *  you may not use this file except in compliance with the License.
++ *  You may obtain a copy of the License at
++ *
++ *  http://www.apache.org/licenses/LICENSE-2.0
++ *
++ *  Unless required by applicable law or agreed to in writing, software
++ *  distributed under the License is distributed on an "AS IS" BASIS,
++ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ *
++ *  See the License for the specific language governing permissions and
++ *  limitations under the License.
++ *
++ */
++
++package org.keycloak.authorization.client.util.crypto;
++
++import java.io.IOException;
++import java.math.BigInteger;
++import java.security.InvalidAlgorithmParameterException;
++import java.security.KeyFactory;
++import java.security.KeyPairGenerator;
++import java.security.KeyStore;
++import java.security.KeyStoreException;
++import java.security.NoSuchAlgorithmException;
++import java.security.NoSuchProviderException;
++import java.security.Provider;
++import java.security.Signature;
++import java.security.cert.CertPathBuilder;
++import java.security.cert.CertStore;
++import java.security.cert.CertificateException;
++import java.security.cert.CertificateFactory;
++import java.security.cert.CollectionCertStoreParameters;
++import java.security.interfaces.ECPrivateKey;
++import java.security.interfaces.ECPublicKey;
++import java.security.spec.ECParameterSpec;
++import java.util.List;
++import javax.crypto.Cipher;
++import javax.crypto.NoSuchPaddingException;
++import javax.crypto.SecretKeyFactory;
++import javax.net.ssl.SSLSocketFactory;
++import org.keycloak.common.crypto.CertificateUtilsProvider;
++import org.keycloak.common.crypto.CryptoProvider;
++import org.keycloak.common.crypto.ECDSACryptoProvider;
++import org.keycloak.common.crypto.PemUtilsProvider;
++import org.keycloak.common.crypto.UserIdentityExtractorProvider;
++import org.keycloak.common.util.KeystoreUtil;
++
++/**
++ * <p>Simple crypto provider to be used with the authz-client.</p>
++ *
++ * @author rmartinc
++ */
++public class AuthzClientCryptoProvider implements CryptoProvider {
++
++    @Override
++    public Provider getBouncyCastleProvider() {
++        try {
++            return KeyStore.getInstance(KeyStore.getDefaultType()).getProvider();
++        } catch (KeyStoreException e) {
++            throw new IllegalStateException(e);
++        }
++    }
++
++    @Override
++    public int order() {
++        return 100;
++    }
++
++    @Override
++    public <T> T getAlgorithmProvider(Class<T> clazz, String algorithm) {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public CertificateUtilsProvider getCertificateUtils() {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public PemUtilsProvider getPemUtils() {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public <T> T getOCSPProver(Class<T> clazz) {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public UserIdentityExtractorProvider getIdentityExtractorProvider() {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public ECDSACryptoProvider getEcdsaCryptoProvider() {
++        return new ECDSACryptoProvider() {
++            @Override
++            public byte[] concatenatedRSToASN1DER(byte[] signature, int signLength) throws IOException {
++                int len = signLength / 2;
++                int arraySize = len + 1;
++
++                byte[] r = new byte[arraySize];
++                byte[] s = new byte[arraySize];
++                System.arraycopy(signature, 0, r, 1, len);
++                System.arraycopy(signature, len, s, 1, len);
++                BigInteger rBigInteger = new BigInteger(r);
++                BigInteger sBigInteger = new BigInteger(s);
++
++                ASN1Encoder.create().write(rBigInteger);
++                ASN1Encoder.create().write(sBigInteger);
++
++                return ASN1Encoder.create()
++                        .writeDerSeq(
++                                ASN1Encoder.create().write(rBigInteger),
++                                ASN1Encoder.create().write(sBigInteger))
++                        .toByteArray();
++            }
++
++            @Override
++            public byte[] asn1derToConcatenatedRS(byte[] derEncodedSignatureValue, int signLength) throws IOException {
++                int len = signLength / 2;
++
++                List<byte[]> seq = ASN1Decoder.create(derEncodedSignatureValue).readSequence();
++                if (seq.size() != 2) {
++                    throw new IOException("Invalid sequence with size different to 2");
++                }
++
++                BigInteger rBigInteger = ASN1Decoder.create(seq.get(0)).readInteger();
++                BigInteger sBigInteger = ASN1Decoder.create(seq.get(1)).readInteger();
++
++                byte[] r = integerToBytes(rBigInteger, len);
++                byte[] s = integerToBytes(sBigInteger, len);
++
++                byte[] concatenatedSignatureValue = new byte[signLength];
++                System.arraycopy(r, 0, concatenatedSignatureValue, 0, len);
++                System.arraycopy(s, 0, concatenatedSignatureValue, len, len);
++
++                return concatenatedSignatureValue;
++            }
++
++            @Override
++            public ECPublicKey getPublicFromPrivate(ECPrivateKey ecPrivateKey) {
++                throw new UnsupportedOperationException("Not supported yet.");
++            }
++
++            private byte[] integerToBytes(BigInteger s, int qLength) {
++                byte[] bytes = s.toByteArray();
++                if (qLength < bytes.length) {
++                    byte[] tmp = new byte[qLength];
++                    System.arraycopy(bytes, bytes.length - tmp.length, tmp, 0, tmp.length);
++                    return tmp;
++                } else if (qLength > bytes.length) {
++                    byte[] tmp = new byte[qLength];
++                    System.arraycopy(bytes, 0, tmp, tmp.length - bytes.length, bytes.length);
++                    return tmp;
++                }
++                return bytes;
++            }
++        };
++    }
++
++    @Override
++    public ECParameterSpec createECParams(String curveName) {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public KeyPairGenerator getKeyPairGen(String algorithm) throws NoSuchAlgorithmException, NoSuchProviderException {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public KeyFactory getKeyFactory(String algorithm) throws NoSuchAlgorithmException, NoSuchProviderException {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public Cipher getAesCbcCipher() throws NoSuchAlgorithmException, NoSuchProviderException, NoSuchPaddingException {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public Cipher getAesGcmCipher() throws NoSuchAlgorithmException, NoSuchProviderException, NoSuchPaddingException {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public SecretKeyFactory getSecretKeyFact(String keyAlgorithm) throws NoSuchAlgorithmException, NoSuchProviderException {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public KeyStore getKeyStore(KeystoreUtil.KeystoreFormat format) throws KeyStoreException, NoSuchProviderException {
++        return KeyStore.getInstance(format.name());
++    }
++
++    @Override
++    public CertificateFactory getX509CertFactory() throws CertificateException, NoSuchProviderException {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public CertStore getCertStore(CollectionCertStoreParameters collectionCertStoreParameters) throws InvalidAlgorithmParameterException, NoSuchAlgorithmException, NoSuchProviderException {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public CertPathBuilder getCertPathBuilder() throws NoSuchAlgorithmException, NoSuchProviderException {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public Signature getSignature(String sigAlgName) throws NoSuchAlgorithmException, NoSuchProviderException {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++
++    @Override
++    public SSLSocketFactory wrapFactoryForTruststore(SSLSocketFactory delegate) {
++        throw new UnsupportedOperationException("Not supported yet.");
++    }
++}
+diff --git a/authz/client/src/main/resources/META-INF/services/org.keycloak.common.crypto.CryptoProvider b/authz/client/src/main/resources/META-INF/services/org.keycloak.common.crypto.CryptoProvider
+new file mode 100644
+index 00000000..41f99728
+--- /dev/null
++++ b/authz/client/src/main/resources/META-INF/services/org.keycloak.common.crypto.CryptoProvider
+@@ -0,0 +1,20 @@
++#
++# Copyright 2024 Red Hat, Inc. and/or its affiliates
++#  and other contributors as indicated by the @author tags.
++#
++#  Licensed under the Apache License, Version 2.0 (the "License");
++#  you may not use this file except in compliance with the License.
++#  You may obtain a copy of the License at
++#
++#  http://www.apache.org/licenses/LICENSE-2.0
++#
++#  Unless required by applicable law or agreed to in writing, software
++#  distributed under the License is distributed on an "AS IS" BASIS,
++#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++#
++#  See the License for the specific language governing permissions and
++#  limitations under the License.
++#
++#
++
++org.keycloak.authorization.client.util.crypto.AuthzClientCryptoProvider
+diff --git a/authz/client/src/test/java/org/keycloak/authorization/client/test/ECDSAAlgorithmTest.java b/authz/client/src/test/java/org/keycloak/authorization/client/test/ECDSAAlgorithmTest.java
+new file mode 100644
+index 00000000..01d8a7ce
+--- /dev/null
++++ b/authz/client/src/test/java/org/keycloak/authorization/client/test/ECDSAAlgorithmTest.java
+@@ -0,0 +1,74 @@
++/*
++ * Copyright 2024 Red Hat, Inc. and/or its affiliates
++ *  and other contributors as indicated by the @author tags.
++ *
++ *  Licensed under the Apache License, Version 2.0 (the "License");
++ *  you may not use this file except in compliance with the License.
++ *  You may obtain a copy of the License at
++ *
++ *  http://www.apache.org/licenses/LICENSE-2.0
++ *
++ *  Unless required by applicable law or agreed to in writing, software
++ *  distributed under the License is distributed on an "AS IS" BASIS,
++ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ *
++ *  See the License for the specific language governing permissions and
++ *  limitations under the License.
++ *
++ */
++
++package org.keycloak.authorization.client.test;
++
++import java.nio.charset.StandardCharsets;
++import java.security.KeyPair;
++import java.security.KeyPairGenerator;
++import java.security.Signature;
++
++import org.junit.Assert;
++import org.junit.Test;
++import org.keycloak.authorization.client.util.crypto.AuthzClientCryptoProvider;
++import org.keycloak.crypto.ECDSAAlgorithm;
++import org.keycloak.crypto.JavaAlgorithm;
++
++/**
++ *
++ * @author rmartinc
++ */
++public class ECDSAAlgorithmTest {
++
++    private final KeyPair keyPair;
++
++    public ECDSAAlgorithmTest() throws Exception {
++        keyPair = KeyPairGenerator.getInstance("EC").genKeyPair();
++    }
++
++
++    private void test(ECDSAAlgorithm algorithm) throws Exception {
++        AuthzClientCryptoProvider prov = new AuthzClientCryptoProvider();
++        byte[] data = "Something to sign".getBytes(StandardCharsets.UTF_8);
++        Signature signature = Signature.getInstance(JavaAlgorithm.getJavaAlgorithm(algorithm.name()));
++        signature.initSign(keyPair.getPrivate());
++        signature.update(data);
++        byte[] sign = signature.sign();
++        byte[] rsConcat = prov.getEcdsaCryptoProvider().asn1derToConcatenatedRS(sign, algorithm.getSignatureLength());
++        byte[] asn1Des = prov.getEcdsaCryptoProvider().concatenatedRSToASN1DER(rsConcat, algorithm.getSignatureLength());
++        byte[] rsConcat2 = prov.getEcdsaCryptoProvider().asn1derToConcatenatedRS(asn1Des, algorithm.getSignatureLength());
++        Assert.assertArrayEquals(rsConcat, rsConcat2);
++    }
++
++    @Test
++    public void testES256() throws Exception {
++        test(ECDSAAlgorithm.ES256);
++    }
++
++    @Test
++    public void testES384() throws Exception {
++        test(ECDSAAlgorithm.ES384);
++    }
++
++    @Test
++    public void testES512() throws Exception {
++        test(ECDSAAlgorithm.ES512);
++    }
++}
++
+diff --git a/common/src/main/java/org/keycloak/common/crypto/CryptoIntegration.java b/common/src/main/java/org/keycloak/common/crypto/CryptoIntegration.java
+index 404cf01c..c12ea3e5 100644
+--- a/common/src/main/java/org/keycloak/common/crypto/CryptoIntegration.java
++++ b/common/src/main/java/org/keycloak/common/crypto/CryptoIntegration.java
+@@ -3,6 +3,7 @@ package org.keycloak.common.crypto;
+ import java.security.KeyStore;
+ import java.security.Provider;
+ import java.security.Security;
++import java.util.Comparator;
+ import java.util.List;
+ import java.util.ServiceLoader;
+ import java.util.stream.Collectors;
+@@ -53,15 +54,20 @@ public class CryptoIntegration {
+     // Try to auto-detect provider
+     private static CryptoProvider detectProvider(ClassLoader classLoader) {
+         List<CryptoProvider> foundProviders = StreamSupport.stream(ServiceLoader.load(CryptoProvider.class, classLoader).spliterator(), false)
++                .sorted(Comparator.comparingInt(CryptoProvider::order).reversed())
+                 .collect(Collectors.toList());
+ 
+         if (foundProviders.isEmpty()) {
+             throw new IllegalStateException("Not able to load any cryptoProvider with the classLoader: " + classLoader);
+-        } else if (foundProviders.size() > 1) {
+-            throw new IllegalStateException("Multiple crypto providers loaded with the classLoader: " + classLoader +
+-                    ". Make sure only one cryptoProvider available on the classpath. Available providers: " +foundProviders);
+         } else {
+             logger.debugf("Detected crypto provider: %s", foundProviders.get(0).getClass().getName());
++            if (foundProviders.size() > 1) {
++                StringBuilder builder = new StringBuilder("Ignored crypto providers: ");
++                for (int i = 1 ; i < foundProviders.size() ; i++) {
++                    builder.append(foundProviders.get(i).getClass().getName() + ", ");
++                }
++                logger.debugf(builder.toString());
++            }
+             return foundProviders.get(0);
+         }
+     }
+diff --git a/common/src/main/java/org/keycloak/common/crypto/CryptoProvider.java b/common/src/main/java/org/keycloak/common/crypto/CryptoProvider.java
+index 0b2448fe..283836c5 100644
+--- a/common/src/main/java/org/keycloak/common/crypto/CryptoProvider.java
++++ b/common/src/main/java/org/keycloak/common/crypto/CryptoProvider.java
+@@ -36,6 +36,13 @@ public interface CryptoProvider {
+      */
+     Provider getBouncyCastleProvider();
+ 
++    /**
++     * Order of this provider. This allows to specify which CryptoProvider will have preference in case that more of them are on the classpath.
++     *
++     * The higher number has preference over the lower number
++     */
++    int order();
++
+     /**
+      * Get some algorithm provider implementation. Returned implementation can be dependent according to if we have
+      * non-fips bouncycastle or fips bouncycastle on the classpath.
+@@ -84,7 +91,7 @@ public interface CryptoProvider {
+     KeyFactory getKeyFactory(String algorithm) throws NoSuchAlgorithmException, NoSuchProviderException;
+ 
+     Cipher getAesCbcCipher() throws NoSuchAlgorithmException, NoSuchProviderException, NoSuchPaddingException;
+-    
++
+     Cipher getAesGcmCipher() throws NoSuchAlgorithmException, NoSuchProviderException, NoSuchPaddingException;
+ 
+     SecretKeyFactory getSecretKeyFact(String keyAlgorithm) throws NoSuchAlgorithmException, NoSuchProviderException;
+diff --git a/crypto/default/src/main/java/org/keycloak/crypto/def/DefaultCryptoProvider.java b/crypto/default/src/main/java/org/keycloak/crypto/def/DefaultCryptoProvider.java
+index b28bac33..e4f93954 100644
+--- a/crypto/default/src/main/java/org/keycloak/crypto/def/DefaultCryptoProvider.java
++++ b/crypto/default/src/main/java/org/keycloak/crypto/def/DefaultCryptoProvider.java
+@@ -79,6 +79,10 @@ public class DefaultCryptoProvider implements CryptoProvider {
+         return bcProvider;
+     }
+ 
++    @Override
++    public int order() {
++        return 200;
++    }
+ 
+     @Override
+     public <T> T getAlgorithmProvider(Class<T> clazz, String algorithmType) {
+@@ -179,7 +183,7 @@ public class DefaultCryptoProvider implements CryptoProvider {
+     @Override
+     public Signature getSignature(String sigAlgName) throws NoSuchAlgorithmException, NoSuchProviderException {
+         return Signature.getInstance(JavaAlgorithm.getJavaAlgorithm(sigAlgName), BouncyIntegration.PROVIDER);
+-            
++
+     }
+ 
+     @Override
+diff --git a/crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java b/crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java
+index 9cd84f29..6c5d0e03 100644
+--- a/crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java
++++ b/crypto/elytron/src/main/java/org/keycloak/crypto/elytron/WildFlyElytronProvider.java
+@@ -72,6 +72,11 @@ public class WildFlyElytronProvider implements CryptoProvider {
+         return null;
+     }
+ 
++    @Override
++    public int order() {
++        return 200;
++    }
++
+     @Override
+     public <T> T getAlgorithmProvider(Class<T> clazz, String algorithm) {
+         Object o = providers.get(algorithm);
+diff --git a/crypto/fips1402/src/main/java/org/keycloak/crypto/fips/FIPS1402Provider.java b/crypto/fips1402/src/main/java/org/keycloak/crypto/fips/FIPS1402Provider.java
+index bdc67257..5796e4f9 100644
+--- a/crypto/fips1402/src/main/java/org/keycloak/crypto/fips/FIPS1402Provider.java
++++ b/crypto/fips1402/src/main/java/org/keycloak/crypto/fips/FIPS1402Provider.java
+@@ -110,6 +110,11 @@ public class FIPS1402Provider implements CryptoProvider {
+         return bcFipsProvider;
+     }
+ 
++    @Override
++    public int order() {
++        return 200;
++    }
++
+     @Override
+     public <T> T getAlgorithmProvider(Class<T> clazz, String algorithm) {
+         Object o = providers.get(algorithm);
+@@ -195,12 +200,12 @@ public class FIPS1402Provider implements CryptoProvider {
+     public Cipher getAesGcmCipher() throws NoSuchAlgorithmException, NoSuchProviderException, NoSuchPaddingException {
+         return Cipher.getInstance("AES/GCM/NoPadding", BouncyIntegration.PROVIDER);
+     }
+-    
++
+     @Override
+     public SecretKeyFactory getSecretKeyFact(String keyAlgorithm) throws NoSuchAlgorithmException, NoSuchProviderException {
+         return SecretKeyFactory.getInstance(keyAlgorithm, BouncyIntegration.PROVIDER);
+     }
+-    
++
+     @Override
+     public KeyStore getKeyStore(KeystoreFormat format) throws KeyStoreException, NoSuchProviderException {
+         return KeyStore.getInstance(format.toString(), BouncyIntegration.PROVIDER);
+@@ -222,11 +227,11 @@ public class FIPS1402Provider implements CryptoProvider {
+     public CertPathBuilder getCertPathBuilder() throws NoSuchAlgorithmException, NoSuchProviderException {
+         return CertPathBuilder.getInstance("PKIX", BouncyIntegration.PROVIDER);
+     }
+-    
++
+     @Override
+     public Signature getSignature(String sigAlgName) throws NoSuchAlgorithmException, NoSuchProviderException {
+         return Signature.getInstance(JavaAlgorithm.getJavaAlgorithm(sigAlgName), BouncyIntegration.PROVIDER);
+-            
++
+     }
+ 
+     @Override
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `authz/client/pom.xml` (at 79d11c4890cc)
+```
+    1 | <?xml version="1.0" encoding="UTF-8"?>
+    2 | <project xmlns="http://maven.apache.org/POM/4.0.0"
+    3 |          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    4 |          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    5 |     <modelVersion>4.0.0</modelVersion>
+    6 | 
+    7 |     <parent>
+    8 |         <groupId>org.keycloak</groupId>
+    9 |         <artifactId>keycloak-authz-parent</artifactId>
+   10 |         <version>999.0.0-SNAPSHOT</version>
+   11 |         <relativePath>../pom.xml</relativePath>
+   12 |     </parent>
+   13 | 
+   14 |     <artifactId>keycloak-authz-client-tests</artifactId>
+   15 |     <packaging>jar</packaging>
+   16 | 
+   17 |     <name>Keycloak Authz: Client API</name>
+   18 |     <description>Keycloak Authz: Client API. This module is supposed to be used just in the Keycloak repository for the testsuite. It is NOT supposed to be used by the 3rd party applications.
+   19 |         For the use by 3rd party applications, please use `org.keycloak:keycloak-authz-client` module.</description>
+   20 | 
+   21 |     <properties>
+   22 |         <maven.compiler.source>8</maven.compiler.source>
+   23 |         <maven.compiler.target>8</maven.compiler.target>
+   24 |         <maven.compiler.release>8</maven.compiler.release>
+   25 |     </properties>
+   26 | 
+   27 |     <dependencies>
+   28 |         <dependency>
+   29 |             <groupId>org.keycloak</groupId>
+   30 |             <artifactId>keycloak-core</artifactId>
+   31 |         </dependency>
+   32 |         <dependency>
+   33 |             <groupId>org.jboss.logging</groupId>
+   34 |             <artifactId>jboss-logging</artifactId>
+   35 |         </dependency>
+   36 |         <dependency>
+   37 |             <groupId>org.jboss.logging</groupId>
+   38 |             <artifactId>commons-logging-jboss-logging</artifactId>
+   39 |             <scope>runtime</scope>
+   40 |         </dependency>
+   41 |         <dependency>
+   42 |             <groupId>org.apache.httpcomponents</groupId>
+   43 |             <artifactId>httpclient</artifactId>
+   44 |         </dependency>
+   45 | 
+   46 |         <dependency>
+   47 |             <groupId>com.fasterxml.jackson.core</groupId>
+   48 |             <artifactId>jackson-core</artifactId>
+   49 |             <scope>provided</scope>
+   50 |         </dependency>
+   51 |         <dependency>
+   52 |             <groupId>com.fasterxml.jackson.core</groupId>
+   53 |             <artifactId>jackson-databind</artifactId>
+   54 |             <scope>provided</scope>
+   55 |         </dependency>
+   56 |         <dependency>
+   57 |             <groupId>com.fasterxml.jackson.core</groupId>
+   58 |             <artifactId>jackson-annotations</artifactId>
+   59 |             <scope>provided</scope>
+   60 |         </dependency>
+   61 | 
+   62 |         <dependency>
+   63 |             <groupId>junit</groupId>
+   64 |             <artifactId>junit</artifactId>
+   65 |             <scope>test</scope>
+   66 |         </dependency>
+   67 |         <dependency>
+   68 |             <groupId>org.hamcrest</groupId>
+   69 |             <artifactId>hamcrest</artifactId>
+   70 |             <scope>test</scope>
+   71 |         </dependency>
+   72 |     </dependencies>
+   73 | 
+   74 |     <build>
+   75 |         <plugins>
+   76 |             <plugin>
+   77 |                 <groupId>org.apache.maven.plugins</groupId>
+   78 |                 <artifactId>maven-javadoc-plugin</artifactId>
+   79 |                 <configuration>
+   80 |                     <skip>true</skip>
+   81 |                 </configuration>
+   82 |             </plugin>
+   83 |             <plugin>
+   84 |                 <groupId>org.apache.maven.plugins</groupId>
+   85 |                 <artifactId>maven-deploy-plugin</artifactId>
+   86 |                 <configuration>
+   87 |                     <skip>true</skip>
+   88 |                 </configuration>
+   89 |             </plugin>
+   90 |         </plugins>
+   91 |     </build>
+   92 |     
+   93 | </project>
+```
+
+### File: `authz/client/src/main/java/org/keycloak/authorization/client/AuthzClient.java` (at 79d11c4890cc)
+```
+    1 | /*
+    2 |  * JBoss, Home of Professional Open Source
+    3 |  *
+    4 |  * Copyright 2015 Red Hat, Inc. and/or its affiliates.
+    5 |  *
+    6 |  * Licensed under the Apache License, Version 2.0 (the "License");
+    7 |  * you may not use this file except in compliance with the License.
+    8 |  * You may obtain a copy of the License at
+    9 |  *
+   10 |  *     http://www.apache.org/licenses/LICENSE-2.0
+   11 |  *
+   12 |  * Unless required by applicable law or agreed to in writing, software
+   13 |  * distributed under the License is distributed on an "AS IS" BASIS,
+   14 |  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   15 |  * See the License for the specific language governing permissions and
+   16 |  * limitations under the License.
+   17 |  */
+   18 | package org.keycloak.authorization.client;
+   19 | 
+   20 | import static org.keycloak.constants.ServiceUrlConstants.AUTHZ_DISCOVERY_URL;
+   21 | 
+   22 | import java.io.IOException;
+   23 | import java.io.InputStream;
+   24 | import java.util.Objects;
+   25 | 
+   26 | import com.fasterxml.jackson.annotation.JsonInclude;
+   27 | import com.fasterxml.jackson.databind.ObjectMapper;
+   28 | import org.keycloak.authorization.client.representation.ServerConfiguration;
+   29 | import org.keycloak.authorization.client.resource.AuthorizationResource;
+   30 | import org.keycloak.authorization.client.resource.ProtectionResource;
+   31 | import org.keycloak.authorization.client.util.Http;
+   32 | import org.keycloak.authorization.client.util.TokenCallable;
+   33 | import org.keycloak.common.crypto.CryptoIntegration;
+   34 | import org.keycloak.common.util.KeycloakUriBuilder;
+   35 | import org.keycloak.representations.AccessTokenResponse;
+   36 | import org.keycloak.util.SystemPropertiesJsonParserFactory;
+   37 | 
+   38 | /**
+   39 |  * <p>This is class serves as an entry point for clients looking for access to Keycloak Authorization Services.
+   40 |  *
+   41 |  * <p>When creating a new instances make sure you have a Keycloak Server running at the location specified in the client
+   42 |  * configuration. The client tries to obtain server configuration by invoking the UMA Discovery Endpoint, usually available
+   43 |  * from the server at <i>http(s)://{server}:{port}/auth/realms/{realm}/.well-known/uma-configuration</i>.
+   44 |  *
+   45 |  * @author <a href="mailto:psilva@redhat.com">Pedro Igor</a>
+   46 |  */
+   47 | public class AuthzClient {
+   48 | 
+   49 |     private final Http http;
+   50 |     private TokenCallable patSupplier;
+   51 | 
+   52 |     /**
+   53 |      * <p>Creates a new instance.
+   54 |      *
+   55 |      * <p>This method expects a <code>keycloak.json</code> in the classpath, otherwise an exception will be thrown.
+   56 |      *
+   57 |      * @return a new instance
+   58 |      * @throws RuntimeException in case there is no <code>keycloak.json</code> file in the classpath or the file could not be parsed
+   59 |      */
+   60 |     public static AuthzClient create() throws RuntimeException {
+   61 |         InputStream configStream = Thread.currentThread().getContextClassLoader().getResourceAsStream("keycloak.json");
+   62 | 
+   63 |         return create(configStream);
+   64 |     }
+   65 | 
+   66 |     /**
+   67 |      * <p>Creates a new instance.
+   68 |      *
+   69 |      * @param configStream the input stream with the configuration data
+   70 |      * @return a new instance
+   71 |      */
+   72 |     public static AuthzClient create(InputStream configStream) throws RuntimeException {
+   73 |         if (configStream == null) {
+   74 |             throw new IllegalArgumentException("Config input stream can not be null");
+   75 |         }
+   76 | 
+   77 |         try {
+   78 |             ObjectMapper mapper = new ObjectMapper(new SystemPropertiesJsonParserFactory());
+   79 | 
+   80 |             mapper.setSerializationInclusion(JsonInclude.Include.NON_DEFAULT);
+   81 | 
+   82 |             return create(mapper.readValue(configStream, Configuration.class));
+   83 |         } catch (IOException e) {
+   84 |             throw new RuntimeException("Could not parse configuration.", e);
+   85 |         }
+   86 |     }
+   87 | 
+   88 |     /**
+   89 |      * <p>Creates a new instance.
+   90 |      *
+   91 |      * @param configuration the client configuration
+   92 |      * @return a new instance
+   93 |      */
+   94 |     public static AuthzClient create(Configuration configuration) {
+   95 |         CryptoIntegration.init(AuthzClient.class.getClassLoader());
+   96 |         return new AuthzClient(configuration);
+   97 |     }
+   98 | 
+   99 |     private final ServerConfiguration serverConfiguration;
+  100 |     private final Configuration configuration;
+  101 | 
+  102 |     /**
+  103 |      * <p>Creates a {@link ProtectionResource} instance which can be used to access the Protection API.
+  104 |      *
+  105 |      * <p>When using this method, the PAT (the access token with the uma_protection scope) is obtained for the client
+  106 |      * itself, using any of the supported credential types (client/secret, jwt, etc).
+  107 |      *
+  108 |      * @return a {@link ProtectionResource}
+  109 |      */
+  110 |     public ProtectionResource protection() {
+  111 |         return new ProtectionResource(this.http, this.serverConfiguration, configuration, createPatSupplier());
+  112 |     }
+  113 | 
+  114 |     /**
+  115 |      * <p>Creates a {@link ProtectionResource} instance which can be used to access the Protection API.
+  116 |      *
+  117 |      * @param accessToken the PAT (the access token with the uma_protection scope)
+  118 |      * @return a {@link ProtectionResource}
+  119 |      */
+  120 |     public ProtectionResource protection(final String accessToken) {
+  121 |         return new ProtectionResource(this.http, this.serverConfiguration, configuration, new TokenCallable(http, configuration, serverConfiguration) {
+  122 |             @Override
+  123 |             public String call() {
+  124 |                 return accessToken;
+  125 |             }
+  126 | 
+  127 |             @Override
+  128 |             protected boolean isRetry() {
+  129 |                 return false;
+  130 |             }
+  131 |         });
+  132 |     }
+  133 | 
+  134 |     /**
+  135 |      * <p>Creates a {@link ProtectionResource} instance which can be used to access the Protection API.
+  136 |      *
+  137 |      * <p>When using this method, the PAT (the access token with the uma_protection scope) is obtained for a given user.
+  138 |      *
+  139 |      * @return a {@link ProtectionResource}
+  140 |      */
+  141 |     public ProtectionResource protection(String userName, String password) {
+  142 |         return new ProtectionResource(this.http, this.serverConfiguration, configuration, createPatSupplier(userName, password));
+  143 |     }
+  144 | 
+  145 |     /**
+  146 |      * <p>Creates a {@link AuthorizationResource} instance which can be used to obtain permissions from the server.
+  147 |      *
+  148 |      * @return a {@link AuthorizationResource}
+  149 |      */
+  150 |     public AuthorizationResource authorization() {
+  151 |         return new AuthorizationResource(configuration, serverConfiguration, this.http, null);
+  152 |     }
+  153 | 
+  154 |     /**
+  155 |      * <p>Creates a {@link AuthorizationResource} instance which can be used to obtain permissions from the server.
+  156 |      *
+  157 |      * @param accessToken the Access Token that will be used as a bearer to access the token endpoint
+  158 |      * @return a {@link AuthorizationResource}
+  159 |      */
+  160 |     public AuthorizationResource authorization(final String accessToken) {
+  161 |         return new AuthorizationResource(configuration, serverConfiguration, this.http, new TokenCallable(http, configuration, serverConfiguration) {
+  162 |             @Override
+  163 |             public String call() {
+  164 |                 return accessToken;
+  165 |             }
+  166 | 
+  167 |             @Override
+  168 |             protected boolean isRetry() {
+  169 |                 return false;
+  170 |             }
+  171 |         });
+  172 |     }
+  173 | 
+  174 |     /**
+  175 |      * <p>Creates a {@link AuthorizationResource} instance which can be used to obtain permissions from the server.
+  176 |      *
+  177 |      * @param userName an ID Token or Access Token representing an identity and/or access context
+  178 |      * @param password
+  179 |      * @return a {@link AuthorizationResource}
+  180 |      */
+  181 |     public AuthorizationResource authorization(final String userName, final String password) {
+  182 |         return authorization(userName, password, null);
+  183 |     }
+  184 | 
+  185 |     public AuthorizationResource authorization(final String userName, final String password, final String scope) {
+  186 |         return new AuthorizationResource(configuration, serverConfiguration, this.http,
+  187 |             createRefreshableAccessTokenSupplier(userName, password, scope));
+  188 |     }
+  189 | 
+  190 |     /**
+  191 |      * Obtains an access token using the client credentials.
+  192 |      *
+  193 |      * @return an {@link AccessTokenResponse}
+  194 |      */
+  195 |     public AccessTokenResponse obtainAccessToken() {
+  196 |         return this.http.<AccessTokenResponse>post(this.serverConfiguration.getTokenEndpoint())
+  197 |                 .authentication()
+  198 |                     .client()
+  199 |                 .response()
+  200 |                     .json(AccessTokenResponse.class)
+  201 |                 .execute();
+  202 |     }
+  203 | 
+  204 |     /**
+  205 |      * Obtains an access token using the resource owner credentials.
+  206 |      *
+  207 |      * @return an {@link AccessTokenResponse}
+  208 |      */
+  209 |     public AccessTokenResponse obtainAccessToken(String userName, String password) {
+  210 |         return this.http.<AccessTokenResponse>post(this.serverConfiguration.getTokenEndpoint())
+  211 |                 .authentication()
+  212 |                     .oauth2ResourceOwnerPassword(userName, password)
+  213 |                 .response()
+  214 |                     .json(AccessTokenResponse.class)
+  215 |                 .execute();
+  216 |     }
+  217 | 
+  218 |     /**
+  219 |      * Returns the configuration obtained from the server at the UMA Discovery Endpoint.
+  220 |      *
+  221 |      * @return the {@link ServerConfiguration}
+  222 |      */
+  223 |     public ServerConfiguration getServerConfiguration() {
+  224 |         return this.serverConfiguration;
+  225 |     }
+  226 | 
+  227 |     /**
+  228 |      * Obtains the client configuration
+  229 |      *
+  230 |      * @return the {@link Configuration}
+  231 |      */
+  232 |     public Configuration getConfiguration() {
+  233 |         return this.configuration;
+  234 |     }
+  235 | 
+  236 |     private AuthzClient(Configuration configuration) {
+  237 |         if (configuration == null) {
+  238 |             throw new IllegalArgumentException("Client configuration can not be null.");
+  239 |         }
+  240 | 
+  241 |         String configurationUrl = configuration.getAuthServerUrl();
+  242 | 
+  243 |         if (configurationUrl == null) {
+  244 |             throw new IllegalArgumentException("Configuration URL can not be null.");
+  245 |         }
+  246 | 
+  247 |         configurationUrl = KeycloakUriBuilder.fromUri(configurationUrl).clone().path(AUTHZ_DISCOVERY_URL).build(configuration.getRealm()).toString();
+  248 |         this.configuration = configuration;
+  249 | 
+  250 |         this.http = new Http(configuration, configuration.getClientCredentialsProvider());
+  251 | 
+  252 |         try {
+  253 |             this.serverConfiguration = this.http.<ServerConfiguration>get(configurationUrl)
+  254 |                     .response().json(ServerConfiguration.class)
+  255 |                     .execute();
+  256 |         } catch (Exception e) {
+  257 |             throw new RuntimeException("Could not obtain configuration from server [" + configurationUrl + "].", e);
+  258 |         }
+  259 |     }
+  260 | 
+  261 |     public TokenCallable createPatSupplier(String userName, String password) {
+  262 |         if (patSupplier == null) {
+  263 |             patSupplier = createRefreshableAccessTokenSupplier(userName, password);
+  264 |         }
+  265 |         return patSupplier;
+  266 |     }
+  267 | 
+  268 |     public TokenCallable createPatSupplier() {
+  269 |         return createPatSupplier(null, null);
+  270 |     }
+  271 | 
+  272 |     private TokenCallable createRefreshableAccessTokenSupplier(final String userName, final String password) {
+  273 |         return createRefreshableAccessTokenSupplier(userName, password, null);
+  274 |     }
+  275 | 
+  276 |     private TokenCallable createRefreshableAccessTokenSupplier(final String userName, final String password,
+  277 |         final String scope) {
+  278 |         return new TokenCallable(userName, password, scope, http, configuration, serverConfiguration);
+  279 |     }
+  280 | }
+```
+
+### File: `authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Decoder.java` (at 79d11c4890cc)
+```
+    1 | /*
+    2 |  * Copyright 2024 Red Hat, Inc. and/or its affiliates
+    3 |  *  and other contributors as indicated by the @author tags.
+    4 |  *
+    5 |  *  Licensed under the Apache License, Version 2.0 (the "License");
+    6 |  *  you may not use this file except in compliance with the License.
+    7 |  *  You may obtain a copy of the License at
+    8 |  *
+    9 |  *  http://www.apache.org/licenses/LICENSE-2.0
+   10 |  *
+   11 |  *  Unless required by appli

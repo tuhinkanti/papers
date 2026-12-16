@@ -1,0 +1,4503 @@
+# Pull Request Under Review
+- Repository: openai/codex
+- Language: Rust
+- PR Number: #26254
+- Title: feat: catalog multi-agent v2 config
+- Base Commit: 2ca3810005f61bb033ccf6c48111e2aa4536b0e4
+- Review Commit: a44923c056afdde77ad82f620825d95df392e0f1
+
+## Unified Diff
+```diff
+diff --git a/codex-rs/core/src/agent/control.rs b/codex-rs/core/src/agent/control.rs
+index 821611e..549852e 100644
+--- a/codex-rs/core/src/agent/control.rs
++++ b/codex-rs/core/src/agent/control.rs
+@@ -231,9 +231,7 @@ impl AgentControl {
+                 &config,
+             )
+             .await;
+-        let agent_max_threads = config
+-            .effective_agent_max_threads(multi_agent_version)
+-            .map_err(|err| CodexErr::InvalidRequest(err.to_string()))?;
++        let agent_max_threads = config.effective_agent_max_threads(multi_agent_version);
+         let mut reservation = self.state.reserve_spawn_slot(agent_max_threads)?;
+         let inheritance = SpawnAgentThreadInheritance {
+             shell_snapshot: self
+@@ -632,9 +630,7 @@ impl AgentControl {
+                 &config,
+             )
+             .await;
+-        let agent_max_threads = config
+-            .effective_agent_max_threads(multi_agent_version)
+-            .map_err(|err| CodexErr::InvalidRequest(err.to_string()))?;
++        let agent_max_threads = config.effective_agent_max_threads(multi_agent_version);
+         let mut reservation = self.state.reserve_spawn_slot(agent_max_threads)?;
+         let (session_source, agent_metadata) = match session_source {
+             SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+diff --git a/codex-rs/core/src/config/config_tests.rs b/codex-rs/core/src/config/config_tests.rs
+index 87f00fe..dac8286 100644
+--- a/codex-rs/core/src/config/config_tests.rs
++++ b/codex-rs/core/src/config/config_tests.rs
+@@ -9836,7 +9836,7 @@ non_code_mode_only = true
+     assert_eq!(
+         (
+             config.agent_max_threads,
+-            config.effective_agent_max_threads(MultiAgentVersion::V2)?
++            config.effective_agent_max_threads(MultiAgentVersion::V2)
+         ),
+         (None, Some(4))
+     );
+@@ -9886,7 +9886,7 @@ enabled = true
+     assert_eq!(
+         (
+             config.agent_max_threads,
+-            config.effective_agent_max_threads(MultiAgentVersion::V2)?
++            config.effective_agent_max_threads(MultiAgentVersion::V2)
+         ),
+         (None, Some(3))
+     );
+@@ -9945,7 +9945,7 @@ subagent_usage_hint_text = ""
+ }
+ 
+ #[tokio::test]
+-async fn multi_agent_v2_rejects_agents_max_threads() -> std::io::Result<()> {
++async fn multi_agent_v2_feature_rejects_agents_max_threads() -> std::io::Result<()> {
+     let codex_home = TempDir::new()?;
+     std::fs::write(
+         codex_home.path().join(CONFIG_TOML_FILE),
+@@ -9963,13 +9963,45 @@ max_threads = 3
+         .build()
+         .await?;
+     let err = config
+-        .effective_agent_max_threads(MultiAgentVersion::V2)
++        .validate_multi_agent_v2_config()
+         .expect_err("agents.max_threads should conflict with multi_agent_v2");
+ 
+     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+     assert_eq!(
+         err.to_string(),
+-        "agents.max_threads cannot be set when the multi-agent runtime is v2"
++        "agents.max_threads cannot be set when features.multi_agent_v2 is enabled"
++    );
++    assert_eq!(
++        config.effective_agent_max_threads(MultiAgentVersion::V2),
++        Some(3)
++    );
++
++    Ok(())
++}
++
++#[tokio::test]
++async fn catalog_v2_allows_agents_max_threads_when_feature_disabled() -> std::io::Result<()> {
++    let codex_home = TempDir::new()?;
++    std::fs::write(
++        codex_home.path().join(CONFIG_TOML_FILE),
++        r#"[features.multi_agent_v2]
++enabled = false
++
++[agents]
++max_threads = 3
++"#,
++    )?;
++
++    let config = ConfigBuilder::without_managed_config_for_tests()
++        .codex_home(codex_home.path().to_path_buf())
++        .fallback_cwd(Some(codex_home.path().to_path_buf()))
++        .build()
++        .await?;
++
++    config.validate_multi_agent_v2_config()?;
++    assert_eq!(
++        config.effective_agent_max_threads(MultiAgentVersion::V2),
++        Some(3)
+     );
+ 
+     Ok(())
+@@ -10231,7 +10263,7 @@ max_concurrent_threads_per_session = 1
+     assert_eq!(
+         (
+             config.agent_max_threads,
+-            config.effective_agent_max_threads(MultiAgentVersion::V2)?
++            config.effective_agent_max_threads(MultiAgentVersion::V2)
+         ),
+         (None, Some(0))
+     );
+diff --git a/codex-rs/core/src/config/mod.rs b/codex-rs/core/src/config/mod.rs
+index 43b2a2e..9d0b13d 100644
+--- a/codex-rs/core/src/config/mod.rs
++++ b/codex-rs/core/src/config/mod.rs
+@@ -1292,26 +1292,29 @@ impl Config {
+         }
+     }
+ 
++    pub(crate) fn validate_multi_agent_v2_config(&self) -> std::io::Result<()> {
++        if self.features.enabled(Feature::MultiAgentV2) && self.agent_max_threads.is_some() {
++            Err(std::io::Error::new(
++                std::io::ErrorKind::InvalidInput,
++                "agents.max_threads cannot be set when features.multi_agent_v2 is enabled",
++            ))
++        } else {
++            Ok(())
++        }
++    }
++
+     pub(crate) fn effective_agent_max_threads(
+         &self,
+         multi_agent_version: MultiAgentVersion,
+-    ) -> std::io::Result<Option<usize>> {
++    ) -> Option<usize> {
+         match multi_agent_version {
+-            MultiAgentVersion::V2 => {
+-                if self.agent_max_threads.is_some() {
+-                    return Err(std::io::Error::new(
+-                        std::io::ErrorKind::InvalidInput,
+-                        "agents.max_threads cannot be set when the multi-agent runtime is v2",
+-                    ));
+-                }
+-                Ok(Some(
+-                    self.multi_agent_v2
+-                        .max_concurrent_threads_per_session
+-                        .saturating_sub(1),
+-                ))
+-            }
++            MultiAgentVersion::V2 => Some(
++                self.multi_agent_v2
++                    .max_concurrent_threads_per_session
++                    .saturating_sub(1),
++            ),
+             MultiAgentVersion::Disabled | MultiAgentVersion::V1 => {
+-                Ok(self.agent_max_threads.or(DEFAULT_AGENT_MAX_THREADS))
++                self.agent_max_threads.or(DEFAULT_AGENT_MAX_THREADS)
+             }
+         }
+     }
+diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
+index 8ce16de..3ea33a6 100644
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -557,11 +557,8 @@ impl Codex {
+             .await;
+         let multi_agent_version =
+             resolve_multi_agent_version(&conversation_history, inherited_multi_agent_version);
+-        let startup_multi_agent_version = multi_agent_version
+-            .or(model_info.multi_agent_version)
+-            .unwrap_or_else(|| config.multi_agent_version_from_features());
+-        let _ = config
+-            .effective_agent_max_threads(startup_multi_agent_version)
++        config
++            .validate_multi_agent_v2_config()
+             .map_err(|err| CodexErr::InvalidRequest(err.to_string()))?;
+         let base_instructions = config
+             .base_instructions
+diff --git a/codex-rs/core/src/tools/handlers/agent_jobs.rs b/codex-rs/core/src/tools/handlers/agent_jobs.rs
+index 25c8f9c..3607449 100644
+--- a/codex-rs/core/src/tools/handlers/agent_jobs.rs
++++ b/codex-rs/core/src/tools/handlers/agent_jobs.rs
+@@ -116,10 +116,7 @@ async fn build_runner_options(
+             "multi-agent runtime is disabled; this session cannot spawn workers".to_string(),
+         ));
+     }
+-    let agent_max_threads = turn
+-        .config
+-        .effective_agent_max_threads(multi_agent_version)
+-        .map_err(|err| FunctionCallError::Fatal(err.to_string()))?;
++    let agent_max_threads = turn.config.effective_agent_max_threads(multi_agent_version);
+     if agent_max_threads == Some(0) {
+         return Err(FunctionCallError::RespondToModel(
+             "agent thread limit reached; this session cannot spawn more subagents".to_string(),
+diff --git a/codex-rs/core/tests/suite/model_runtime_selectors.rs b/codex-rs/core/tests/suite/model_runtime_selectors.rs
+index c17121b..15ed519 100644
+--- a/codex-rs/core/tests/suite/model_runtime_selectors.rs
++++ b/codex-rs/core/tests/suite/model_runtime_selectors.rs
+@@ -190,6 +190,7 @@ async fn remote_multi_agent_selector_overrides_feature_flags() -> Result<()> {
+     let mut v2_model = remote_model("test-multi-agent-v2");
+     v2_model.multi_agent_version = Some(MultiAgentVersion::V2);
+     let v2_body = response_body_for_remote_model(v2_model, |config| {
++        config.agent_max_threads = Some(3);
+         config
+             .features
+             .enable(Feature::Collab)
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `codex-rs/core/src/agent/control.rs` (at a44923c056af)
+```
+    1 | use crate::agent::AgentStatus;
+    2 | use crate::agent::registry::AgentMetadata;
+    3 | use crate::agent::registry::AgentRegistry;
+    4 | use crate::agent::role::DEFAULT_ROLE_NAME;
+    5 | use crate::agent::role::resolve_role_config;
+    6 | use crate::agent::status::is_final;
+    7 | use crate::codex_thread::ThreadConfigSnapshot;
+    8 | use crate::config::Config;
+    9 | use crate::session::emit_subagent_session_started;
+   10 | use crate::session_prefix::format_subagent_context_line;
+   11 | use crate::session_prefix::format_subagent_notification_message;
+   12 | use crate::shell_snapshot::ShellSnapshot;
+   13 | use crate::thread_manager::ResumeThreadWithHistoryOptions;
+   14 | use crate::thread_manager::ThreadManagerState;
+   15 | use crate::thread_rollout_truncation::truncate_rollout_to_last_n_fork_turns;
+   16 | use codex_protocol::AgentPath;
+   17 | use codex_protocol::SessionId;
+   18 | use codex_protocol::ThreadId;
+   19 | use codex_protocol::error::CodexErr;
+   20 | use codex_protocol::error::Result as CodexResult;
+   21 | use codex_protocol::models::ContentItem;
+   22 | use codex_protocol::models::MessagePhase;
+   23 | use codex_protocol::models::ResponseItem;
+   24 | use codex_protocol::protocol::InitialHistory;
+   25 | use codex_protocol::protocol::InterAgentCommunication;
+   26 | use codex_protocol::protocol::MultiAgentVersion;
+   27 | use codex_protocol::protocol::Op;
+   28 | use codex_protocol::protocol::ResumedHistory;
+   29 | use codex_protocol::protocol::RolloutItem;
+   30 | use codex_protocol::protocol::SessionSource;
+   31 | use codex_protocol::protocol::SubAgentSource;
+   32 | use codex_protocol::protocol::ThreadSource;
+   33 | use codex_protocol::protocol::TurnEnvironmentSelection;
+   34 | use codex_protocol::user_input::UserInput;
+   35 | use codex_state::DirectionalThreadSpawnEdgeStatus;
+   36 | use codex_thread_store::ReadThreadParams;
+   37 | use serde::Serialize;
+   38 | use std::collections::HashMap;
+   39 | use std::collections::VecDeque;
+   40 | use std::sync::Arc;
+   41 | use std::sync::Weak;
+   42 | use tokio::sync::watch;
+   43 | use tracing::warn;
+   44 | 
+   45 | const AGENT_NAMES: &str = include_str!("agent_names.txt");
+   46 | const ROOT_LAST_TASK_MESSAGE: &str = "Main thread";
+   47 | 
+   48 | #[derive(Clone, Debug, PartialEq, Eq)]
+   49 | pub(crate) enum SpawnAgentForkMode {
+   50 |     FullHistory,
+   51 |     LastNTurns(usize),
+   52 | }
+   53 | 
+   54 | #[derive(Clone, Debug, Default)]
+   55 | pub(crate) struct SpawnAgentOptions {
+   56 |     pub(crate) fork_parent_spawn_call_id: Option<String>,
+   57 |     pub(crate) fork_mode: Option<SpawnAgentForkMode>,
+   58 |     pub(crate) parent_thread_id: Option<ThreadId>,
+   59 |     pub(crate) environments: Option<Vec<TurnEnvironmentSelection>>,
+   60 | }
+   61 | 
+   62 | struct SpawnAgentThreadInheritance {
+   63 |     shell_snapshot: Option<Arc<ShellSnapshot>>,
+   64 |     exec_policy: Option<Arc<crate::exec_policy::ExecPolicyManager>>,
+   65 | }
+   66 | 
+   67 | #[derive(Clone, Debug)]
+   68 | pub(crate) struct LiveAgent {
+   69 |     pub(crate) thread_id: ThreadId,
+   70 |     pub(crate) metadata: AgentMetadata,
+   71 |     pub(crate) status: AgentStatus,
+   72 | }
+   73 | 
+   74 | #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+   75 | pub(crate) struct ListedAgent {
+   76 |     pub(crate) agent_name: String,
+   77 |     pub(crate) agent_status: AgentStatus,
+   78 |     pub(crate) last_task_message: Option<String>,
+   79 | }
+   80 | 
+   81 | fn default_agent_nickname_list() -> Vec<&'static str> {
+   82 |     AGENT_NAMES
+   83 |         .lines()
+   84 |         .map(str::trim)
+   85 |         .filter(|name| !name.is_empty())
+   86 |         .collect()
+   87 | }
+   88 | 
+   89 | fn agent_nickname_candidates(config: &Config, role_name: Option<&str>) -> Vec<String> {
+   90 |     let role_name = role_name.unwrap_or(DEFAULT_ROLE_NAME);
+   91 |     if let Some(candidates) =
+   92 |         resolve_role_config(config, role_name).and_then(|role| role.nickname_candidates.clone())
+   93 |     {
+   94 |         return candidates;
+   95 |     }
+   96 | 
+   97 |     default_agent_nickname_list()
+   98 |         .into_iter()
+   99 |         .map(ToOwned::to_owned)
+  100 |         .collect()
+  101 | }
+  102 | 
+  103 | fn keep_forked_rollout_item(item: &RolloutItem, preserve_reference_context_item: bool) -> bool {
+  104 |     match item {
+  105 |         RolloutItem::ResponseItem(ResponseItem::Message { role, phase, .. }) => match role.as_str()
+  106 |         {
+  107 |             "system" | "developer" | "user" => true,
+  108 |             "assistant" => *phase == Some(MessagePhase::FinalAnswer),
+  109 |             _ => false,
+  110 |         },
+  111 |         RolloutItem::ResponseItem(
+  112 |             ResponseItem::Reasoning { .. }
+  113 |             | ResponseItem::LocalShellCall { .. }
+  114 |             | ResponseItem::FunctionCall { .. }
+  115 |             | ResponseItem::ToolSearchCall { .. }
+  116 |             | ResponseItem::FunctionCallOutput { .. }
+  117 |             | ResponseItem::CustomToolCall { .. }
+  118 |             | ResponseItem::CustomToolCallOutput { .. }
+  119 |             | ResponseItem::ToolSearchOutput { .. }
+  120 |             | ResponseItem::WebSearchCall { .. }
+  121 |             | ResponseItem::ImageGenerationCall { .. }
+  122 |             | ResponseItem::Compaction { .. }
+  123 |             | ResponseItem::CompactionTrigger
+  124 |             | ResponseItem::ContextCompaction { .. }
+  125 |             | ResponseItem::Other,
+  126 |         ) => false,
+  127 |         // Full-history forks preserve the cached prompt prefix and can keep diffing
+  128 |         // from the parent's durable baseline. Truncated forks drop part of that prompt,
+  129 |         // so they must rebuild context on their first child turn.
+  130 |         RolloutItem::TurnContext(_) => preserve_reference_context_item,
+  131 |         RolloutItem::Compacted(_) | RolloutItem::EventMsg(_) | RolloutItem::SessionMeta(_) => true,
+  132 |     }
+  133 | }
+  134 | 
+  135 | fn is_multi_agent_v2_usage_hint_message(item: &ResponseItem, usage_hint_texts: &[String]) -> bool {
+  136 |     let ResponseItem::Message { role, content, .. } = item else {
+  137 |         return false;
+  138 |     };
+  139 |     if role != "developer" {
+  140 |         return false;
+  141 |     }
+  142 |     let [ContentItem::InputText { text }] = content.as_slice() else {
+  143 |         return false;
+  144 |     };
+  145 | 
+  146 |     usage_hint_texts
+  147 |         .iter()
+  148 |         .any(|usage_hint_text| usage_hint_text == text)
+  149 | }
+  150 | 
+  151 | /// Control-plane handle for multi-agent operations.
+  152 | /// `AgentControl` is held by each session (via `SessionServices`). It provides capability to
+  153 | /// spawn new agents and the inter-agent communication layer.
+  154 | /// An `AgentControl` instance is intended to be created at most once per root thread/session
+  155 | /// tree. That same `AgentControl` is then shared with every sub-agent spawned from that root,
+  156 | /// which keeps the registry scoped to that root thread rather than the entire `ThreadManager`.
+  157 | #[derive(Clone, Default)]
+  158 | pub(crate) struct AgentControl {
+  159 |     /// ID shared by the whole agent control session. This means every sub-agents from a common
+  160 |     /// root share the same session ID.
+  161 |     session_id: SessionId,
+  162 |     /// Weak handle back to the global thread registry/state.
+  163 |     /// This is `Weak` to avoid reference cycles and shadow persistence of the form
+  164 |     /// `ThreadManagerState -> CodexThread -> Session -> SessionServices -> ThreadManagerState`.
+  165 |     manager: Weak<ThreadManagerState>,
+  166 |     state: Arc<AgentRegistry>,
+  167 | }
+  168 | 
+  169 | impl AgentControl {
+  170 |     /// Construct a new `AgentControl` that can spawn/message agents via the given manager state.
+  171 |     pub(crate) fn new(manager: Weak<ThreadManagerState>) -> Self {
+  172 |         Self {
+  173 |             manager,
+  174 |             ..Default::default()
+  175 |         }
+  176 |     }
+  177 | 
+  178 |     pub(crate) fn with_session_id(mut self, session_id: SessionId) -> Self {
+  179 |         self.session_id = session_id;
+  180 |         self
+  181 |     }
+  182 | 
+  183 |     pub(crate) fn session_id(&self) -> SessionId {
+  184 |         self.session_id
+  185 |     }
+  186 | 
+  187 |     /// Spawn a new agent thread and submit the initial prompt.
+  188 |     #[cfg(test)]
+  189 |     pub(crate) async fn spawn_agent(
+  190 |         &self,
+  191 |         config: Config,
+  192 |         initial_operation: Op,
+  193 |         session_source: Option<SessionSource>,
+  194 |     ) -> CodexResult<ThreadId> {
+  195 |         let spawned_agent = Box::pin(self.spawn_agent_internal(
+  196 |             config,
+  197 |             initial_operation,
+  198 |             session_source,
+  199 |             SpawnAgentOptions::default(),
+  200 |         ))
+  201 |         .await?;
+  202 |         Ok(spawned_agent.thread_id)
+  203 |     }
+  204 | 
+  205 |     /// Spawn an agent thread with some metadata.
+  206 |     pub(crate) async fn spawn_agent_with_metadata(
+  207 |         &self,
+  208 |         config: Config,
+  209 |         initial_operation: Op,
+  210 |         session_source: Option<SessionSource>,
+  211 |         options: SpawnAgentOptions, // TODO(jif) drop with new fork.
+  212 |     ) -> CodexResult<LiveAgent> {
+  213 |         Box::pin(self.spawn_agent_internal(config, initial_operation, session_source, options))
+  214 |             .await
+  215 |     }
+  216 | 
+  217 |     async fn spawn_agent_internal(
+  218 |         &self,
+  219 |         config: Config,
+  220 |         initial_operation: Op,
+  221 |         session_source: Option<SessionSource>,
+  222 |         options: SpawnAgentOptions,
+  223 |     ) -> CodexResult<LiveAgent> {
+  224 |         let state = self.upgrade()?;
+  225 |         let multi_agent_version = state
+  226 |             .effective_multi_agent_version_for_spawn(
+  227 |                 &InitialHistory::New,
+  228 |                 session_source.as_ref(),
+  229 |                 options.parent_thread_id,
+  230 |                 /*forked_from_thread_id*/ None,
+  231 |                 &config,
+  232 |             )
+  233 |             .await;
+  234 |         let agent_max_threads = config.effective_agent_max_threads(multi_agent_version);
+  235 |         let mut reservation = self.state.reserve_spawn_slot(agent_max_threads)?;
+  236 |         let inheritance = SpawnAgentThreadInheritance {
+  237 |             shell_snapshot: self
+  238 |                 .inherited_shell_snapshot_for_source(&state, session_source.as_ref())
+  239 |                 .await,
+  240 |             exec_policy: self
+  241 |                 .inherited_exec_policy_for_source(&state, session_source.as_ref(), &config)
+  242 |                 .await,
+  243 |         };
+  244 |         let (session_source, mut agent_metadata) = match session_source {
+  245 |             Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+  246 |                 parent_thread_id,
+  247 |                 depth,
+  248 |                 agent_path,
+  249 |                 agent_role,
+  250 |                 ..
+  251 |             })) => {
+  252 |                 let (session_source, agent_metadata) = self.prepare_thread_spawn(
+  253 |                     &mut reservation,
+  254 |                     &config,
+  255 |                     parent_thread_id,
+  256 |                     depth,
+  257 |                     agent_path,
+  258 |                     agent_role,
+  259 |                     /*preferred_agent_nickname*/ None,
+  260 |                 )?;
+  261 |                 (Some(session_source), agent_metadata)
+  262 |             }
+  263 |             other => (other, AgentMetadata::default()),
+  264 |         };
+  265 |         let notification_source = session_source.clone();
+  266 | 
+  267 |         // The same `AgentControl` is sent to spawn the thread.
+  268 |         let new_thread = match (session_source, options.fork_mode.as_ref(), inheritance) {
+  269 |             (Some(session_source), Some(_), inheritance) => {
+  270 |                 Box::pin(self.spawn_forked_thread(
+  271 |                     &state,
+  272 |                     config,
+  273 |                     session_source,
+  274 |                     &options,
+  275 |                     inheritance,
+  276 |                     multi_agent_version,
+  277 |                 ))
+  278 |                 .await?
+  279 |             }
+  280 |             (Some(session_source), None, inheritance) => {
+  281 |                 Box::pin(state.spawn_new_thread_with_source(
+  282 |                     config.clone(),
+  283 |                     self.clone(),
+  284 |                     session_source,
+  285 |                     options.parent_thread_id,
+  286 |                     /*forked_from_thread_id*/ None,
+  287 |                     /*thread_source*/ Some(ThreadSource::Subagent),
+  288 |                     /*metrics_service_name*/ None,
+  289 |                     inheritance.shell_snapshot,
+  290 |                     inheritance.exec_policy,
+  291 |                     options.environments.clone(),
+  292 |                 ))
+  293 |                 .await?
+  294 |             }
+  295 |             (None, _, _) => Box::pin(state.spawn_new_thread(config.clone(), self.clone())).await?,
+  296 |         };
+  297 |         agent_metadata.agent_id = Some(new_thread.thread_id);
+  298 |         reservation.commit(agent_metadata.clone());
+  299 | 
+  300 |         if let Some(SessionSource::SubAgent(
+  301 |             subagent_source @ SubAgentSource::ThreadSpawn {
+  302 |                 parent_thread_id, ..
+  303 |             },
+  304 |         )) = notification_source.as_ref()
+  305 |         {
+  306 |             let client_metadata = match state.get_thread(*parent_thread_id).await {
+  307 |                 Ok(parent_thread) => {
+  308 |                     parent_thread
+  309 |                         .codex
+  310 |                         .session
+  311 |                         .app_server_client_metadata()
+  312 |                         .await
+  313 |                 }
+  314 |                 Err(error) => {
+  315 |                     tracing::warn!(
+  316 |                         error = %error,
+  317 |                         parent_thread_id = %parent_thread_id,
+  318 |                         "skipping subagent thread analytics: failed to load parent thread metadata"
+  319 |                     );
+  320 |                     crate::session::session::AppServerClientMetadata {
+  321 |                         client_name: None,
+  322 |                         client_version: None,
+  323 |                     }
+  324 |                 }
+  325 |             };
+  326 |             let thread_config = new_thread.thread.codex.thread_config_snapshot().await;
+  327 |             let parent_thread_id = thread_config.parent_thread_id;
+  328 |             emit_subagent_session_started(
+  329 |                 &new_thread
+  330 |                     .thread
+  331 |                     .codex
+  332 |                     .session
+  333 |                     .services
+  334 |                     .analytics_events_client,
+  335 |                 client_metadata,
+  336 |                 new_thread.thread.codex.session.session_id(),
+  337 |                 new_thread.thread_id,
+  338 |                 parent_thread_id,
+  339 |                 thread_config,
+  340 |                 subagent_source.clone(),
+  341 |             );
+  342 |         }
+  343 | 
+  344 |         // Notify a new thread has been created. This notification will be processed by clients
+  345 |         // to subscribe or drain this newly created thread.
+  346 |         // TODO(jif) add helper for drain
+  347 |         state.notify_thread_created(new_thread.thread_id);
+  348 | 
+  349 |         self.persist_thread_spawn_edge_for_source(
+  350 |             new_thread.thread.as_ref(),
+  351 |             new_thread.thread_id,
+  352 |             notification_source.as_ref(),
+  353 |         )
+  354 |         .await;
+  355 | 
+  356 |         self.send_input(new_thread.thread_id, initial_operation)
+  357 |             .await?;
+  358 |         if multi_agent_version != MultiAgentVersion::V2 {
+  359 |             let child_reference = agent_metadata
+  360 |                 .agent_path
+  361 |                 .as_ref()
+  362 |                 .map(ToString::to_string)
+  363 |                 .unwrap_or_else(|| new_thread.thread_id.to_string());
+  364 |             self.maybe_start_completion_watcher(
+  365 |                 new_thread.thread_id,
+  366 |                 notification_source,
+  367 |                 child_reference,
+  368 |                 agent_metadata.agent_path.clone(),
+  369 |             );
+  370 |         }
+  371 | 
+  372 |         Ok(LiveAgent {
+  373 |             thread_id: new_thread.thread_id,
+  374 |             metadata: agent_metadata,
+  375 |             status: self.get_status(new_thread.thread_id).await,
+  376 |         })
+  377 |     }
+  378 | 
+  379 |     async fn spawn_forked_thread(
+  380 |         &self,
+  381 |         state: &Arc<ThreadManagerState>,
+  382 |         config: Config,
+  383 |         session_source: SessionSource,
+  384 |         options: &SpawnAgentOptions,
+  385 |         inheritance: SpawnAgentThreadInheritance,
+  386 |         multi_agent_version: MultiAgentVersion,
+  387 |     ) -> CodexResult<crate::thread_manager::NewThread> {
+  388 |         let SpawnAgentThreadInheritance {
+  389 |             shell_snapshot: inherited_shell_snapshot,
+  390 |             exec_policy: inherited_exec_policy,
+  391 |         } = inheritance;
+  392 |         if options.fork_parent_spawn_call_id.is_none() {
+  393 |             return Err(CodexErr::Fatal(
+  394 |                 "spawn_agent fork requires a parent spawn call id".to_string(),
+  395 |             ));
+  396 |         }
+  397 |         let Some(fork_mode) = options.fork_mode.as_ref() else {
+  398 |             return Err(CodexErr::Fatal(
+  399 |                 "spawn_agent fork requires a fork mode".to_string(),
+  400 |             ));
+  401 |         };
+  402 |         let SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+  403 |             parent_thread_id, ..
+  404 |         }) = &session_source
+  405 |         else {
+  406 |             return Err(CodexErr::Fatal(
+  407 |                 "spawn_agent fork requires a thread-spawn session source".to_string(),
+  408 |             ));
+  409 |         };
+  410 | 
+  411 |         let parent_thread_id = *parent_thread_id;
+  412 |         let parent_thread = state.get_thread(parent_thread_id).await.ok();
+  413 |         if let Some(parent_thread) = parent_thread.as_ref() {
+  414 |             // `record_conversation_items` only queues persistence writes asynchronously.
+  415 |             // Flush before snapshotting store history for a fork.
+  416 |             parent_thread.ensure_rollout_materialized().await;
+  417 |             parent_thread.flush_rollout().await?;
+  418 |         }
+  419 | 
+  420 |         let parent_history = state
+  421 |             .read_stored_thread(ReadThreadParams {
+  422 |                 thread_id: parent_thread_id,
+  423 |                 include_archived: true,
+  424 |                 include_history: true,
+  425 |             })
+  426 |             .await?
+  427 |             .history
+  428 |             .ok_or_else(|| {
+  429 |                 CodexErr::Fatal(format!(
+  430 |                     "parent thread history unavailable for fork: {parent_thread_id}"
+  431 |                 ))
+  432 |             })?;
+  433 | 
+  434 |         let mut forked_rollout_items = parent_history.items;
+  435 |         if let SpawnAgentForkMode::LastNTurns(last_n_turns) = fork_mode {
+  436 |             forked_rollout_items =
+  437 |                 truncate_rollout_to_last_n_fork_turns(&forked_rollout_items, *last_n_turns);
+  438 |         }
+  439 |         let multi_agent_v2_usage_hint_texts_to_filter: Vec<String> =
+  440 |             if let Some(parent_thread) = parent_thread.as_ref() {
+  441 |                 if multi_agent_version == MultiAgentVersion::V2 {
+  442 |                     let parent_config = parent_thread.codex.session.get_config().await;
+  443 |                     [
+  444 |                         parent_config
+  445 |                             .multi_agent_v2
+  446 |                             .root_agent_usage_hint_text
+  447 |                             .clone(),
+  448 |                         parent_config
+  449 |                             .multi_agent_v2
+  450 |                             .subagent_usage_hint_text
+  451 |                             .clone(),
+  452 |                     ]
+  453 |                     .into_iter()
+  454 |                     .flatten()
+  455 |                     .collect()
+  456 |                 } else {
+  457 |                     Vec::new()
+  458 |                 }
+  459 |             } else if multi_agent_version == MultiAgentVersion::V2 {
+  460 |                 [
+  461 |                     config.multi_agent_v2.root_agent_usage_hint_text.clone(),
+  462 |                     config.multi_agent_v2.subagent_usage_hint_text.clone(),
+  463 |                 ]
+  464 |                 .into_iter()
+  465 |                 .flatten()
+  466 |                 .collect()
+  467 |             } else {
+  468 |                 Vec::new()
+  469 |             };
+  470 |         let preserve_reference_context_item = matches!(fork_mode, SpawnAgentForkMode::FullHistory);
+  471 |         forked_rollout_items.retain(|item| {
+  472 |             keep_forked_rollout_item(item, preserve_reference_context_item)
+  473 |                 && !matches!(
+  474 |                     item,
+  475 |                     RolloutItem::ResponseItem(response_item)
+  476 |                         if is_multi_agent_v2_usage_hint_message(
+  477 |                             response_item,
+  478 |                             &multi_agent_v2_usage_hint_texts_to_filter,
+  479 |                         )
+  480 |                 )
+  481 |         });
+  482 |         for item in &mut forked_rollout_items {
+  483 |             if let RolloutItem::Compacted(compacted) = item
+  484 |                 && let Some(replacement_history) = compacted.replacement_history.as_mut()
+  485 |             {
+  486 |                 replacement_history.retain(|response_item| {
+  487 |                     !is_multi_agent_v2_usage_hint_message(
+  488 |                         response_item,
+  489 |                         &multi_agent_v2_usage_hint_texts_to_filter,
+  490 |                     )
+  491 |                 });
+  492 |             }
+  493 |         }
+  494 |         if preserve_reference_context_item
+  495 |             && multi_agent_version == MultiAgentVersion::V2
+  496 |             && config.multi_agent_v2.usage_hint_enabled
+  497 |             && let Some(subagent_usage_hint_text) =
+  498 |                 config.multi_agent_v2.subagent_usage_hint_text.clone()
+  499 |             && let Some(subagent_usage_hint_message) =
+  500 |                 crate::context_manager::updates::build_developer_update_item(vec![
+  501 |                     subagent_usage_hint_text,
+  502 |                 ])
+  503 |         {
+  504 |             forked_rollout_items.push(RolloutItem::ResponseItem(subagent_usage_hint_message));
+  505 |         }
+  506 | 
+  507 |         state
+  508 |             .fork_thread_with_source(
+  509 |                 config.clone(),
+  510 |                 InitialHistory::Forked(forked_rollout_items),
+  511 |                 self.clone(),
+  512 |                 session_source,
+  513 |                 /*thread_source*/ Some(ThreadSource::Subagent),
+  514 |                 /*parent_thread_id*/ Some(parent_thread_id),
+  515 |                 /*forked_from_thread_id*/ Some(parent_thread_id),
+  516 |                 inherited_shell_snapshot,
+  517 |                 inherited_exec_policy,
+  518 |                 options.environments.clone(),
+  519 |             )
+  520 |             .await
+  521 |     }
+  522 | 
+  523 |     /// Resume an existing agent thread from a recorded rollout file.
+  524 |     pub(crate) async fn resume_agent_from_rollout(
+  525 |         &self,
+  526 |         config: Config,
+  527 |         thread_id: ThreadId,
+  528 |         session_source: SessionSource,
+  529 |     ) -> CodexResult<ThreadId> {
+  530 |         let root_depth = thread_spawn_depth(&session_source).unwrap_or(0);
+  531 |         let resumed_thread_id = Box::pin(self.resume_single_agent_from_rollout(
+  532 |             config.clone(),
+  533 |             thread_id,
+  534 |             session_source,
+  535 |         ))
+  536 |         .await?;
+  537 |         let state = self.upgrade()?;
+  538 |         let Ok(resumed_thread) = state.get_thread(resumed_thread_id).await else {
+  539 |             return Ok(resumed_thread_id);
+  540 |         };
+  541 |         let Some(state_db_ctx) = resumed_thread.state_db() else {
+  542 |             return Ok(resumed_thread_id);
+  543 |         };
+  544 | 
+  545 |         let mut resume_queue = VecDeque::from([(thread_id, root_depth)]);
+  546 |         while let Some((parent_thread_id, parent_depth)) = resume_queue.pop_front() {
+  547 |             let child_ids = match state_db_ctx
+  548 |                 .list_thread_spawn_children_with_status(
+  549 |                     parent_thread_id,
+  550 |                     DirectionalThreadSpawnEdgeStatus::Open,
+  551 |                 )
+  552 |                 .await
+  553 |             {
+  554 |                 Ok(child_ids) => child_ids,
+  555 |                 Err(err) => {
+  556 |                     warn!(
+  557 |                         "failed to load persisted thread-spawn children for {parent_thread_id}: {err}"
+  558 |                     );
+  559 |                     continue;
+  560 |                 }
+  561 |             };
+  562 | 
+  563 |             for child_thread_id in child_ids {
+  564 |                 let child_depth = parent_depth + 1;
+  565 |                 let child_resumed = if state.get_thread(child_thread_id).await.is_ok() {
+  566 |                     true
+  567 |                 } else {
+  568 |                     let child_session_source =
+  569 |                         SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+  570 |                             parent_thread_id,
+  571 |                             depth: child_depth,
+  572 |                             agent_path: None,
+  573 |                             agent_nickname: None,
+  574 |                             agent_role: None,
+  575 |                         });
+  576 |                     match Box::pin(self.resume_single_agent_from_rollout(
+  577 |                         config.clone(),
+  578 |                         child_thread_id,
+  579 |                         child_session_source,
+  580 |                     ))
+  581 |                     .await
+  582 |                     {
+  583 |                         Ok(_) => true,
+  584 |                         Err(err) => {
+  585 |                             warn!("failed to resume descendant thread {child_thread_id}: {err}");
+  586 |                             false
+  587 |                         }
+  588 |                     }
+  589 |                 };
+  590 |                 if child_resumed {
+  591 |                     resume_queue.push_back((child_thread_id, child_depth));
+  592 |                 }
+  593 |             }
+  594 |         }
+  595 | 
+  596 |         Ok(resumed_thread_id)
+  597 |     }
+  598 | 
+  599 |     async fn resume_single_agent_from_rollout(
+  600 |         &self,
+  601 |         config: Config,
+  602 |         thread_id: ThreadId,
+  603 |         session_source: SessionSource,
+  604 |     ) -> CodexResult<ThreadId> {
+  605 |         let state = self.upgrade()?;
+  606 |         let state_db_ctx = state.state_db();
+  607 |         let stored_thread = state
+  608 |             .read_stored_thread(ReadThreadParams {
+  609 |                 thread_id,
+  610 |                 include_archived: true,
+  611 |                 include_history: true,
+  612 |             })
+  613 |             .await?;
+  614 |         let history = stored_thread
+  615 |             .history
+  616 |             .ok_or_else(|| CodexErr::ThreadNotFound(thread_id))?
+  617 |             .items;
+  618 |         let initial_history = InitialHistory::Resumed(ResumedHistory {
+  619 |             conversation_id: thread_id,
+  620 |             history,
+  621 |             rollout_path: stored_thread.rollout_path,
+  622 |         });
+  623 |         let parent_thread_id = stored_thread.parent_thread_id;
+  624 |         let multi_agent_version = state
+  625 |             .effective_multi_agent_version_for_spawn(
+  626 |                 &initial_history,
+  627 |                 Some(&session_source),
+  628 |                 parent_thread_id,
+  629 |                 /*forked_from_thread_id*/ None,
+  630 |                 &config,
+  631 |             )
+  632 |             .await;
+  633 |         let agent_max_threads = config.effective_agent_max_threads(multi_agent_version);
+  634 |         let mut reservation = self.state.reserve_spawn_slot(agent_max_threads)?;
+  635 |         let (session_source, agent_metadata) = match session_source {
+  636 |             SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+  637 |                 parent_thread_id,
+  638 |                 depth,
+  639 |                 agent_path,
+  640 |                 agent_role: _,
+  641 |                 agent_nickname: _,
+  642 |             }) => {
+  643 |                 let (resumed_agent_nickname, resumed_agent_role) =
+  644 |                     if let Some(state_db_ctx) = state_db_ctx.as_ref() {
+  645 |                         match state_db_ctx.get_thread(thread_id).await {
+  646 |                             Ok(Some(metadata)) => (metadata.agent_nickname, metadata.agent_role),
+  647 |                             Ok(None) | Err(_) => (None, None),
+  648 |                         }
+  649 |                     } else {
+  650 |                         (None, None)
+  651 |                     };
+  652 |                 self.prepare_thread_spawn(
+  653 |                     &mut reservation,
+  654 |                     &config,
+  655 |                     parent_thread_id,
+  656 |                     depth,
+  657 |                     agent_path,
+  658 |                     resumed_agent_role,
+  659 |                     resumed_agent_nickname,
+  660 |                 )?
+  661 |             }
+  662 |             other => (other, AgentMetadata::default()),
+  663 |         };
+  664 |         let notification_source = session_source.clone();
+  665 |         let inherited_shell_snapshot = self
+  666 |             .inherited_shell_snapshot_for_source(&state, Some(&session_source))
+  667 |             .await;
+  668 |         let inherited_exec_policy = self
+  669 |             .inherited_exec_policy_for_source(&state, Some(&session_source), &config)
+  670 |             .await;
+  671 | 
+  672 |         let resumed_thread = state
+  673 |             .resume_thread_with_history_with_source(ResumeThreadWithHistoryOptions {
+  674 |                 config: config.clone(),
+  675 |                 initial_history,
+  676 |                 agent_control: self.clone(),
+  677 |                 session_source,
+  678 |                 parent_thread_id,
+  679 |                 inherited_shell_snapshot,
+  680 |                 inherited_exec_policy,
+  681 |             })
+  682 |             .await?;
+  683 |         let mut agent_metadata = agent_metadata;
+  684 |         agent_metadata.agent_id = Some(resumed_thread.thread_id);
+  685 |         reservation.commit(agent_metadata.clone());
+  686 |         // Resumed threads are re-registered in-memory and need the same listener
+  687 |         // attachment path as freshly spawned threads.
+  688 |         state.notify_thread_created(resumed_thread.thread_id);
+  689 |         if multi_agent_version != MultiAgentVersion::V2 {
+  690 |             let child_reference = agent_metadata
+  691 |                 .agent_path
+  692 |                 .as_ref()
+  693 |                 .map(ToString::to_string)
+  694 |                 .unwrap_or_else(|| resumed_thread.thread_id.to_string());
+  695 |             self.maybe_start_completion_watcher(
+  696 |                 resumed_thread.thread_id,
+  697 |                 Some(notification_source.clone()),
+  698 |                 child_reference,
+  699 |                 agent_metadata.agent_path.clone(),
+  700 |             );
+  701 |         }
+  702 |         self.persist_thread_spawn_edge_for_source(
+  703 |             resumed_thread.thread.as_ref(),
+  704 |             resumed_thread.thread_id,
+  705 |             Some(&notification_source),
+  706 |         )
+  707 |         .await;
+  708 | 
+  709 |         Ok(resumed_thread.thread_id)
+  710 |     }
+  711 | 
+  712 |     /// Send rich user input items to an existing agent thread.
+  713 |     pub(crate) async fn send_input(
+  714 |         &self,
+  715 |         agent_id: ThreadId,
+  716 |         initial_operation: Op,
+  717 |     ) -> CodexResult<String> {
+  718 |         let last_task_message = render_input_preview(&initial_operation);
+  719 |         let state = self.upgrade()?;
+  720 |         let result = self
+  721 |             .handle_thread_request_result(
+  722 |                 agent_id,
+  723 |                 &state,
+  724 |                 state.send_op(agent_id, initial_operation).await,
+  725 |             )
+  726 |             .await;
+  727 |         if result.is_ok() {
+  728 |             self.state
+  729 |                 .update_last_task_message(agent_id, last_task_message);
+  730 |         }
+  731 |         result
+  732 |     }
+  733 | 
+  734 |     pub(crate) async fn send_inter_agent_communication(
+  735 |         &self,
+  736 |         agent_id: ThreadId,
+  737 |         communication: InterAgentCommunication,
+  738 |     ) -> CodexResult<String> {
+  739 |         let last_task_message = communication.content.clone();
+  740 |         let state = self.upgrade()?;
+  741 |         let result = self
+  742 |             .handle_thread_request_result(
+  743 |                 agent_id,
+  744 |                 &state,
+  745 |                 state
+  746 |                     .send_op(agent_id, Op::InterAgentCommunication { communication })
+  747 |                     .await,
+  748 |             )
+  749 |             .await;
+  750 |         if result.is_ok() {
+  751 |             self.state
+  752 |                 .update_last_task_message(agent_id, last_task_message);
+  753 |         }
+  754 |         result
+  755 |     }
+  756 | 
+  757 |     /// Interrupt the current task for an existing agent thread.
+  758 |     pub(crate) async fn interrupt_agent(&self, agent_id: ThreadId) -> CodexResult<String> {
+  759 |         let state = self.upgrade()?;
+  760 |         state.send_op(agent_id, Op::Interrupt).await
+  761 |     }
+  762 | 
+  763 |     async fn handle_thread_request_result(
+  764 |         &self,
+  765 |         agent_id: ThreadId,
+  766 |         state: &Arc<ThreadManagerState>,
+  767 |         result: CodexResult<String>,
+  768 |     ) -> CodexResult<String> {
+  769 |         if matches!(result, Err(CodexErr::InternalAgentDied)) {
+  770 |             let _ = state.remove_thread(&agent_id).await;
+  771 |             self.state.release_spawned_thread(agent_id);
+  772 |         }
+  773 |         result
+  774 |     }
+  775 | 
+  776 |     /// Submit a shutdown request for a live agent without marking it explicitly closed in
+  777 |     /// persisted spawn-edge state.
+  778 |     pub(crate) async fn shutdown_live_agent(&self, agent_id: ThreadId) -> CodexResult<String> {
+  779 |         let state = self.upgrade()?;
+  780 |         let result = if let Ok(thread) = state.get_thread(agent_id).await {
+  781 |             thread.codex.session.ensure_rollout_materialized().await;
+  782 |             thread.codex.session.flush_rollout().await?;
+  783 |             let result = if matches!(thread.agent_status().await, AgentStatus::Shutdown) {
+  784 |                 Ok(String::new())
+  785 |             } else {
+  786 |                 state.send_op(agent_id, Op::Shutdown {}).await
+  787 |             };
+  788 |             thread.wait_until_terminated().await;
+  789 |             result
+  790 |         } else {
+  791 |             state.send_op(agent_id, Op::Shutdown {}).await
+  792 |         };
+  793 |         let _ = state.remove_thread(&agent_id).await;
+  794 |         self.state.release_spawned_thread(agent_id);
+  795 |         result
+  796 |     }
+  797 | 
+  798 |     /// Mark `agent_id` as explicitly closed in persisted spawn-edge state, then shut down the
+  799 |     /// agent and any live descendants reached from the in-memory tree.
+  800 |     pub(crate) async fn close_agent(&self, agent_id: ThreadId) -> CodexResult<String> {
+  801 |         let state = self.upgrade()?;
+  802 |         let known_agent = self.state.agent_metadata_for_thread(agent_id).is_some();
+  803 |         match state.get_thread(agent_id).await {
+  804 |             Ok(thread) => {
+  805 |                 if let Some(state_db_ctx) = thread.state_db()
+  806 |                     && let Err(err) = state_db_ctx
+  807 |                         .set_thread_spawn_edge_status(
+  808 |                             agent_id,
+  809 |                             DirectionalThreadSpawnEdgeStatus::Closed,
+  810 |                         )
+  811 |                         .await
+  812 |                 {
+  813 |                     warn!("failed to persist thread-spawn edge status for {agent_id}: {err}");
+  814 |                 }
+  815 |             }
+  816 |             Err(CodexErr::ThreadNotFound(_)) if known_agent => {
+  817 |                 if let Some(state_db_ctx) = state.state_db()
+  818 |                     && let Err(err) = state_db_ctx
+  819 |                         .set_thread_spawn_edge_status(
+  820 |                             agent_id,
+  821 |                             DirectionalThreadSpawnEdgeStatus::Closed,
+  822 |                         )
+  823 |                         .await
+  824 |                 {
+  825 |                     return Err(CodexErr::Fatal(format!(
+  826 |                         "failed to persist stale thread-spawn edge status for {agent_id}: {err}"
+  827 |                     )));
+  828 |                 }
+  829 |             }
+  830 |             Err(CodexErr::ThreadNotFound(_)) => {}
+  831 |             Err(err) => {
+  832 |                 warn!("failed to inspect agent before close {agent_id}: {err}");
+  833 |             }
+  834 |         }
+  835 |         match Box::pin(self.shutdown_agent_tree(agent_id)).await {
+  836 |             Err(CodexErr::ThreadNotFound(_)) | Err(CodexErr::InternalAgentDied) if known_agent => {
+  837 |                 Ok(String::new())
+  838 |             }
+  839 |             result => result,
+  840 |         }
+  841 |     }
+  842 | 
+  843 |     /// Shut down `agent_id` and any live descendants reachable from the in-memory spawn tree.
+  844 |     async fn shutdown_agent_tree(&self, agent_id: ThreadId) -> CodexResult<String> {
+  845 |         let descendant_ids = self.live_thread_spawn_descendants(agent_id).await?;
+  846 |         let result = self.shutdown_live_agent(agent_id).await;
+  847 |         for descendant_id in descendant_ids {
+  848 |             match self.shutdown_live_agent(descendant_id).await {
+  849 |                 Ok(_) | Err(CodexErr::ThreadNotFound(_)) | Err(CodexErr::InternalAgentDied) => {}
+  850 |                 Err(err) => return Err(err),
+  851 |             }
+  852 |         }
+  853 |         result
+  854 |     }
+  855 | 
+  856 |     /// Fetch the last known status for `agent_id`, returning `NotFound` when unavailable.
+  857 |     pub(crate) async fn get_status(&self, agent_id: ThreadId) -> AgentStatus {
+  858 |         let Ok(state) = self.upgrade() else {
+  859 |             // No agent available if upgrade fails.
+  860 |             return AgentStatus::NotFound;
+  861 |         };
+  862 |         let Ok(thread) = state.get_thread(agent_id).await else {
+  863 |             return AgentStatus::NotFound;
+  864 |         };
+  865 |         thread.agent_status().await
+  866 |     }
+  867 | 
+  868 |     pub(crate) fn register_session_root(
+  869 |         &self,
+  870 |         current_thread_id: ThreadId,
+  871 |         current_parent_thread_id: Option<ThreadId>,
+  872 |     ) {
+  873 |         if current_parent_thread_id.is_none() {
+  874 |             self.state.register_root_thread(current_thread_id);
+  875 |         }
+  876 |     }
+  877 | 
+  878 |     pub(crate) fn get_agent_metadata(&self, agent_id: ThreadId) -> Option<AgentMetadata> {
+  879 |         self.state.agent_metadata_for_thread(agent_id)
+  880 |     }
+  881 | 
+  882 |     pub(crate) async fn list_live_agent_subtree_thread_ids(
+  883 |         &self,
+  884 |         agent_id: ThreadId,
+  885 |     ) -> CodexResult<Vec<ThreadId>> {
+  886 |         let mut thread_ids = vec![agent_id];
+  887 |         thread_ids.extend(self.live_thread_spawn_descendants(agent_id).await?);
+  888 |         Ok(thread_ids)
+  889 |     }
+  890 | 
+  891 |     pub(crate) async fn get_agent_config_snapshot(
+  892 |         &self,
+  893 |         agent_id: ThreadId,
+  894 |     ) -> Option<ThreadConfigSnapshot> {
+  895 |         let Ok(state) = self.upgrade() else {
+  896 |             return None;
+  897 |         };
+  898 |         let Ok(thread) = state.get_thread(agent_id).await else {
+  899 |             return None;
+  900 |         };
+  901 |         Some(thread.config_snapshot().await)
+  902 |     }
+  903 | 
+  904 |     pub(crate) async fn resolve_agent_reference(
+  905 |         &self,
+  906 |         _current_thread_id: ThreadId,
+  907 |         current_session_source: &SessionSource,
+  908 |         agent_reference: &str,
+  909 |     ) -> CodexResult<ThreadId> {
+  910 |         let current_agent_path = current_session_source
+  911 |             .get_agent_path()
+  912 |             .unwrap_or_else(AgentPath::root);
+  913 |         let agent_path = current_agent_path
+  914 |             .resolve(agent_reference)
+  915 |             .map_err(CodexErr::UnsupportedOperation)?;
+  916 |         if let Some(thread_id) = self.state.agent_id_for_path(&agent_path) {
+  917 |             return Ok(thread_id);
+  918 |         }
+  919 |         Err(CodexErr::UnsupportedOperation(format!(
+  920 |             "live agent path `{}` not found",
+  921 |             agent_path.as_str()
+  922 |         )))
+  923 |     }
+  924 | 
+  925 |     /// Subscribe to status updates for `agent_id`, yielding the latest value and changes.
+  926 |     pub(crate) async fn subscribe_status(
+  927 |         &self,
+  928 |         agent_id: ThreadId,
+  929 |     ) -> CodexResult<watch::Receiver<AgentStatus>> {
+  930 |         let state = self.upgrade()?;
+  931 |         let thread = state.get_thread(agent_id).await?;
+  932 |         Ok(thread.subscribe_status())
+  933 |     }
+  934 | 
+  935 |     pub(crate) async fn format_environment_context_subagents(
+  936 |         &self,
+  937 |         parent_thread_id: ThreadId,
+  938 |     ) -> String {
+  939 |         let Ok(agents) = self.open_thread_spawn_children(parent_thread_id).await else {
+  940 |             return String::new();
+  941 |         };
+  942 | 
+  943 |         agents
+  944 |             .into_iter()
+  945 |             .map(|(thread_id, metadata)| {
+  946 |                 let reference = metadata
+  947 |                     .agent_path
+  948 |                     .as_ref()
+  949 |                     .map(|agent_path| agent_path.name().to_string())
+  950 |                     .unwrap_or_else(|| thread_id.to_string());
+  951 |                 format_subagent_context_line(reference.as_str(), metadata.agent_nickname.as_deref())
+  952 |             })
+  953 |             .collect::<Vec<_>>()
+  954 |             .join("\n")
+  955 |     }
+  956 | 
+  957 |     pub(crate) async fn list_agents(
+  958 |         &self,
+  959 |         current_session_source: &SessionSource,
+  960 |         path_prefix: Option<&str>,
+  961 |     ) -> CodexResult<Vec<ListedAgent>> {
+  962 |         let state = self.upgrade()?;
+  963 |         let resolved_prefix = path_prefix
+  964 |             .map(|prefix| {
+  965 |                 current_session_source
+  966 |                     .get_agent_path()
+  967 |                     .unwrap_or_else(AgentPath::root)
+  968 |                     .resolve(prefix)
+  969 |                     .map_err(CodexErr::UnsupportedOperation)
+  970 |             })
+  971 |             .transpose()?;
+  972 | 
+  973 |         let mut live_agents = self.state.live_agents();
+  974 |         live_agents.sort_by(|left, right| {
+  975 |             left.agent_path
+  976 |                 .as_deref()
+  977 |                 .unwrap_or_default()
+  978 |                 .cmp(right.agent_path.as_deref().unwrap_or_default())
+  979 |                 .then_with(|| {
+  980 |                     left.agent_id
+  981 |                         .map(|id| id.to_string())
+  982 |                         .unwrap_or_default()
+  983 |                         .cmp(&right.agent_id.map(|id| id.to_string()).unwrap_or_default())
+  984 |                 })
+  985 |         });
+  986 | 
+  987 |         let root_path = AgentPath::root();
+  988 |         let mut agents = Vec::with_capacity(live_agents.len().saturating_add(1));
+  989 |         if resolved_prefix
+  990 |             .as_ref()
+  991 |             .is_none_or(|prefix| agent_matches_prefix(Some(&root_path), prefix))
+  992 |             && let Some(root_thread_id) = self.state.agent_id_for_path(&root_path)
+  993 |             && let Ok(root_thread) = state.get_thread(root_thread_id).await
+  994 |         {
+  995 |             agents.push(ListedAgent {
+  996 |                 agent_name: root_path.to_string(),
+  997 |                 agent_status: root_thread.agent_status().await,
+  998 |                 last_task_message: Some(ROOT_LAST_TASK_MESSAGE.to_string()),
+  999 |             });
+ 1000 |         }
+ 1001 | 
+ 1002 |         for metadata in live_agents {
+ 1003 |             let Some(thread_id) = metadata.agent_id else {
+ 1004 |                 continue;
+ 1005 |             };
+ 1006 |             if resolved_prefix
+ 1007 |                 .as_ref()
+ 1008 |                 .is_some_and(|prefix| !agent_matches_prefix(metadata.agent_path.as_ref(), prefix))
+ 1009 |             {
+ 1010 |                 continue;
+ 1011 |             }
+ 1012 | 
+ 1013 |             let Ok(thread) = state.get_thread(thread_id).await else {
+ 1014 |                 continue;
+ 1015 |             };
+ 1016 |             let agent_name = metadata
+ 1017 |                 .agent_path
+ 1018 |                 .as_ref()
+ 1019 |                 .map(ToString::to_string)
+ 1020 |                 .unwrap_or_else(|| thread_id.to_string());
+ 1021 |             let last_task_message = metadata.last_task_message.clone();
+ 1022 |             agents.push(ListedAgent {
+ 1023 |                 agent_name,
+ 1024 |                 agent_status: thread.agent_status().await,
+ 1025 |                 last_task_message,
+ 1026 |             });
+ 1027 |         }
+ 1028 | 
+ 1029 |         Ok(agents)
+ 1030 |     }
+ 1031 | 
+ 1032 |     /// Starts a detached watcher for sub-agents spawned from another thread.
+ 1033 |     ///
+ 1034 |     /// This is only enabled for `SubAgentSource::ThreadSpawn`, where a parent thread exists and
+ 1035 |     /// can receive completion notifications.
+ 1036 |     fn maybe_start_completion_watcher(
+ 1037 |         &self,
+ 1038 |         child_thread_id: ThreadId,
+ 1039 |         session_source: Option<SessionSource>,
+ 1040 |         child_reference: String,
+ 1041 |         child_agent_path: Option<AgentPath>,
+ 1042 |     ) {
+ 1043 |         let Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+ 1044 |             parent_thread_id, ..
+ 1045 |         })) = session_source
+ 1046 |         else {
+ 1047 |             return;
+ 1048 |         };
+ 1049 |         let control = self.clone();
+ 1050 |         tokio::spawn(async move {
+ 1051 |             let status = match control.subscribe_status(child_thread_id).await {
+ 1052 |                 Ok(mut status_rx) => {
+ 1053 |                     let mut status = status_rx.borrow().clone();
+ 1054 |                     while !is_final(&status) {
+ 1055 |                         if status_rx.changed().await.is_err() {
+ 1056 |                             status = control.get_status(child_thread_id).await;
+ 1057 |                             break;
+ 1058 |                         }
+ 1059 |                         status = status_rx.borrow().clone();
+ 1060 |                     }
+ 1061 |                     status
+ 1062 |                 }
+ 1063 |                 Err(_) => control.get_status(child_thread_id).await,
+ 1064 |             };
+ 1065 |             if !is_final(&status) {
+ 1066 |                 return;
+ 1067 |             }
+ 1068 | 
+ 1069 |             let Ok(state) = control.upgrade() else {
+ 1070 |                 return;
+ 1071 |             };
+ 1072 |             let child_thread = state.get_thread(child_thread_id).await.ok();
+ 1073 |             let message = format_subagent_notification_message(child_reference.as_str(), &status);
+ 1074 |             let child_uses_multi_agent_v2 = match child_thread.as_ref() {
+ 1075 |                 Some(child_thread) => {
+ 1076 |                     child_thread.multi_agent_version() == Some(MultiAgentVersion::V2)
+ 1077 |                 }
+ 1078 |                 None => true,
+ 1079 |             };
+ 1080 |             if child_agent_path.is_some() && child_uses_multi_agent_v2 {
+ 1081 |                 let Some(child_agent_path) = child_agent_path.clone() else {
+ 1082 |                     return;
+ 1083 |                 };
+ 1084 |                 let Some(parent_agent_path) = child_agent_path
+ 1085 |                     .as_str()
+ 1086 |                     .rsplit_once('/')
+ 1087 |                     .and_then(|(parent, _)| AgentPath::try_from(parent).ok())
+ 1088 |                 else {
+ 1089 |                     return;
+ 1090 |                 };
+ 1091 |                 let communication = InterAgentCommunication::new(
+ 1092 |                     child_agent_path,
+ 1093 |                     parent_agent_path,
+ 1094 |                     Vec::new(),
+ 1095 |                     message,
+ 1096 |                     /*trigger_turn*/ false,
+ 1097 |                 );
+ 1098 |                 let _ = control
+ 1099 |                     .send_inter_agent_communication(parent_thread_id, communication)
+ 1100 |                     .await;
+ 1101 |                 return;
+ 1102 |             }
+ 1103 |             let Ok(parent_thread) = state.get_thread(parent_thread_id).await else {
+ 1104 |                 return;
+ 1105 |             };
+ 1106 |             parent_thread
+ 1107 |                 .inject_user_message_without_turn(message)
+ 1108 |                 .await;
+ 1109 |         });
+ 1110 |     }
+ 1111 | 
+ 1112 |     #[allow(clippy::too_many_arguments)]
+ 1113 |     fn prepare_thread_spawn(
+ 1114 |         &self,
+ 1115 |         reservation: &mut crate::agent::registry::SpawnReservation,
+ 1116 |         config: &Config,
+ 1117 |         parent_thread_id: ThreadId,
+ 1118 |         depth: i32,
+ 1119 |         agent_path: Option<AgentPath>,
+ 1120 |         agent_role: Option<String>,
+ 1121 |         preferred_agent_nickname: Option<String>,
+ 1122 |     ) -> CodexResult<(SessionSource, AgentMetadata)> {
+ 1123 |         if depth == 1 {
+ 1124 |             self.state.register_root_thread(parent_thread_id);
+ 1125 |         }
+ 1126 |         if let Some(agent_path) = agent_path.as_ref() {
+ 1127 |             reservation.reserve_agent_path(agent_path)?;
+ 1128 |         }
+ 1129 |         let candidate_names = agent_nickname_candidates(config, agent_role.as_deref());
+ 1130 |         let candidate_name_refs: Vec<&str> = candidate_names.iter().map(String::as_str).collect();
+ 1131 |         let agent_nickname = Some(reservation.reserve_agent_nickname_with_preference(
+ 1132 |             &candidate_name_refs,
+ 1133 |             preferred_agent_nickname.as_deref(),
+ 1134 |         )?);
+ 1135 |         let session_source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+ 1136 |             parent_thread_id,
+ 1137 |             depth,
+ 1138 |             agent_path: agent_path.clone(),
+ 1139 |             agent_nickname: agent_nickname.clone(),
+ 1140 |             agent_role: agent_role.clone(),
+ 1141 |         });
+ 1142 |         let agent_metadata = AgentMetadata {
+ 1143 |             agent_id: None,
+ 1144 |             agent_path,
+ 1145 |             agent_nickname,
+ 1146 |             agent_role,
+ 1147 |             last_task_message: None,
+ 1148 |         };
+ 1149 |         Ok((session_source, agent_metadata))
+ 1150 |     }
+ 1151 | 
+ 1152 |     fn upgrade(&self) -> CodexResult<Arc<ThreadManagerState>> {
+ 1153 |         self.manager
+ 1154 |             .upgrade()
+ 1155 |             .ok_or_else(|| CodexErr::UnsupportedOperation("thread manager dropped".to_string()))
+ 1156 |     }
+ 1157 | 
+ 1158 |     async fn inherited_shell_snapshot_for_source(
+ 1159 |         &self,
+ 1160 |         state: &Arc<ThreadManagerState>,
+ 1161 |         session_source: Option<&SessionSource>,
+ 1162 |     ) -> Option<Arc<ShellSnapshot>> {
+ 1163 |         let Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+ 1164 |             parent_thread_id, ..
+ 1165 |         })) = session_source
+ 1166 |         else {
+ 1167 |             return None;
+ 1168 |         };
+ 1169 | 
+ 1170 |         let parent_thread = state.get_thread(*parent_thread_id).await.ok()?;
+ 1171 |         parent_thread.codex.session.user_shell().shell_snapshot()
+ 1172 |     }
+ 1173 | 
+ 1174 |     async fn inherited_exec_policy_for_source(
+ 1175 |         &self,
+ 1176 |         state: &Arc<ThreadManagerState>,
+ 1177 |         session_source: Option<&SessionSource>,
+ 1178 |         child_config: &Config,
+ 1179 |     ) -> Option<Arc<crate::exec_policy::ExecPolicyManager>> {
+ 1180 |         let Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+ 1181 |             parent_thread_id, ..
+ 1182 |         })) = session_source
+ 1183 |         else {
+ 1184 |             return None;
+ 1185 |         };
+ 1186 | 
+ 1187 |         let parent_thread = state.get_thread(*parent_thread_id).await.ok()?;
+ 1188 |         let parent_config = parent_thread.codex.session.get_config().await;
+ 1189 |         if !crate::exec_policy::child_uses_parent_exec_policy(&parent_config, child_config) {
+ 1190 |             return None;
+ 1191 |         }
+ 1192 | 
+ 1193 |         Some(Arc::clone(
+ 1194 |             &parent_thread.codex.session.services.exec_policy,
+ 1195 |         ))
+ 1196 |     }
+ 1197 | 
+ 1198 |     async fn open_thread_spawn_children(
+ 1199 |         &self,
+ 1200 |         parent_thread_id: ThreadId,
+ 1201 |     ) -> CodexResult<Vec<(ThreadId, AgentMetadata)>> {
+ 1202 |         let mut children_by_parent = self.live_thread_spawn_children().await?;
+ 1203 |         Ok(children_by_parent
+ 1204 |             .remove(&parent_thread_id)
+ 1205 |             .unwrap_or_default())
+ 1206 |     }
+ 1207 | 
+ 1208 |     async fn live_thread_spawn_children(
+ 1209 |         &self,
+ 1210 |     ) -> CodexResult<HashMap<ThreadId, Vec<(ThreadId, AgentMetadata)>>> {
+ 1211 |         let state = self.upgrade()?;
+ 1212 |         let mut children_by_parent = HashMap::<ThreadId, Vec<(ThreadId, AgentMetadata)>>::new();
+ 1213 | 
+ 1214 |         for (parent_thread_id, child_thread_id) in state.list_live_thread_spawn_edges().await {
+ 1215 |             children_by_parent
+ 1216 |                 .entry(parent_thread_id)
+ 1217 |                 .or_default()
+ 1218 |                 .push((
+ 1219 |                     child_thread_id,
+ 1220 |                     self.state
+ 1221 |                         .agent_metadata_for_thread(child_thread_id)
+ 1222 |                         .unwrap_or(AgentMetadata {
+ 1223 |                             agent_id: Some(child_thread_id),
+ 1224 |                             ..Default::default()
+ 1225 |                         }),
+ 1226 |                 ));
+ 1227 |         }
+ 1228 | 
+ 1229 |         for children in children_by_parent.values_mut() {
+ 1230 |             children.sort_by(|left, right| {
+ 1231 |                 left.1
+ 1232 |                     .agent_path
+ 1233 |                     .as_deref()
+ 1234 |                     .unwrap_or_default()
+ 1235 |                     .cmp(right.1.agent_path.as_deref().unwrap_or_default())
+ 1236 |                     .then_with(|| left.0.to_string().cmp(&right.0.to_string()))
+ 1237 |             });
+ 1238 |         }
+ 1239 | 
+ 1240 |         Ok(children_by_parent)
+ 1241 |     }
+ 1242 | 
+ 1243 |     async fn persist_thread_spawn_edge_for_source(
+ 1244 |         &self,
+ 1245 |         thread: &crate::CodexThread,
+ 1246 |         child_thread_id: ThreadId,
+ 1247 |         session_source: Option<&SessionSource>,
+ 1248 |     ) {
+ 1249 |         let Some(parent_thread_id) = session_source.and_then(SessionSource::parent_thread_id)
+ 1250 |         else {
+ 1251 |             return;
+ 1252 |         };
+ 1253 |         let Some(state_db_ctx) = thread.state_db() else {
+ 1254 |             return;
+ 1255 |         };
+ 1256 |         if let Err(err) = state_db_ctx
+ 1257 |             .upsert_thread_spawn_edge(
+ 1258 |                 parent_thread_id,
+ 1259 |                 child_thread_id,
+ 1260 |                 DirectionalThreadSpawnEdgeStatus::Open,
+ 1261 |             )
+ 1262 |             .await
+ 1263 |         {
+ 1264 |             warn!("failed to persist thread-spawn edge: {err}");
+ 1265 |         }
+ 1266 |     }
+ 1267 | 
+ 1268 |     async fn live_thread_spawn_descendants(
+ 1269 |         &self,
+ 1270 |         root_thread_id: ThreadId,
+ 1271 |     ) -> CodexResult<Vec<ThreadId>> {
+ 1272 |         let mut children_by_parent = self.live_thread_spawn_children().await?;
+ 1273 |         let mut descendants = Vec::new();
+ 1274 |         let mut stack = children_by_parent
+ 1275 |             .remove(&root_thread_id)
+ 1276 |             .unwrap_or_default()
+ 1277 |             .into_iter()
+ 1278 |             .map(|(child_thread_id, _)| child_thread_id)
+ 1279 |             .rev()
+ 1280 |             .collect::<Vec<_>>();
+ 1281 | 
+ 1282 |         while let Some(thread_id) = stack.pop() {
+ 1283 |             descendants.push(thread_id);
+ 1284 |             if let Some(children) = children_by_parent.remove(&thread_id) {
+ 1285 |                 for (child_thread_id, _) in children.into_iter().rev() {
+ 1286 |                     stack.push(child_thread_id);
+ 1287 |                 }
+ 1288 |             }
+ 1289 |         }
+ 1290 | 
+ 1291 |         Ok(descendants)
+ 1292 |     }
+ 1293 | }
+ 1294 | 
+ 1295 | fn agent_matches_prefix(agent_path: Option<&AgentPath>, prefix: &AgentPath) -> bool {
+ 1296 |     if prefix.is_root() {
+ 1297 |         return true;
+ 1298 |     }
+ 1299 | 
+ 1300 |     agent_path.is_some_and(|agent_path| {
+ 1301 |         agent_path == prefix
+ 1302 |             || agent_path
+ 1303 |                 .as_str()
+ 1304 |                 .strip_prefix(prefix.as_str())
+ 1305 |                 .is_some_and(|suffix| suffix.starts_with('/'))
+ 1306 |     })
+ 1307 | }
+ 1308 | 
+ 1309 | pub(crate) fn render_input_preview(initial_operation: &Op) -> String {
+ 1310 |     match initial_operation {
+ 1311 |         Op::UserInput { items, .. } => items
+ 1312 |             .iter()
+ 1313 |             .map(|item| match item {
+ 1314 |                 UserInput::Text { text, .. } => text.clone(),
+ 1315 |                 UserInput::Image { .. } => "[image]".to_string(),
+ 1316 |                 UserInput::LocalImage { path, .. } => {
+ 1317 |                     format!("[local_image:{}]", path.display())
+ 1318 |                 }
+ 1319 |                 UserInput::Skill { name, path, .. } => {
+ 1320 |                     format!("[skill:${name}]({})", path.display())
+ 1321 |                 }
+ 1322 |                 UserInput::Mention { name, path, .. } => format!("[mention:${name}]({path})"),
+ 1323 |                 _ => "[input]".to_string(),
+ 1324 |             })
+ 1325 |             .collect::<Vec<_>>()
+ 1326 |             .join("\n"),
+ 1327 |         Op::InterAgentCommunication { communication } => communication.content.clone(),
+ 1328 |         _ => String::new(),
+ 1329 |     }
+ 1330 | }
+ 1331 | 
+ 1332 | fn thread_spawn_depth(session_source: &SessionSource) -> Option<i32> {
+ 1333 |     match session_source {
+ 1334 |         SessionSource::SubAgent(SubAgentSource::ThreadSpawn { depth, .. }) => Some(*depth),
+ 1335 |         _ => None,
+ 1336 |     }
+ 1337 | }
+ 1338 | #[cfg(test)]
+ 1339 | #[path = "control_tests.rs"]
+ 1340 | mod tests;
+```
+
+### File: `codex-rs/core/src/tools/handlers/agent_jobs.rs` (at a44923c056af)
+```
+    1 | use crate::agent::control::SpawnAgentOptions;
+    2 | use crate::agent::status::is_final;
+    3 | use crate::config::Config;
+    4 | use crate::function_tool::FunctionCallError;
+    5 | use crate::session::session::Session;
+    6 | use crate::session::turn_context::TurnContext;
+    7 | use crate::tools::handlers::multi_agents::build_agent_spawn_config;
+    8 | use crate::tools::handlers::parse_arguments;
+    9 | use codex_protocol::ThreadId;
+   10 | use codex_protocol::error::CodexErr;
+   11 | use codex_protocol::protocol::AgentStatus;
+   12 | use codex_protocol::protocol::MultiAgentVersion;
+   13 | use codex_protocol::protocol::SessionSource;
+   14 | use codex_protocol::protocol::SubAgentSource;
+   15 | use codex_protocol::user_input::UserInput;
+   16 | use codex_utils_absolute_path::AbsolutePathBuf;
+   17 | use futures::StreamExt;
+   18 | use futures::stream::FuturesUnordered;
+   19 | use serde::Deserialize;
+   20 | use serde::Serialize;
+   21 | use serde_json::Value;
+   22 | use std::collections::HashMap;
+   23 | use std::collections::HashSet;
+   24 | use std::path::PathBuf;
+   25 | use std::sync::Arc;
+   26 | use tokio::sync::watch::Receiver;
+   27 | use tokio::time::Duration;
+   28 | use tokio::time::Instant;
+   29 | use tokio::time::timeout;
+   30 | use uuid::Uuid;
+   31 | 
+   32 | mod report_agent_job_result;
+   33 | mod spawn_agents_on_csv;
+   34 | 
+   35 | pub use report_agent_job_result::ReportAgentJobResultHandler;
+   36 | pub use spawn_agents_on_csv::SpawnAgentsOnCsvHandler;
+   37 | 
+   38 | const DEFAULT_AGENT_JOB_CONCURRENCY: usize = 16;
+   39 | const MAX_AGENT_JOB_CONCURRENCY: usize = 64;
+   40 | const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(250);
+   41 | const DEFAULT_AGENT_JOB_ITEM_TIMEOUT: Duration = Duration::from_secs(60 * 30);
+   42 | 
+   43 | #[derive(Debug, Deserialize)]
+   44 | struct SpawnAgentsOnCsvArgs {
+   45 |     csv_path: String,
+   46 |     instruction: String,
+   47 |     id_column: Option<String>,
+   48 |     output_csv_path: Option<String>,
+   49 |     output_schema: Option<Value>,
+   50 |     max_concurrency: Option<usize>,
+   51 |     max_workers: Option<usize>,
+   52 |     max_runtime_seconds: Option<u64>,
+   53 | }
+   54 | 
+   55 | #[derive(Debug, Deserialize)]
+   56 | struct ReportAgentJobResultArgs {
+   57 |     job_id: String,
+   58 |     item_id: String,
+   59 |     result: Value,
+   60 |     stop: Option<bool>,
+   61 | }
+   62 | 
+   63 | #[derive(Debug, Serialize)]
+   64 | struct SpawnAgentsOnCsvResult {
+   65 |     job_id: String,
+   66 |     status: String,
+   67 |     output_csv_path: String,
+   68 |     total_items: usize,
+   69 |     completed_items: usize,
+   70 |     failed_items: usize,
+   71 |     job_error: Option<String>,
+   72 |     failed_item_errors: Option<Vec<AgentJobFailureSummary>>,
+   73 | }
+   74 | 
+   75 | #[derive(Debug, Serialize)]
+   76 | struct AgentJobFailureSummary {
+   77 |     item_id: String,
+   78 |     source_id: Option<String>,
+   79 |     last_error: String,
+   80 | }
+   81 | 
+   82 | #[derive(Debug, Serialize)]
+   83 | struct ReportAgentJobResultToolResult {
+   84 |     accepted: bool,
+   85 | }
+   86 | 
+   87 | #[derive(Debug, Clone)]
+   88 | struct JobRunnerOptions {
+   89 |     max_concurrency: usize,
+   90 |     spawn_config: Config,
+   91 | }
+   92 | 
+   93 | #[derive(Debug, Clone)]
+   94 | struct ActiveJobItem {
+   95 |     item_id: String,
+   96 |     started_at: Instant,
+   97 |     status_rx: Option<Receiver<AgentStatus>>,
+   98 | }
+   99 | 
+  100 | fn required_state_db(
+  101 |     session: &Arc<Session>,
+  102 | ) -> Result<Arc<codex_state::StateRuntime>, FunctionCallError> {
+  103 |     session.state_db().ok_or_else(|| {
+  104 |         FunctionCallError::Fatal("sqlite state db is unavailable for this session".to_string())
+  105 |     })
+  106 | }
+  107 | 
+  108 | async fn build_runner_options(
+  109 |     session: &Arc<Session>,
+  110 |     turn: &Arc<TurnContext>,
+  111 |     requested_concurrency: Option<usize>,
+  112 | ) -> Result<JobRunnerOptions, FunctionCallError> {
+  113 |     let multi_agent_version = turn.multi_agent_version;
+  114 |     if multi_agent_version == MultiAgentVersion::Disabled {
+  115 |         return Err(FunctionCallError::RespondToModel(
+  116 |             "multi-agent runtime is disabled; this session cannot spawn workers".to_string(),
+  117 |         ));
+  118 |     }
+  119 |     let agent_max_threads = turn.config.effective_agent_max_threads(multi_agent_version);
+  120 |     if agent_max_threads == Some(0) {
+  121 |         return Err(FunctionCallError::RespondToModel(
+  122 |             "agent thread limit reached; this session cannot spawn more subagents".to_string(),
+  123 |         ));
+  124 |     }
+  125 |     let max_concurrency = normalize_concurrency(requested_concurrency, agent_max_threads);
+  126 |     let base_instructions = session.get_base_instructions().await;
+  127 |     let spawn_config = build_agent_spawn_config(&base_instructions, turn.as_ref())?;
+  128 |     Ok(JobRunnerOptions {
+  129 |         max_concurrency,
+  130 |         spawn_config,
+  131 |     })
+  132 | }
+  133 | 
+  134 | fn normalize_concurrency(requested: Option<usize>, max_threads: Option<usize>) -> usize {
+  135 |     let requested = requested.unwrap_or(DEFAULT_AGENT_JOB_CONCURRENCY).max(1);
+  136 |     let requested = requested.min(MAX_AGENT_JOB_CONCURRENCY);
+  137 |     if let Some(max_threads) = max_threads {
+  138 |         requested.min(max_threads.max(1))
+  139 |     } else {
+  140 |         requested
+  141 |     }
+  142 | }
+  143 | 
+  144 | fn normalize_max_runtime_seconds(requested: Option<u64>) -> Result<Option<u64>, FunctionCallError> {
+  145 |     let Some(requested) = requested else {
+  146 |         return Ok(None);
+  147 |     };
+  148 |     if requested == 0 {
+  149 |         return Err(FunctionCallError::RespondToModel(
+  150 |             "max_runtime_seconds must be >= 1".to_string(),
+  151 |         ));
+  152 |     }
+  153 |     Ok(Some(requested))
+  154 | }
+  155 | 
+  156 | async fn run_agent_job_loop(
+  157 |     session: Arc<Session>,
+  158 |     turn: Arc<TurnContext>,
+  159 |     db: Arc<codex_state::StateRuntime>,
+  160 |     job_id: String,
+  161 |     options: JobRunnerOptions,
+  162 | ) -> anyhow::Result<()> {
+  163 |     let job = db
+  164 |         .get_agent_job(job_id.as_str())
+  165 |         .await?
+  166 |         .ok_or_else(|| anyhow::anyhow!("agent job {job_id} was not found"))?;
+  167 |     let runtime_timeout = job_runtime_timeout(&job);
+  168 |     let mut active_items: HashMap<ThreadId, ActiveJobItem> = HashMap::new();
+  169 |     recover_running_items(
+  170 |         session.clone(),
+  171 |         db.clone(),
+  172 |         job_id.as_str(),
+  173 |         &mut active_items,
+  174 |         runtime_timeout,
+  175 |     )
+  176 |     .await?;
+  177 | 
+  178 |     let mut cancel_requested = db.is_agent_job_cancelled(job_id.as_str()).await?;
+  179 |     loop {
+  180 |         let mut progressed = false;
+  181 | 
+  182 |         if !cancel_requested && db.is_agent_job_cancelled(job_id.as_str()).await? {
+  183 |             cancel_requested = true;
+  184 |         }
+  185 | 
+  186 |         if !cancel_requested && active_items.len() < options.max_concurrency {
+  187 |             let slots = options.max_concurrency - active_items.len();
+  188 |             let pending_items = db
+  189 |                 .list_agent_job_items(
+  190 |                     job_id.as_str(),
+  191 |                     Some(codex_state::AgentJobItemStatus::Pending),
+  192 |                     Some(slots),
+  193 |                 )
+  194 |                 .await?;
+  195 |             for item in pending_items {
+  196 |                 let prompt = build_worker_prompt(&job, &item)?;
+  197 |                 let items = vec![UserInput::Text {
+  198 |                     text: prompt,
+  199 |                     text_elements: Vec::new(),
+  200 |                 }];
+  201 |                 let thread_id = match session
+  202 |                     .services
+  203 |                     .agent_control
+  204 |                     .spawn_agent_with_metadata(
+  205 |                         options.spawn_config.clone(),
+  206 |                         items.into(),
+  207 |                         Some(SessionSource::SubAgent(SubAgentSource::Other(format!(
+  208 |                             "agent_job:{job_id}"
+  209 |                         )))),
+  210 |                         SpawnAgentOptions {
+  211 |                             parent_thread_id: Some(session.thread_id),
+  212 |                             environments: Some(turn.environments.to_selections()),
+  213 |                             ..Default::default()
+  214 |                         },
+  215 |                     )
+  216 |                     .await
+  217 |                 {
+  218 |                     Ok(spawned_agent) => spawned_agent.thread_id,
+  219 |                     Err(CodexErr::AgentLimitReached { .. }) => {
+  220 |                         db.mark_agent_job_item_pending(
+  221 |                             job_id.as_str(),
+  222 |                             item.item_id.as_str(),
+  223 |                             /*error_message*/ None,
+  224 |                         )
+  225 |                         .await?;
+  226 |                         break;
+  227 |                     }
+  228 |                     Err(err) => {
+  229 |                         let error_message = format!("failed to spawn worker: {err}");
+  230 |                         db.mark_agent_job_item_failed(
+  231 |                             job_id.as_str(),
+  232 |                             item.item_id.as_str(),
+  233 |                             error_message.as_str(),
+  234 |                         )
+  235 |                         .await?;
+  236 |                         progressed = true;
+  237 |                         continue;
+  238 |                     }
+  239 |                 };
+  240 |                 let assigned = db
+  241 |                     .mark_agent_job_item_running_with_thread(
+  242 |                         job_id.as_str(),
+  243 |                         item.item_id.as_str(),
+  244 |                         thread_id.to_string().as_str(),
+  245 |                     )
+  246 |                     .await?;
+  247 |                 if !assigned {
+  248 |                     let _ = session
+  249 |                         .services
+  250 |                         .agent_control
+  251 |                         .shutdown_live_agent(thread_id)
+  252 |                         .await;
+  253 |                     continue;
+  254 |                 }
+  255 |                 active_items.insert(
+  256 |                     thread_id,
+  257 |                     ActiveJobItem {
+  258 |                         item_id: item.item_id.clone(),
+  259 |                         started_at: Instant::now(),
+  260 |                         status_rx: session
+  261 |                             .services
+  262 |                             .agent_control
+  263 |                             .subscribe_status(thread_id)
+  264 |                             .await
+  265 |                             .ok(),
+  266 |                     },
+  267 |                 );
+  268 |                 progressed = true;
+  269 |             }
+  270 |         }
+  271 | 
+  272 |         if reap_stale_active_items(
+  273 |             session.clone(),
+  274 |             db.clone(),
+  275 |             job_id.as_str(),
+  276 |             &mut active_items,
+  277 |             runtime_timeout,
+  278 |         )
+  279 |         .await?
+  280 |         {
+  281 |             progressed = true;
+  282 |         }
+  283 | 
+  284 |         let finished = find_finished_threads(session.clone(), &active_items).await;
+  285 |         if finished.is_empty() {
+  286 |             let progress = db.get_agent_job_progress(job_id.as_str()).await?;
+  287 |             if cancel_requested {
+  288 |                 if progress.running_items == 0 && active_items.is_empty() {
+  289 |                     break;
+  290 |                 }
+  291 |             } else if progress.pending_items == 0
+  292 |                 && progress.running_items == 0
+  293 |                 && active_items.is_empty()
+  294 |             {
+  295 |                 break;
+  296 |             }
+  297 |             if !progressed {
+  298 |                 wait_for_status_change(&active_items).await;
+  299 |             }
+  300 |             continue;
+  301 |         }
+  302 | 
+  303 |         for (thread_id, item_id) in finished {
+  304 |             finalize_finished_item(
+  305 |                 session.clone(),
+  306 |                 db.clone(),
+  307 |                 job_id.as_str(),
+  308 |                 item_id.as_str(),
+  309 |                 thread_id,
+  310 |             )
+  311 |             .await?;
+  312 |             active_items.remove(&thread_id);
+  313 |         }
+  314 |     }
+  315 | 
+  316 |     if let Err(err) = export_job_csv_snapshot(db.clone(), &job).await {
+  317 |         let message = format!("auto-export failed: {err}");
+  318 |         db.mark_agent_job_failed(job_id.as_str(), message.as_str())
+  319 |             .await?;
+  320 |         return Ok(());
+  321 |     }
+  322 |     let cancelled = cancel_requested || db.is_agent_job_cancelled(job_id.as_str()).await?;
+  323 |     if cancelled {
+  324 |         return Ok(());
+  325 |     }
+  326 |     db.mark_agent_job_completed(job_id.as_str()).await?;
+  327 |     Ok(())
+  328 | }
+  329 | 
+  330 | async fn export_job_csv_snapshot(
+  331 |     db: Arc<codex_state::StateRuntime>,
+  332 |     job: &codex_state::AgentJob,
+  333 | ) -> anyhow::Result<()> {
+  334 |     let items = db
+  335 |         .list_agent_job_items(job.id.as_str(), /*status*/ None, /*limit*/ None)
+  336 |         .await?;
+  337 |     let csv_content = render_job_csv(job.input_headers.as_slice(), items.as_slice())
+  338 |         .map_err(|err| anyhow::anyhow!("failed to render job csv for auto-export: {err}"))?;
+  339 |     let output_path = PathBuf::from(job.output_csv_path.clone());
+  340 |     if let Some(parent) = output_path.parent() {
+  341 |         tokio::fs::create_dir_all(parent).await?;
+  342 |     }
+  343 |     tokio::fs::write(&output_path, csv_content).await?;
+  344 |     Ok(())
+  345 | }
+  346 | 
+  347 | async fn recover_running_items(
+  348 |     session: Arc<Session>,
+  349 |     db: Arc<codex_state::StateRuntime>,
+  350 |     job_id: &str,
+  351 |     active_items: &mut HashMap<ThreadId, ActiveJobItem>,
+  352 |     runtime_timeout: Duration,
+  353 | ) -> anyhow::Result<()> {
+  354 |     let running_items = db
+  355 |         .list_agent_job_items(
+  356 |             job_id,
+  357 |             Some(codex_state::AgentJobItemStatus::Running),
+  358 |             /*limit*/ None,
+  359 |         )
+  360 |         .await?;
+  361 |     for item in running_items {
+  362 |         if is_item_stale(&item, runtime_timeout) {
+  363 |             let error_message = format!("worker exceeded max runtime of {runtime_timeout:?}");
+  364 |             db.mark_agent_job_item_failed(job_id, item.item_id.as_str(), error_message.as_str())
+  365 |                 .await?;
+  366 |             if let Some(assigned_thread_id) = item.assigned_thread_id.as_ref()
+  367 |                 && let Ok(thread_id) = ThreadId::from_string(assigned_thread_id.as_str())
+  368 |             {
+  369 |                 let _ = session
+  370 |                     .services
+  371 |                     .agent_control
+  372 |                     .shutdown_live_agent(thread_id)
+  373 |                     .await;
+  374 |             }
+  375 |             continue;
+  376 |         }
+  377 |         let Some(assigned_thread_id) = item.assigned_thread_id.clone() else {
+  378 |             db.mark_agent_job_item_failed(
+  379 |                 job_id,
+  380 |                 item.item_id.as_str(),
+  381 |                 "running item is missing assigned_thread_id",
+  382 |             )
+  383 |             .await?;
+  384 |             continue;
+  385 |         };
+  386 |         let thread_id = match ThreadId::from_string(assigned_thread_id.as_str()) {
+  387 |             Ok(thread_id) => thread_id,
+  388 |             Err(err) => {
+  389 |                 let error_message = format!("invalid assigned_thread_id: {err:?}");
+  390 |                 db.mark_agent_job_item_failed(
+  391 |                     job_id,
+  392 |                     item.item_id.as_str(),
+  393 |                     error_message.as_str(),
+  394 |                 )
+  395 |                 .await?;
+  396 |                 continue;
+  397 |             }
+  398 |         };
+  399 |         if is_final(&session.services.agent_control.get_status(thread_id).await) {
+  400 |             finalize_finished_item(
+  401 |                 session.clone(),
+  402 |                 db.clone(),
+  403 |                 job_id,
+  404 |                 item.item_id.as_str(),
+  405 |                 thread_id,
+  406 |             )
+  407 |             .await?;
+  408 |         } else {
+  409 |             active_items.insert(
+  410 |                 thread_id,
+  411 |                 ActiveJobItem {
+  412 |                     item_id: item.item_id.clone(),
+  413 |                     started_at: started_at_from_item(&item),
+  414 |                     status_rx: session
+  415 |                         .services
+  416 |                         .agent_control
+  417 |                         .subscribe_status(thread_id)
+  418 |                         .await
+  419 |                         .ok(),
+  420 |                 },
+  421 |             );
+  422 |         }
+  423 |     }
+  424 |     Ok(())
+  425 | }
+  426 | 
+  427 | async fn find_finished_threads(
+  428 |     session: Arc<Session>,
+  429 |     active_items: &HashMap<ThreadId, ActiveJobItem>,
+  430 | ) -> Vec<(ThreadId, String)> {
+  431 |     let mut finished = Vec::new();
+  432 |     for (thread_id, item) in active_items {
+  433 |         let status = active_item_status(session.as_ref(), *thread_id, item).await;
+  434 |         if is_final(&status) {
+  435 |             finished.push((*thread_id, item.item_id.clone()));
+  436 |         }
+  437 |     }
+  438 |     finished
+  439 | }
+  440 | 
+  441 | async fn active_item_status(
+  442 |     session: &Session,
+  443 |     thread_id: ThreadId,
+  444 |     item: &ActiveJobItem,
+  445 | ) -> AgentStatus {
+  446 |     if let Some(status_rx) = item.status_rx.as_ref()
+  447 |         && status_rx.has_changed().is_ok()
+  448 |     {
+  449 |         return status_rx.borrow().clone();
+  450 |     }
+  451 |     session.services.agent_control.get_status(thread_id).await
+  452 | }
+  453 | 
+  454 | async fn wait_for_status_change(active_items: &HashMap<ThreadId, ActiveJobItem>) {
+  455 |     let mut waiters = FuturesUnordered::new();
+  456 |     for item in active_items.values() {
+  457 |         if let Some(status_rx) = item.status_rx.as_ref() {
+  458 |             let mut status_rx = status_rx.clone();
+  459 |             waiters.push(async move {
+  460 |                 let _ = status_rx.changed().await;
+  461 |             });
+  462 |         }
+  463 |     }
+  464 |     if waiters.is_empty() {
+  465 |         tokio::time::sleep(STATUS_POLL_INTERVAL).await;
+  466 |         return;
+  467 |     }
+  468 |     let _ = timeout(STATUS_POLL_INTERVAL, waiters.next()).await;
+  469 | }
+  470 | 
+  471 | async fn reap_stale_active_items(
+  472 |     session: Arc<Session>,
+  473 |     db: Arc<codex_state::StateRuntime>,
+  474 |     job_id: &str,
+  475 |     active_items: &mut HashMap<ThreadId, ActiveJobItem>,
+  476 |     runtime_timeout: Duration,
+  477 | ) -> anyhow::Result<bool> {
+  478 |     let mut stale = Vec::new();
+  479 |     for (thread_id, item) in active_items.iter() {
+  480 |         if item.started_at.elapsed() >= runtime_timeout {
+  481 |             stale.push((*thread_id, item.item_id.clone()));
+  482 |         }
+  483 |     }
+  484 |     if stale.is_empty() {
+  485 |         return Ok(false);
+  486 |     }
+  487 |     for (thread_id, item_id) in stale {
+  488 |         let error_message = format!("worker exceeded max runtime of {runtime_timeout:?}");
+  489 |         db.mark_agent_job_item_failed(job_id, item_id.as_str(), error_message.as_str())
+  490 |             .await?;
+  491 |         let _ = session
+  492 |             .services
+  493 |             .agent_control
+  494 |             .shutdown_live_agent(thread_id)
+  495 |             .await;
+  496 |         active_items.remove(&thread_id);
+  497 |     }
+  498 |     Ok(true)
+  499 | }
+  500 | 
+  501 | async fn finalize_finished_item(
+  502 |     session: Arc<Session>,
+  503 |     db: Arc<codex_state::StateRuntime>,
+  504 |     job_id: &str,
+  505 |     item_id: &str,
+  506 |     thread_id: ThreadId,
+  507 | ) -> anyhow::Result<()> {
+  508 |     let item = db
+  509 |         .get_agent_job_item(job_id, item_id)
+  510 |         .await?
+  511 |         .ok_or_else(|| {
+  512 |             anyhow::anyhow!("job item not found for finalization: {job_id}/{item_id}")
+  513 |         })?;
+  514 |     if matches!(item.status, codex_state::AgentJobItemStatus::Running) {
+  515 |         if item.result_json.is_some() {
+  516 |             let _ = db.mark_agent_job_item_completed(job_id, item_id).await?;
+  517 |         } else {
+  518 |             let _ = db
+  519 |                 .mark_agent_job_item_failed(
+  520 |                     job_id,
+  521 |                     item_id,
+  522 |                     "worker finished without calling report_agent_job_result",
+  523 |                 )
+  524 |                 .await?;
+  525 |         }
+  526 |     }
+  527 |     let _ = session
+  528 |         .services
+  529 |         .agent_control
+  530 |         .shutdown_live_agent(thread_id)
+  531 |         .await;
+  532 |     Ok(())
+  533 | }
+  534 | 
+  535 | fn build_worker_prompt(
+  536 |     job: &codex_state::AgentJob,
+  537 |     item: &codex_state::AgentJobItem,
+  538 | ) -> anyhow::Result<String> {
+  539 |     let job_id = job.id.as_str();
+  540 |     let item_id = item.item_id.as_str();
+  541 |     let instruction = render_instruction_template(job.instruction.as_str(), &item.row_json);
+  542 |     let output_schema = job
+  543 |         .output_schema_json
+  544 |         .as_ref()
+  545 |         .map(serde_json::to_string_pretty)
+  546 |         .transpose()?
+  547 |         .unwrap_or_else(|| "{}".to_string());
+  548 |     let row_json = serde_json::to_string_pretty(&item.row_json)?;
+  549 |     Ok(format!(
+  550 |         "You are processing one item for a generic agent job.\n\
+  551 | Job ID: {job_id}\n\
+  552 | Item ID: {item_id}\n\n\
+  553 | Task instruction:\n\
+  554 | {instruction}\n\n\
+  555 | Input row (JSON):\n\
+  556 | {row_json}\n\n\
+  557 | Expected result schema (JSON Schema or {{}}):\n\
+  558 | {output_schema}\n\n\
+  559 | You MUST call the `report_agent_job_result` tool exactly once with:\n\
+  560 | 1. `job_id` = \"{job_id}\"\n\
+  561 | 2. `item_id` = \"{item_id}\"\n\
+  562 | 3. `result` = a JSON object that contains your analysis result for this row.\n\n\
+  563 | If you need to stop the job early, include `stop` = true in the tool call.\n\n\
+  564 | After the tool call succeeds, stop.",
+  565 |     ))
+  566 | }
+  567 | 
+  568 | fn render_instruction_template(instruction: &str, row_json: &Value) -> String {
+  569 |     const OPEN_BRACE_SENTINEL: &str = "__CODEX_OPEN_BRACE__";
+  570 |     const CLOSE_BRACE_SENTINEL: &str = "__CODEX_CLOSE_BRACE__";
+  571 | 
+  572 |     let mut rendered = instruction
+  573 |         .replace("{{", OPEN_BRACE_SENTINEL)
+  574 |         .replace("}}", CLOSE_BRACE_SENTINEL);
+  575 |     let Some(row) = row_json.as_object() else {
+  576 |         return rendered
+  577 |             .replace(OPEN_BRACE_SENTINEL, "{")
+  578 |             .replace(CLOSE_BRACE_SENTINEL, "}");
+  579 |     };
+  580 |     for (key, value) in row {
+  581 |         let placeholder = format!("{{{key}}}");
+  582 |         let replacement = value
+  583 |             .as_str()
+  584 |             .map(str::to_string)
+  585 |             .unwrap_or_else(|| value.to_string());
+  586 |         rendered = rendered.replace(placeholder.as_str(), replacement.as_str());
+  587 |     }
+  588 |     rendered
+  589 |         .replace(OPEN_BRACE_SENTINEL, "{")
+  590 |         .replace(CLOSE_BRACE_SENTINEL, "}")
+  591 | }
+  592 | 
+  593 | fn ensure_unique_headers(headers: &[String]) -> Result<(), FunctionCallError> {
+  594 |     let mut seen = HashSet::new();
+  595 |     for header in headers {
+  596 |         if !seen.insert(header) {
+  597 |             return Err(FunctionCallError::RespondToModel(format!(
+  598 |                 "csv header {header} is duplicated"
+  599 |             )));
+  600 |         }
+  601 |     }
+  602 |     Ok(())
+  603 | }
+  604 | 
+  605 | fn job_runtime_timeout(job: &codex_state::AgentJob) -> Duration {
+  606 |     job.max_runtime_seconds
+  607 |         .map(Duration::from_secs)
+  608 |         .unwrap_or(DEFAULT_AGENT_JOB_ITEM_TIMEOUT)
+  609 | }
+  610 | 
+  611 | fn started_at_from_item(item: &codex_state::AgentJobItem) -> Instant {
+  612 |     let now = chrono::Utc::now();
+  613 |     let age = now.signed_duration_since(item.updated_at);
+  614 |     if let Ok(age) = age.to_std() {
+  615 |         Instant::now().checked_sub(age).unwrap_or_else(Instant::now)
+  616 |     } else {
+  617 |         Instant::now()
+  618 |     }
+  619 | }
+  620 | 
+  621 | fn is_item_stale(item: &codex_state::AgentJobItem, runtime_timeout: Duration) -> bool {
+  622 |     let now = chrono::Utc::now();
+  623 |     if let Ok(age) = now.signed_duration_since(item.updated_at).to_std() {
+  624 |         age >= runtime_timeout
+  625 |     } else {
+  626 |         false
+  627 |     }
+  628 | }
+  629 | 
+  630 | fn default_output_csv_path(input_csv_path: &AbsolutePathBuf, job_id: &str) -> AbsolutePathBuf {
+  631 |     let stem = input_csv_path
+  632 |         .as_path()
+  633 |         .file_stem()
+  634 |         .and_then(|stem| stem.to_str())
+  635 |         .unwrap_or("agent_job_output");
+  636 |     let job_suffix = &job_id[..8];
+  637 |     let output_dir = input_csv_path
+  638 |         .parent()
+  639 |         .unwrap_or_else(|| input_csv_path.clone());
+  640 |     output_dir.join(format!("{stem}.agent-job-{job_suffix}.csv"))
+  641 | }
+  642 | 
+  643 | fn parse_csv(content: &str) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
+  644 |     let mut reader = csv::ReaderBuilder::new()
+  645 |         .has_headers(true)
+  646 |         .flexible(true)
+  647 |         .from_reader(content.as_bytes());
+  648 |     let headers_record = reader.headers().map_err(|err| err.to_string())?;
+  649 |     let mut headers: Vec<String> = headers_record.iter().map(str::to_string).collect();
+  650 |     if let Some(first) = headers.first_mut() {
+  651 |         *first = first.trim_start_matches('\u{feff}').to_string();
+  652 |     }
+  653 |     let mut rows = Vec::new();
+  654 |     for record in reader.records() {
+  655 |         let record = record.map_err(|err| err.to_string())?;
+  656 |         let row: Vec<String> = record.iter().map(str::to_string).collect();
+  657 |         if row.iter().all(std::string::String::is_empty) {
+  658 |             continue;
+  659 |         }
+  660 |         rows.push(row);
+  661 |     }
+  662 |     Ok((headers, rows))
+  663 | }
+  664 | 
+  665 | fn render_job_csv(
+  666 |     headers: &[String],
+  667 |     items: &[codex_state::AgentJobItem],
+  668 | ) -> Result<String, FunctionCallError> {
+  669 |     let mut csv = String::new();
+  670 |     let mut output_headers = headers.to_vec();
+  671 |     output_headers.extend([
+  672 |         "job_id".to_string(),
+  673 |         "item_id".to_string(),
+  674 |         "row_index".to_string(),
+  675 |         "source_id".to_string(),
+  676 |         "status".to_string(),
+  677 |         "attempt_count".to_string(),
+  678 |         "last_error".to_string(),
+  679 |         "result_json".to_string(),
+  680 |         "reported_at".to_string(),
+  681 |         "completed_at".to_string(),
+  682 |     ]);
+  683 |     csv.push_str(
+  684 |         output_headers
+  685 |             .iter()
+  686 |             .map(|header| csv_escape(header.as_str()))
+  687 |             .collect::<Vec<_>>()
+  688 |             .join(",")
+  689 |             .as_str(),
+  690 |     );
+  691 |     csv.push('\n');
+  692 |     for item in items {
+  693 |         let row_object = item.row_json.as_object().ok_or_else(|| {
+  694 |             let item_id = item.item_id.as_str();
+  695 |             FunctionCallError::RespondToModel(format!(
+  696 |                 "row_json for item {item_id} is not a JSON object"
+  697 |             ))
+  698 |         })?;
+  699 |         let mut row_values = Vec::new();
+  700 |         for header in headers {
+  701 |             let value = row_object
+  702 |                 .get(header)
+  703 |                 .map_or_else(String::new, value_to_csv_string);
+  704 |             row_values.push(csv_escape(value.as_str()));
+  705 |         }
+  706 |         row_values.push(csv_escape(item.job_id.as_str()));
+  707 |         row_values.push(csv_escape(item.item_id.as_str()));
+  708 |         row_values.push(csv_escape(item.row_index.to_string().as_str()));
+  709 |         row_values.push(csv_escape(
+  710 |             item.source_id.clone().unwrap_or_default().as_str(),
+  711 |         ));
+  712 |         row_values.push(csv_escape(item.status.as_str()));
+  713 |         row_values.push(csv_escape(item.attempt_count.to_string().as_str()));
+  714 |         row_values.push(csv_escape(
+  715 |             item.last_error.clone().unwrap_or_default().as_str(),
+  716 |         ));
+  717 |         row_values.push(csv_escape(
+  718 |             item.result_json
+  719 |                 .as_ref()
+  720 |                 .map_or_else(String::new, std::string::ToString::to_string)
+  721 |                 .as_str(),
+  722 |         ));
+  723 |         row_values.push(csv_escape(
+  724 |             item.reported_at
+  725 |                 .map(|value| value.to_rfc3339())
+  726 |                 .unwrap_or_default()
+  727 |                 .as_str(),
+  728 |         ));
+  729 |         row_values.push(csv_escape(
+  730 |             item.completed_at
+  731 |                 .map(|value| value.to_rfc3339())
+  732 |                 .unwrap_or_default()
+  733 |                 .as_str(),
+  734 |         ));
+  735 |         csv.push_str(row_values.join(",").as_str());
+  736 |         csv.push('\n');
+  737 |     }
+  738 |     Ok(csv)
+  739 | }
+  740 | 
+  741 | fn value_to_csv_string(value: &Value) -> String {
+  742 |     match value {
+  743 |         Value::Null => String::new(),
+  744 |         Value::String(s) => s.clone(),
+  745 |         Value::Bool(b) => b.to_string(),
+  746 |         Value::Number(n) => n.to_string(),
+  747 |         Value::Array(_) | Value::Object(_) => value.to_string(),
+  748 |     }
+  749 | }
+  750 | 
+  751 | fn csv_escape(value: &str) -> String {
+  752 |     if value.contains(',') || value.contains('\n') || value.contains('\r') || value.contains('"') {
+  753 |         let escaped = value.replace('"', "\"\"");
+  754 |         format!("\"{escaped}\"")
+  755 |     } else {
+  756 |         value.to_string()
+  757 |     }
+  758 | }
+  759 | 
+  760 | #[cfg(test)]
+  761 | #[path = "agent_jobs_tests.rs"]
+  762 | mod tests;
+```
+
+### File: `codex-rs/core/tests/suite/model_runtime_selectors.rs` (at a44923c056af)
+```
+    1 | use anyhow::Result;
+    2 | use codex_core::config::Config;
+    3 | use codex_features::Feature;
+    4 | use codex_login::CodexAuth;
+    5 | use codex_models_manager::manager::RefreshStrategy;
+    6 | use codex_models_manager::manager::SharedModelsManager;
+    7 | use codex_models_manager::model_info::model_info_from_slug;
+    8 | use codex_protocol::openai_models::InputModality;
+    9 | use codex_protocol::openai_models::ModelInfo;
+   10 | use codex_protocol::openai_models::ModelPreset;
+   11 | use codex_protocol::openai_models::ModelVisibility;
+   12 | use codex_protocol::openai_models::ModelsResponse;
+   13 | use codex_protocol::openai_models::ToolMode;
+   14 | use codex_protocol::protocol::EventMsg;
+   15 | use codex_protocol::protocol::MultiAgentVersion;
+   16 | use codex_protocol::protocol::Op;
+   17 | use codex_protocol::protocol::ThreadSettingsOverrides;
+   18 | use codex_protocol::user_input::UserInput;
+   19 | use core_test_support::responses;
+   20 | use core_test_support::responses::ev_assistant_message;
+   21 | use core_test_support::responses::ev_completed;
+   22 | use core_test_support::responses::ev_response_created;
+   23 | use core_test_support::responses::mount_models_once;
+   24 | use core_test_support::responses::mount_sse_once;
+   25 | use core_test_support::responses::sse;
+   26 | use core_test_support::skip_if_no_network;
+   27 | use core_test_support::submit_thread_settings;
+   28 | use core_test_support::test_codex::test_codex;
+   29 | use core_test_support::wait_for_event;
+   30 | use pretty_assertions::assert_eq;
+   31 | use serde_json::Value;
+   32 | use tokio::time::Duration;
+   33 | use tokio::time::Instant;
+   34 | use tokio::time::sleep;
+   35 | 
+   36 | const CHILD_MODEL: &str = "test-multi-agent-child";
+   37 | const ROOT_MODEL: &str = "test-multi-agent-root";
+   38 | const ROOT_PROMPT: &str = "spawn a child";
+   39 | 
+   40 | fn remote_model(slug: &str) -> ModelInfo {
+   41 |     ModelInfo {
+   42 |         visibility: ModelVisibility::List,
+   43 |         used_fallback_model_metadata: false,
+   44 |         ..model_info_from_slug(slug)
+   45 |     }
+   46 | }
+   47 | 
+   48 | fn tool_names(body: &Value) -> Vec<String> {
+   49 |     body.get("tools")
+   50 |         .and_then(Value::as_array)
+   51 |         .map(|tools| {
+   52 |             tools
+   53 |                 .iter()
+   54 |                 .filter_map(|tool| {
+   55 |                     tool.get("name")
+   56 |                         .or_else(|| tool.get("type"))
+   57 |                         .and_then(Value::as_str)
+   58 |                         .map(str::to_string)
+   59 |                 })
+   60 |                 .collect()
+   61 |         })
+   62 |         .unwrap_or_default()
+   63 | }
+   64 | 
+   65 | async fn wait_for_model_available(manager: &SharedModelsManager, slug: &str) -> ModelPreset {
+   66 |     let deadline = Instant::now() + Duration::from_secs(2);
+   67 |     loop {
+   68 |         if let Some(model) = manager
+   69 |             .list_models(RefreshStrategy::Online)
+   70 |             .await
+   71 |             .iter()
+   72 |             .find(|model| model.model == slug)
+   73 |             .cloned()
+   74 |         {
+   75 |             return model;
+   76 |         }
+   77 |         if Instant::now() >= deadline {
+   78 |             panic!("timed out waiting for the remote model {slug} to appear");
+   79 |         }
+   80 |         sleep(Duration::from_millis(25)).await;
+   81 |     }
+   82 | }
+   83 | 
+   84 | async fn response_body_for_remote_model(
+   85 |     remote_model: ModelInfo,
+   86 |     configure: impl FnOnce(&mut Config) + Send + 'static,
+   87 | ) -> Result<Value> {
+   88 |     let server = responses::start_mock_server().await;
+   89 |     let model_slug = remote_model.slug.clone();
+   90 |     let models_mock = mount_models_once(
+   91 |         &server,
+   92 |         ModelsResponse {
+   93 |             models: vec![remote_model],
+   94 |         },
+   95 |     )
+   96 |     .await;
+   97 |     let response_mock = mount_sse_once(
+   98 |         &server,
+   99 |         sse(vec![
+  100 |             ev_response_created("resp-1"),
+  101 |             ev_assistant_message("msg-1", "done"),
+  102 |             ev_completed("resp-1"),
+  103 |         ]),
+  104 |     )
+  105 |     .await;
+  106 | 
+  107 |     let mut builder = test_codex()
+  108 |         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
+  109 |         .with_config(configure);
+  110 |     let test = builder.build(&server).await?;
+  111 |     let models_manager = test.thread_manager.get_models_manager();
+  112 |     let available_model = wait_for_model_available(&models_manager, &model_slug).await;
+  113 |     assert_eq!(available_model.model, model_slug);
+  114 |     assert_eq!(models_mock.requests().len(), 1);
+  115 | 
+  116 |     submit_thread_settings(
+  117 |         &test.codex,
+  118 |         ThreadSettingsOverrides {
+  119 |             model: Some(model_slug),
+  120 |             ..Default::default()
+  121 |         },
+  122 |     )
+  123 |     .await?;
+  124 |     test.codex
+  125 |         .submit(Op::UserInput {
+  126 |             items: vec![UserInput::Text {
+  127 |                 text: "list tools".into(),
+  128 |                 text_elements: Vec::new(),
+  129 |             }],
+  130 |             environments: None,
+  131 |             final_output_json_schema: None,
+  132 |             responsesapi_client_metadata: None,
+  133 |             additional_context: Default::default(),
+  134 |             thread_settings: Default::default(),
+  135 |         })
+  136 |         .await?;
+  137 |     wait_for_event(&test.codex, |event| {
+  138 |         matches!(event, EventMsg::TurnComplete(_))
+  139 |     })
+  140 |     .await;
+  141 | 
+  142 |     Ok(response_mock.single_request().body_json())
+  143 | }
+  144 | 
+  145 | #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  146 | async fn remote_tool_mode_selector_overrides_feature_flags() -> Result<()> {
+  147 |     skip_if_no_network!(Ok(()));
+  148 | 
+  149 |     let mut direct_model = remote_model("test-tool-mode-direct");
+  150 |     direct_model.tool_mode = Some(ToolMode::Direct);
+  151 |     let direct_body = response_body_for_remote_model(direct_model, |config| {
+  152 |         config
+  153 |             .features
+  154 |             .enable(Feature::CodeModeOnly)
+  155 |             .expect("test config should allow feature update");
+  156 |     })
+  157 |     .await?;
+  158 |     let direct_tools = tool_names(&direct_body);
+  159 |     assert!(
+  160 |         direct_tools
+  161 |             .iter()
+  162 |             .all(|name| name != codex_code_mode::PUBLIC_TOOL_NAME
+  163 |                 && name != codex_code_mode::WAIT_TOOL_NAME),
+  164 |         "direct mode should override enabled code mode flags: {direct_tools:?}"
+  165 |     );
+  166 | 
+  167 |     let mut code_mode_only_model = remote_model("test-tool-mode-code-mode-only");
+  168 |     code_mode_only_model.tool_mode = Some(ToolMode::CodeModeOnly);
+  169 |     code_mode_only_model.input_modalities = vec![InputModality::Text, InputModality::Image];
+  170 |     let code_mode_only_body = response_body_for_remote_model(code_mode_only_model, |_| {}).await?;
+  171 |     assert_eq!(
+  172 |         tool_names(&code_mode_only_body),
+  173 |         vec![
+  174 |             // Code-mode entrypoints.
+  175 |             codex_code_mode::PUBLIC_TOOL_NAME.to_string(),
+  176 |             codex_code_mode::WAIT_TOOL_NAME.to_string(),
+  177 |             // Hosted Responses tools.
+  178 |             "web_search".to_string(),
+  179 |             "image_generation".to_string(),
+  180 |         ]
+  181 |     );
+  182 | 
+  183 |     Ok(())
+  184 | }
+  185 | 
+  186 | #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  187 | async fn remote_multi_agent_selector_overrides_feature_flags() -> Result<()> {
+  188 |     skip_if_no_network!(Ok(()));
+  189 | 
+  190 |     let mut v2_model = remote_model("test-multi-agent-v2");
+  191 |     v2_model.multi_agent_version = Some(MultiAgentVersion::V2);
+  192 |     let v2_body = response_body_for_remote_model(v2_model, |config| {
+  193 |         config.agent_max_threads = Some(3);
+  194 |         config
+  195 |             .features
+  196 |             .enable(Feature::Collab)
+  197 |             .expect("test config should allow feature update");
+  198 |         config
+  199 |             .features
+  200 |             .disable(Feature::MultiAgentV2)
+  201 |             .expect("test config should allow feature update");
+  202 |     })
+  203 |     .await?;
+  204 |     assert!(tool_names(&v2_body).contains(&"send_message".to_string()));
+  205 | 
+  206 |     let mut disabled_model = remote_model("test-multi-agent-disabled");
+  207 |     disabled_model.multi_agent_version = Some(MultiAgentVersion::Disabled);
+  208 |     let disabled_body = response_body_for_remote_model(disabled_model, |config| {
+  209 |         config
+  210 |             .features
+  211 |             .enable(Feature::MultiAgentV2)
+  212 |             .expect("test config should allow feature update");
+  213 |     })
+  214 |     .await?;
+  215 |     let disabled_tools = tool_names(&disabled_body);
+  216 |     assert!(disabled_tools.iter().all(|name| !matches!(
+  217 |         name.as_str(),
+  218 |         "multi_agent_v1" | "spawn_agent" | "send_message" | "wait_agent" | "list_agents"
+  219 |     )));
+  220 | 
+  221 |     Ok(())
+  222 | }
+  223 | 
+  224 | #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  225 | async fn remote_multi_agent_selector_uses_model_selected_before_first_turn() -> Result<()> {
+  226 |     skip_if_no_network!(Ok(()));
+  227 | 
+  228 |     let server = wiremock::MockServer::start().await;
+  229 |     let mut initial_model = remote_model(ROOT_MODEL);
+  230 |     initial_model.multi_agent_version = Some(MultiAgentVersion::V1);
+  231 |     let mut selected_model = remote_model(CHILD_MODEL);
+  232 |     selected_model.multi_agent_version = Some(MultiAgentVersion::V2);
+  233 |     let models_mock = mount_models_once(
+  234 |         &server,
+  235 |         ModelsResponse {
+  236 |             models: vec![initial_model, selected_model],
+  237 |         },
+  238 |     )
+  239 |     .await;
+  240 |     let response_mock = mount_sse_once(
+  241 |         &server,
+  242 |         sse(vec![
+  243 |             ev_response_created("resp-1"),
+  244 |             ev_assistant_message("msg-1", "done"),
+  245 |             ev_completed("resp-1"),
+  246 |         ]),
+  247 |     )
+  248 |     .await;
+  249 | 
+  250 |     let mut builder = test_codex()
+  251 |         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
+  252 |         .with_config(|config| {
+  253 |             config.model = Some(ROOT_MODEL.to_string());
+  254 |         });
+  255 |     let test = builder.build(&server).await?;
+  256 |     assert_eq!(
+  257 |         (
+  258 |             models_mock.requests().len(),
+  259 |             test.codex.multi_agent_version(),
+  260 |         ),
+  261 |         (1, None)
+  262 |     );
+  263 | 
+  264 |     submit_thread_settings(
+  265 |         &test.codex,
+  266 |         ThreadSettingsOverrides {
+  267 |             model: Some(CHILD_MODEL.to_string()),
+  268 |             ..Default::default()
+  269 |         },
+  270 |     )
+  271 |     .await?;
+  272 |     assert_eq!(test.codex.multi_agent_version(), None);
+  273 | 
+  274 |     test.codex
+  275 |         .submit(Op::UserInput {
+  276 |             items: vec![UserInput::Text {
+  277 |                 text: ROOT_PROMPT.into(),
+  278 |                 text_elements: Vec::new(),
+  279 |             }],
+  280 |             environments: None,
+  281 |             final_output_json_schema: None,
+  282 |             responsesapi_client_metadata: None,
+  283 |             additional_context: Default::default(),
+  284 |             thread_settings: Default::default(),
+  285 |         })
+  286 |         .await?;
+  287 |     wait_for_event(&test.codex, |event| {
+  288 |         matches!(event, EventMsg::TurnComplete(_))
+  289 |     })
+  290 |     .await;
+  291 | 
+  292 |     assert_eq!(
+  293 |         (
+  294 |             models_mock.requests().len(),
+  295 |             test.codex.multi_agent_version(),
+  296 |             tool_names(
+  297 |                 &response_mock
+  298 |                     .last_request()
+  299 |                     .expect("expected response request")
+  300 |                     .body_json(),
+  301 |             )
+  302 |             .contains(&"send_message".to_string()),
+  303 |         ),
+  304 |         (1, Some(MultiAgentVersion::V2), true)
+  305 |     );
+  306 | 
+  307 |     Ok(())
+  308 | }
+```
+
+## 1-Hop Related Repository Files (at Review Commit)
+### Related File: `codex-rs/ext/extension-api/src/capabilities/agent.rs` (at a44923c056af)
+```
+    1 | use std::future::Future;
+    2 | use std::pin::Pin;
+    3 | 
+    4 | use codex_protocol::ThreadId;
+    5 | 
+    6 | /// Future returned by one injected subagent-spawn helper.
+    7 | pub type AgentSpawnFuture<'a, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+    8 | 
+    9 | /// Constructor-injected host helper for extensions that need to spawn subagents.
+   10 | ///
+   11 | /// The extension owns the request shape and resulting handle types. The host
+   12 | /// provides the implementation when it constructs the extension.
+   13 | pub trait AgentSpawner<R>: Send + Sync {
+   14 |     type Spawned;
+   15 |     type Error;
+   16 | 
+   17 |     fn spawn_subagent<'a>(
+   18 |         &'a self,
+   19 |         forked_from_thread_id: ThreadId,
+   20 |         request: R,
+   21 |     ) -> AgentSpawnFuture<'a, Self::Spawned, Self::Error>;
+   22 | }
+   23 | 
+   24 | impl<R, S, E, F> AgentSpawner<R> for F
+   25 | where
+   26 |     F: Fn(ThreadId, R) -> AgentSpawnFuture<'static, S, E> + Send + Sync,
+   27 | {
+   28 |     type Spawned = S;
+   29 |     type Error = E;
+   30 | 
+   31 |     fn spawn_subagent<'a>(
+   32 |         &'a self,
+   33 |         forked_from_thread_id: ThreadId,
+   34 |         request: R,
+   35 |     ) -> AgentSpawnFuture<'a, Self::Spawned, Self::Error> {
+   36 |         self(forked_from_thread_id, request)
+   37 |     }
+   38 | }
+```
+
+### Related File: `codex-rs/core/src/agent/registry.rs` (at a44923c056af)
+```
+    1 | use codex_protocol::AgentPath;
+    2 | use codex_protocol::ThreadId;
+    3 | use codex_protocol::error::CodexErr;
+    4 | use codex_protocol::error::Result;
+    5 | use codex_protocol::protocol::SessionSource;
+    6 | use codex_protocol::protocol::SubAgentSource;
+    7 | use rand::prelude::IndexedRandom;
+    8 | use std::collections::HashMap;
+    9 | use std::collections::HashSet;
+   10 | use std::collections::hash_map::Entry;
+   11 | use std::sync::Arc;
+   12 | use std::sync::Mutex;
+   13 | use std::sync::atomic::AtomicUsize;
+   14 | use std::sync::atomic::Ordering;
+   15 | 
+   16 | /// This structure is used to add some limits on the multi-agent capabilities for Codex. In
+   17 | /// the current implementation, it limits:
+   18 | /// * Total number of sub-agents (i.e. threads) per user session
+   19 | ///
+   20 | /// This structure is shared by all agents in the same user session (because the `AgentControl`
+   21 | /// is).
+   22 | #[derive(Default)]
+   23 | pub(crate) struct AgentRegistry {
+   24 |     active_agents: Mutex<ActiveAgents>,
+   25 |     total_count: AtomicUsize,
+   26 | }
+   27 | 
+   28 | #[derive(Default)]
+   29 | struct ActiveAgents {
+   30 |     agent_tree: HashMap<String, AgentMetadata>,
+   31 |     used_agent_nicknames: HashSet<String>,
+   32 |     nickname_reset_count: usize,
+   33 | }
+   34 | 
+   35 | #[derive(Clone, Debug, Default)]
+   36 | pub(crate) struct AgentMetadata {
+   37 |     pub(crate) agent_id: Option<ThreadId>,
+   38 |     pub(crate) agent_path: Option<AgentPath>,
+   39 |     pub(crate) agent_nickname: Option<String>,
+   40 |     pub(crate) agent_role: Option<String>,
+   41 |     pub(crate) last_task_message: Option<String>,
+   42 | }
+   43 | 
+   44 | fn format_agent_nickname(name: &str, nickname_reset_count: usize) -> String {
+   45 |     match nickname_reset_count {
+   46 |         0 => name.to_string(),
+   47 |         reset_count => {
+   48 |             let value = reset_count + 1;
+   49 |             let suffix = match value % 100 {
+   50 |                 11..=13 => "th",
+   51 |                 _ => match value % 10 {
+   52 |                     1 => "st", // codespell:ignore
+   53 |                     2 => "nd", // codespell:ignore
+   54 |                     3 => "rd", // codespell:ignore
+   55 |                     _ => "th", // codespell:ignore
+   56 |                 },
+   57 |             };
+   58 |             format!("{name} the {value}{suffix}")
+   59 |         }
+   60 |     }
+   61 | }
+   62 | 
+   63 | fn session_depth(session_source: &SessionSource) -> i32 {
+   64 |     match session_source {
+   65 |         SessionSource::SubAgent(SubAgentSource::ThreadSpawn { depth, .. }) => *depth,
+   66 |         SessionSource::SubAgent(_) => 0,
+   67 |         _ => 0,
+   68 |     }
+   69 | }
+   70 | 
+   71 | pub(crate) fn next_thread_spawn_depth(session_source: &SessionSource) -> i32 {
+   72 |     session_depth(session_source).saturating_add(1)
+   73 | }
+   74 | 
+   75 | pub(crate) fn exceeds_thread_spawn_depth_limit(depth: i32, max_depth: i32) -> bool {
+   76 |     depth > max_depth
+   77 | }
+   78 | 
+   79 | impl AgentRegistry {
+   80 |     pub(crate) fn reserve_spawn_slot(
+   81 |         self: &Arc<Self>,
+   82 |         max_threads: Option<usize>,
+   83 |     ) -> Result<SpawnReservation> {
+   84 |         if let Some(max_threads) = max_threads {
+   85 |             if !self.try_increment_spawned(max_threads) {
+   86 |                 return Err(CodexErr::AgentLimitReached { max_threads });
+   87 |             }
+   88 |         } else {
+   89 |             self.total_count.fetch_add(1, Ordering::AcqRel);
+   90 |         }
+   91 |         Ok(SpawnReservation {
+   92 |             state: Arc::clone(self),
+   93 |             active: true,
+   94 |             reserved_agent_nickname: None,
+   95 |             reserved_agent_path: None,
+   96 |         })
+   97 |     }
+   98 | 
+   99 |     pub(crate) fn release_spawned_thread(&self, thread_id: ThreadId) {
+  100 |         let removed_counted_agent = {
+  101 |             let mut active_agents = self
+  102 |                 .active_agents
+  103 |                 .lock()
+  104 |                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+  105 |             let removed_key = active_agents
+  106 |                 .agent_tree
+  107 |                 .iter()
+  108 |                 .find_map(|(key, metadata)| (metadata.agent_id == Some(thread_id)).then_some(key))
+  109 |                 .cloned();
+  110 |             removed_key
+  111 |                 .and_then(|key| active_agents.agent_tree.remove(key.as_str()))
+  112 |                 .is_some_and(|metadata| {
+  113 |                     !metadata.agent_path.as_ref().is_some_and(AgentPath::is_root)
+  114 |                 })
+  115 |         };
+  116 |         if removed_counted_agent {
+  117 |             self.total_count.fetch_sub(1, Ordering::AcqRel);
+  118 |         }
+  119 |     }
+  120 | 
+  121 |     pub(crate) fn register_root_thread(&self, thread_id: ThreadId) {
+  122 |         let mut active_agents = self
+  123 |             .active_agents
+  124 |             .lock()
+  125 |             .unwrap_or_else(std::sync::PoisonError::into_inner);
+  126 |         active_agents
+  127 |             .agent_tree
+  128 |             .entry(AgentPath::ROOT.to_string())
+  129 |             .or_insert_with(|| AgentMetadata {
+  130 |                 agent_id: Some(thread_id),
+  131 |                 agent_path: Some(AgentPath::root()),
+  132 |                 ..Default::default()
+  133 |             });
+  134 |     }
+  135 | 
+  136 |     pub(crate) fn agent_id_for_path(&self, agent_path: &AgentPath) -> Option<ThreadId> {
+  137 |         self.active_agents
+  138 |             .lock()
+  139 |             .unwrap_or_else(std::sync::PoisonError::into_inner)
+  140 |             .agent_tree
+  141 |             .get(agent_path.as_str())
+  142 |             .and_then(|metadata| metadata.agent_id)
+  143 |     }
+  144 | 
+  145 |     pub(crate) fn agent_metadata_for_thread(&self, thread_id: ThreadId) -> Option<AgentMetadata> {
+  146 |         self.active_agents
+  147 |             .lock()
+  148 |             .unwrap_or_else(std::sync::PoisonError::into_inner)
+  149 |             .agent_tree
+  150 |             .values()
+  151 |             .find(|metadata| metadata.agent_id == Some(thread_id))
+  152 |             .cloned()
+  153 |     }
+  154 | 
+  155 |     pub(crate) fn live_agents(&self) -> Vec<AgentMetadata> {
+  156 |         self.active_agents
+  157 |             .lock()
+  158 |             .unwrap_or_else(std::sync::PoisonError::into_inner)
+  159 |             .agent_tree
+  160 |             .values()
+  161 |             .filter(|metadata| {
+  162 |                 metadata.agent_id.is_some()
+  163 |                     && !metadata.agent_path.as_ref().is_some_and(AgentPath::is_root)
+  164 |             })
+  165 |             .cloned()
+  166 |             .collect()
+  167 |     }
+  168 | 
+  169 |     pub(crate) fn update_last_task_message(&self, thread_id: ThreadId, last_task_message: String) {
+  170 |         let mut active_agents = self
+  171 |             .active_agents
+  172 |             .lock()
+  173 |             .unwrap_or_else(std::sync::PoisonError::into_inner);
+  174 |         if let Some(metadata) = active_agents
+  175 |             .agent_tree
+  176 |             .values_mut()
+  177 |             .find(|metadata| metadata.agent_id == Some(thread_id))
+  178 |         {
+  179 |             metadata.last_task_message = Some(last_task_message);
+  180 |         }
+  181 |     }
+  182 | 
+  183 |     fn register_spawned_thread(&self, agent_metadata: AgentMetadata) {
+  184 |         let Some(thread_id) = agent_metadata.agent_id else {
+  185 |             return;
+  186 |         };
+  187 |         let mut active_agents = self
+  188 |             .active_agents
+  189 |             .lock()
+  190 |             .unwrap_or_else(std::sync::PoisonError::into_inner);
+  191 |         let key = agent_metadata
+  192 |             .agent_path
+  193 |             .as_ref()
+  194 |             .map(ToString::to_string)
+  195 |             .unwrap_or_else(|| format!("thread:{thread_id}"));
+  196 |         if let Some(agent_nickname) = agent_metadata.agent_nickname.clone() {
+  197 |             active_agents.used_agent_nicknames.insert(agent_nickname);
+  198 |         }
+  199 |         active_agents.agent_tree.insert(key, agent_metadata);
+  200 |     }
+  201 | 
+  202 |     fn reserve_agent_nickname(&self, names: &[&str], preferred: Option<&str>) -> Option<String> {
+  203 |         let mut active_agents = self
+  204 |             .active_agents
+  205 |             .lock()
+  206 |             .unwrap_or_else(std::sync::PoisonError::into_inner);
+  207 |         let agent_nickname = if let Some(preferred) = preferred {
+  208 |             preferred.to_string()
+  209 |         } else {
+  210 |             if names.is_empty() {
+  211 |                 return None;
+  212 |             }
+  213 |             let available_names: Vec<String> = names
+  214 |                 .iter()
+  215 |                 .map(|name| format_agent_nickname(name, active_agents.nickname_reset_count))
+  216 |                 .filter(|name| !active_agents.used_agent_nicknames.contains(name))
+  217 |                 .collect();
+  218 |             if let Some(name) = available_names.choose(&mut rand::rng()) {
+  219 |                 name.clone()
+  220 |             } else {
+  221 |                 active_agents.used_agent_nicknames.clear();
+  222 |                 active_agents.nickname_reset_count += 1;
+  223 |                 if let Some(metrics) = codex_otel::global() {
+  224 |                     let _ = metrics.counter(
+  225 |                         "codex.multi_agent.nickname_pool_reset",
+  226 |                         /*inc*/ 1,
+  227 |                         &[],
+  228 |                     );
+  229 |                 }
+  230 |                 format_agent_nickname(
+  231 |                     names.choose(&mut rand::rng())?,
+  232 |                     active_agents.nickname_reset_count,
+  233 |                 )
+  234 |             }
+  235 |         };
+  236 |         active_agents
+  237 |             .used_agent_nicknames
+  238 |             .insert(agent_nickname.clone());
+  239 |         Some(agent_nickname)
+  240 |     }
+  241 | 
+  242 |     fn reserve_agent_path(&self, agent_path: &AgentPath) -> Result<()> {
+  243 |         let mut active_agents = self
+  244 |             .active_agents
+  245 |             .lock()
+  246 |             .unwrap_or_else(std::sync::PoisonError::into_inner);
+  247 |         match active_agents.agent_tree.entry(agent_path.to_string()) {
+  248 |             Entry::Occupied(_) => Err(CodexErr::UnsupportedOperation(format!(
+  249 |                 "agent path `{agent_path}` already exists"
+  250 |             ))),
+  251 |             Entry::Vacant(entry) => {
+  252 |                 entry.insert(AgentMetadata {
+  253 |                     agent_path: Some(agent_path.clone()),
+  254 |                     ..Default::default()
+  255 |                 });
+  256 |                 Ok(())
+  257 |             }
+  258 |         }
+  259 |     }
+  260 | 
+  261 |     fn release_reserved_agent_path(&self, agent_path: &AgentPath) {
+  262 |         let mut active_agents = self
+  263 |             .active_agents
+  264 |             .lock()
+  265 |             .unwrap_or_else(std::sync::PoisonError::into_inner);
+  266 |         if active_agents
+  267 |             .agent_tree
+  268 |             .get(agent_path.as_str())
+  269 |             .is_some_and(|metadata| metadata.agent_id.is_none())
+  270 |         {
+  271 |             active_agents.agent_tree.remove(agent_path.as_str());
+  272 |         }
+  273 |     }
+  274 | 
+  275 |     fn try_increment_spawned(&self, max_threads: usize) -> bool {
+  276 |         let mut current = self.total_count.load(Ordering::Acquire);
+  277 |         loop {
+  278 |             if current >= max_threads {
+  279 |                 return false;
+  280 |             }
+  281 |             match self.total_count.compare_exchange_weak(
+  282 |                 current,
+  283 |                 current + 1,
+  284 |                 Ordering::AcqRel,
+  285 |                 Ordering::Acquire,
+  286 |             ) {
+  287 |                 Ok(_) => return true,
+  288 |                 Err(updated) => current = updated,
+  289 |             }
+  290 |         }
+  291 |     }
+  292 | }
+  293 | 
+  294 | pub(crate) struct SpawnReservation {
+  295 |     state: Arc<AgentRegistry>,
+  296 |     active: bool,
+  297 |     reserved_agent_nickname: Option<String>,
+  298 |     reserved_agent_path: Option<AgentPath>,
+  299 | }
+  300 | 
+  301 | impl SpawnReservation {
+  302 |     pub(crate) fn reserve_agent_nickname_with_preference(
+  303 |         &mut self,
+  304 |         names: &[&str],
+  305 |         preferred: Option<&str>,
+  306 |     ) -> Result<String> {
+  307 |         let agent_nickname = self
+  308 |             .state
+  309 |             .reserve_agent_nickname(names, preferred)
+  310 |             .ok_or_else(|| {
+  311 |                 CodexErr::UnsupportedOperation("no available agent nicknames".to_string())
+  312 |             })?;
+  313 |         self.reserved_agent_nickname = Some(agent_nickname.clone());
+  314 |         Ok(agent_nickname)
+  315 |     }
+  316 | 
+  317 |     pub(crate) fn reserve_agent_path(&mut self, agent_path: &AgentPath) -> Result<()> {
+  318 |         self.state.reserve_agent_path(agent_path)?;
+  319 |         self.reserved_agent_path = Some(agent_path.clone());
+  320 |         Ok(())
+  321 |     }
+  322 | 
+  323 |     pub(crate) fn commit(mut self, agent_metadata: AgentMetadata) {
+  324 |         self.reserved_agent_nickname = None;
+  325 |         self.reserved_agent_path = None;
+  326 |         self.state.register_spawned_thread(agent_metadata);
+  327 |         self.active = false;
+  328 |     }
+  329 | }
+  330 | 
+  331 | impl Drop for SpawnReservation {
+  332 |     fn drop(&mut self) {
+  333 |         if self.active {
+  334 |             if let Some(agent_path) = self.reserved_agent_path.take() {
+  335 |                 self.state.release_reserved_agent_path(&agent_path);
+  336 |             }
+  337 |             self.state.total_count.fetch_sub(1, Ordering::AcqRel);
+  338 |         }
+  339 |     }
+  340 | }
+  341 | 
+  342 | #[cfg(test)]
+  343 | #[path = "registry_tests.rs"]
+  344 | mod tests;
+```
+
+### Related File: `codex-rs/core/src/agent/role.rs` (at a44923c056af)
+```
+    1 | //! Applies agent-role configuration layers on top of an existing session config.
+    2 | //!
+    3 | //! Roles are selected at spawn time and are loaded with the same config machinery as
+    4 | //! `config.toml`. This module resolves built-in and user-defined role files, inserts the role as a
+    5 | //! high-precedence layer, and preserves the caller's current provider and service tier unless the
+    6 | //! role layer sets them. It does not decide when to spawn a sub-agent or which role to use; the
+    7 | //! multi-agent tool handler owns that orchestration.
+    8 | 
+    9 | use crate::config::AgentRoleConfig;
+   10 | use crate::config::Config;
+   11 | use crate::config::ConfigOverrides;
+   12 | use crate::config::agent_roles::parse_agent_role_file_contents;
+   13 | use crate::config::deserialize_config_toml_with_base;
+   14 | use anyhow::anyhow;
+   15 | use codex_app_server_protocol::ConfigLayerSource;
+   16 | use codex_config::ConfigLayerEntry;
+   17 | use codex_config::ConfigLayerStack;
+   18 | use codex_config::ConfigLayerStackOrdering;
+   19 | use codex_config::config_toml::ConfigToml;
+   20 | use codex_config::loader::resolve_relative_paths_in_config_toml;
+   21 | use codex_exec_server::LOCAL_FS;
+   22 | use std::collections::BTreeMap;
+   23 | use std::collections::BTreeSet;
+   24 | use std::path::Path;
+   25 | use std::sync::LazyLock;
+   26 | use toml::Value as TomlValue;
+   27 | 
+   28 | /// The role name used when a caller omits `agent_type`.
+   29 | pub const DEFAULT_ROLE_NAME: &str = "default";
+   30 | const AGENT_TYPE_UNAVAILABLE_ERROR: &str = "agent type is currently not available";
+   31 | 
+   32 | /// Applies a named role layer to `config` while preserving caller-owned provider settings.
+   33 | ///
+   34 | /// The role layer is inserted at session-flag precedence so it can override persisted config, but
+   35 | /// the caller's current `model_provider` and `service_tier` remain sticky runtime choices unless
+   36 | /// the role explicitly sets the corresponding top-level config key. Rebuilding the config without
+   37 | /// those overrides would make a spawned agent silently fall back to default settings.
+   38 | pub(crate) async fn apply_role_to_config(
+   39 |     config: &mut Config,
+   40 |     role_name: Option<&str>,
+   41 | ) -> Result<(), String> {
+   42 |     let role_name = role_name.unwrap_or(DEFAULT_ROLE_NAME);
+   43 | 
+   44 |     let role = resolve_role_config(config, role_name)
+   45 |         .cloned()
+   46 |         .ok_or_else(|| format!("unknown agent_type '{role_name}'"))?;
+   47 | 
+   48 |     apply_role_to_config_inner(config, role_name, &role)
+   49 |         .await
+   50 |         .map_err(|err| {
+   51 |             tracing::warn!("failed to apply role to config: {err}");
+   52 |             AGENT_TYPE_UNAVAILABLE_ERROR.to_string()
+   53 |         })
+   54 | }
+   55 | 
+   56 | async fn apply_role_to_config_inner(
+   57 |     config: &mut Config,
+   58 |     role_name: &str,
+   59 |     role: &AgentRoleConfig,
+   60 | ) -> anyhow::Result<()> {
+   61 |     let is_built_in = !config.agent_roles.contains_key(role_name);
+   62 |     let Some(config_file) = role.config_file.as_ref() else {
+   63 |         return Ok(());
+   64 |     };
+   65 |     let role_layer_toml = load_role_layer_toml(config, config_file, is_built_in, role_name).await?;
+   66 |     if role_layer_toml
+   67 |         .as_table()
+   68 |         .is_some_and(toml::map::Map::is_empty)
+   69 |     {
+   70 |         return Ok(());
+   71 |     }
+   72 |     let preserve_current_provider = role_layer_toml.get("model_provider").is_none();
+   73 |     let preserve_current_service_tier = role_layer_toml.get("service_tier").is_none();
+   74 | 
+   75 |     *config = reload::build_next_config(
+   76 |         config,
+   77 |         role_layer_toml,
+   78 |         preserve_current_provider,
+   79 |         preserve_current_service_tier,
+   80 |     )
+   81 |     .await?;
+   82 |     Ok(())
+   83 | }
+   84 | 
+   85 | async fn load_role_layer_toml(
+   86 |     config: &Config,
+   87 |     config_file: &Path,
+   88 |     is_built_in: bool,
+   89 |     role_name: &str,
+   90 | ) -> anyhow::Result<TomlValue> {
+   91 |     let (role_config_toml, role_config_base) = if is_built_in {
+   92 |         let role_config_contents = built_in::config_file_contents(config_file)
+   93 |             .map(str::to_owned)
+   94 |             .ok_or(anyhow!("No corresponding config content"))?;
+   95 |         let role_config_toml: TomlValue = toml::from_str(&role_config_contents)?;
+   96 |         (role_config_toml, config.codex_home.as_path())
+   97 |     } else {
+   98 |         let role_config_contents = tokio::fs::read_to_string(config_file).await?;
+   99 |         let role_config_base = config_file
+  100 |             .parent()
+  101 |             .ok_or(anyhow!("No corresponding config content"))?;
+  102 |         let role_config_toml = parse_agent_role_file_contents(
+  103 |             &role_config_contents,
+  104 |             config_file,
+  105 |             role_config_base,
+  106 |             Some(role_name),
+  107 |         )?
+  108 |         .config;
+  109 |         (role_config_toml, role_config_base)
+  110 |     };
+  111 | 
+  112 |     deserialize_config_toml_with_base(role_config_toml.clone(), role_config_base)?;
+  113 |     Ok(resolve_relative_paths_in_config_toml(
+  114 |         role_config_toml,
+  115 |         role_config_base,
+  116 |     )?)
+  117 | }
+  118 | 
+  119 | pub(crate) fn resolve_role_config<'a>(
+  120 |     config: &'a Config,
+  121 |     role_name: &str,
+  122 | ) -> Option<&'a AgentRoleConfig> {
+  123 |     config
+  124 |         .agent_roles
+  125 |         .get(role_name)
+  126 |         .or_else(|| built_in::configs().get(role_name))
+  127 | }
+  128 | 
+  129 | mod reload {
+  130 |     use super::*;
+  131 | 
+  132 |     pub(super) async fn build_next_config(
+  133 |         config: &Config,
+  134 |         role_layer_toml: TomlValue,
+  135 |         preserve_current_provider: bool,
+  136 |         preserve_current_service_tier: bool,
+  137 |     ) -> anyhow::Result<Config> {
+  138 |         let config_layer_stack = build_config_layer_stack(config, &role_layer_toml)?;
+  139 |         let merged_config = deserialize_effective_config(config, &config_layer_stack)?;
+  140 | 
+  141 |         let next_config = Config::load_config_with_layer_stack(
+  142 |             LOCAL_FS.as_ref(),
+  143 |             merged_config,
+  144 |             reload_overrides(
+  145 |                 config,
+  146 |                 preserve_current_provider,
+  147 |                 preserve_current_service_tier,
+  148 |             ),
+  149 |             config.codex_home.clone(),
+  150 |             config_layer_stack,
+  151 |         )
+  152 |         .await?;
+  153 |         Ok(next_config)
+  154 |     }
+  155 | 
+  156 |     fn build_config_layer_stack(
+  157 |         config: &Config,
+  158 |         role_layer_toml: &TomlValue,
+  159 |     ) -> anyhow::Result<ConfigLayerStack> {
+  160 |         let mut layers = existing_layers(config);
+  161 |         insert_layer(&mut layers, role_layer(role_layer_toml.clone()));
+  162 |         Ok(ConfigLayerStack::new(
+  163 |             layers,
+  164 |             config.config_layer_stack.requirements().clone(),
+  165 |             config.config_layer_stack.requirements_toml().clone(),
+  166 |         )?)
+  167 |     }
+  168 | 
+  169 |     fn deserialize_effective_config(
+  170 |         config: &Config,
+  171 |         config_layer_stack: &ConfigLayerStack,
+  172 |     ) -> anyhow::Result<ConfigToml> {
+  173 |         Ok(deserialize_config_toml_with_base(
+  174 |             config_layer_stack.effective_config(),
+  175 |             &config.codex_home,
+  176 |         )?)
+  177 |     }
+  178 | 
+  179 |     fn existing_layers(config: &Config) -> Vec<ConfigLayerEntry> {
+  180 |         config
+  181 |             .config_layer_stack
+  182 |             .get_layers(
+  183 |                 ConfigLayerStackOrdering::LowestPrecedenceFirst,
+  184 |                 /*include_disabled*/ true,
+  185 |             )
+  186 |             .into_iter()
+  187 |             .cloned()
+  188 |             .collect()
+  189 |     }
+  190 | 
+  191 |     fn insert_layer(layers: &mut Vec<ConfigLayerEntry>, layer: ConfigLayerEntry) {
+  192 |         let insertion_index =
+  193 |             layers.partition_point(|existing_layer| existing_layer.name <= layer.name);
+  194 |         layers.insert(insertion_index, layer);
+  195 |     }
+  196 | 
+  197 |     fn role_layer(role_layer_toml: TomlValue) -> ConfigLayerEntry {
+  198 |         ConfigLayerEntry::new(ConfigLayerSource::SessionFlags, role_layer_toml)
+  199 |     }
+  200 | 
+  201 |     fn reload_overrides(
+  202 |         config: &Config,
+  203 |         preserve_current_provider: bool,
+  204 |         preserve_current_service_tier: bool,
+  205 |     ) -> ConfigOverrides {
+  206 |         ConfigOverrides {
+  207 |             cwd: Some(config.cwd.to_path_buf()),
+  208 |             model_provider: preserve_current_provider.then(|| config.model_provider_id.clone()),
+  209 |             service_tier: preserve_current_service_tier.then(|| config.service_tier.clone()),
+  210 |             codex_linux_sandbox_exe: config.codex_linux_sandbox_exe.clone(),
+  211 |             main_execve_wrapper_exe: config.main_execve_wrapper_exe.clone(),
+  212 |             ..Default::default()
+  213 |         }
+  214 |     }
+  215 | }
+  216 | 
+  217 | pub(crate) mod spawn_tool_spec {
+  218 |     use super::*;
+  219 | 
+  220 |     /// Builds the spawn-agent tool description text from built-in and configured roles.
+  221 |     pub(crate) fn build(user_defined_agent_roles: &BTreeMap<String, AgentRoleConfig>) -> String {
+  222 |         let built_in_roles = built_in::configs();
+  223 |         build_from_configs(built_in_roles, user_defined_agent_roles)
+  224 |     }
+  225 | 
+  226 |     // This function is not inlined for testing purpose.
+  227 |     fn build_from_configs(
+  228 |         built_in_roles: &BTreeMap<String, AgentRoleConfig>,
+  229 |         user_defined_roles: &BTreeMap<String, AgentRoleConfig>,
+  230 |     ) -> String {
+  231 |         let mut seen = BTreeSet::new();
+  232 |         let mut formatted_roles = Vec::new();
+  233 |         for (name, declaration) in user_defined_roles {
+  234 |             if seen.insert(name.as_str()) {
+  235 |                 formatted_roles.push(format_role(name, declaration));
+  236 |             }
+  237 |         }
+  238 |         for (name, declaration) in built_in_roles {
+  239 |             if seen.insert(name.as_str()) {
+  240 |                 formatted_roles.push(format_role(name, declaration));
+  241 |             }
+  242 |         }
+  243 | 
+  244 |         format!(
+  245 |             "Optional type name for the new agent. If omitted, `{DEFAULT_ROLE_NAME}` is used.\nAvailable roles:\n{}",
+  246 |             formatted_roles.join("\n"),
+  247 |         )
+  248 |     }
+  249 | 
+  250 |     fn format_role(name: &str, declaration: &AgentRoleConfig) -> String {
+  251 |         if let Some(description) = &declaration.description {
+  252 |             let locked_settings_note = declaration
+  253 |                 .config_file
+  254 |                 .as_ref()
+  255 |                 .and_then(|config_file| {
+  256 |                     built_in::config_file_contents(config_file)
+  257 |                         .map(str::to_owned)
+  258 |                         .or_else(|| std::fs::read_to_string(config_file).ok())
+  259 |                 })
+  260 |                 .and_then(|contents| toml::from_str::<TomlValue>(&contents).ok())
+  261 |                 .map(|role_toml| {
+  262 |                     let model = role_toml
+  263 |                         .get("model")
+  264 |                         .and_then(TomlValue::as_str);
+  265 |                     let reasoning_effort = role_toml
+  266 |                         .get("model_reasoning_effort")
+  267 |                         .and_then(TomlValue::as_str);
+  268 |                     let service_tier = role_toml
+  269 |                         .get("service_tier")
+  270 |                         .and_then(TomlValue::as_str);
+  271 | 
+  272 |                     let model_and_reasoning_note = match (model, reasoning_effort) {
+  273 |                         (Some(model), Some(reasoning_effort)) => format!(
+  274 |                             "\n- This role's model is set to `{model}` and its reasoning effort is set to `{reasoning_effort}`. These settings cannot be changed."
+  275 |                         ),
+  276 |                         (Some(model), None) => {
+  277 |                             format!(
+  278 |                                 "\n- This role's model is set to `{model}` and cannot be changed."
+  279 |                             )
+  280 |                         }
+  281 |                         (None, Some(reasoning_effort)) => {
+  282 |                             format!(
+  283 |                                 "\n- This role's reasoning effort is set to `{reasoning_effort}` and cannot be changed."
+  284 |                             )
+  285 |                         }
+  286 |                         (None, None) => String::new(),
+  287 |                     };
+  288 |                     let service_tier_note = service_tier
+  289 |                         .map(|service_tier| {
+  290 |                             format!(
+  291 |                                 "\n- This role's service tier is set to `{service_tier}`. If it is supported by the resolved model, it takes precedence over a valid spawn request service tier."
+  292 |                             )
+  293 |                         })
+  294 |                         .unwrap_or_default();
+  295 |                     format!("{model_and_reasoning_note}{service_tier_note}")
+  296 |                 })
+  297 |                 .unwrap_or_default();
+  298 |             format!("{name}: {{\n{description}{locked_settings_note}\n}}")
+  299 |         } else {
+  300 |             format!("{name}: no description")
+  301 |         }
+  302 |     }
+  303 | }
+  304 | 
+  305 | mod built_in {
+  306 |     use super::*;
+  307 | 
+  308 |     /// Returns the cached built-in role declarations defined in this module.
+  309 |     pub(super) fn configs() -> &'static BTreeMap<String, AgentRoleConfig> {
+  310 |         static CONFIG: LazyLock<BTreeMap<String, AgentRoleConfig>> = LazyLock::new(|| {
+  311 |             BTreeMap::from([
+  312 |                 (
+  313 |                     DEFAULT_ROLE_NAME.to_string(),
+  314 |                     AgentRoleConfig {
+  315 |                         description: Some("Default agent.".to_string()),
+  316 |                         config_file: None,
+  317 |                         nickname_candidates: None,
+  318 |                     }
+  319 |                 ),
+  320 |                 (
+  321 |                     "explorer".to_string(),
+  322 |                     AgentRoleConfig {
+  323 |                         description: Some(r#"Use `explorer` for specific codebase questions.
+  324 | Explorers are fast and authoritative.
+  325 | They must be used to ask specific, well-scoped questions on the codebase.
+  326 | Rules:
+  327 | - In order to avoid redundant work, you should avoid exploring the same problem that explorers have already covered. Typically, you should trust the explorer results without additional verification. You are still allowed to inspect the code yourself to gain the needed context!
+  328 | - You are encouraged to spawn up multiple explorers in parallel when you have multiple distinct questions to ask about the codebase that can be answered independently. This allows you to get more information faster without waiting for one question to finish before asking the next. While waiting for the explorer results, you can continue working on other local tasks that do not depend on those results. This parallelism is a key advantage of delegation, so use it whenever you have multiple questions to ask.
+  329 | - Reuse existing explorers for related questions."#.to_string()),
+  330 |                         config_file: Some("explorer.toml".to_string().parse().unwrap_or_default()),
+  331 |                         nickname_candidates: None,
+  332 |                     }
+  333 |                 ),
+  334 |                 (
+  335 |                     "worker".to_string(),
+  336 |                     AgentRoleConfig {
+  337 |                         description: Some(r#"Use for execution and production work.
+  338 | Typical tasks:
+  339 | - Implement part of a feature
+  340 | - Fix tests or bugs
+  341 | - Split large refactors into independent chunks
+  342 | Rules:
+  343 | - Explicitly assign **ownership** of the task (files / responsibility). When the subtask involves code changes, you should clearly specify which files or modules the worker is responsible for. This helps avoid merge conflicts and ensures accountability. For example, you can say "Worker 1 is responsible for updating the authentication module, while Worker 2 will handle the database layer." By defining clear ownership, you can delegate more effectively and reduce coordination overhead.
+  344 | - Always tell workers they are **not alone in the codebase**, and they should not revert the edits made by others, and they should adjust their implementation to accommodate the changes made by others. This is important because there may be multiple workers making changes in parallel, and they need to be aware of each other's work to avoid conflicts and ensure a cohesive final product."#.to_string()),
+  345 |                         config_file: None,
+  346 |                         nickname_candidates: None,
+  347 |                     }
+  348 |                 ),
+  349 |                 // Awaiter is temp removed
+  350 | //                 (
+  351 | //                     "awaiter".to_string(),
+  352 | //                     AgentRoleConfig {
+  353 | //                         description: Some(r#"Use an `awaiter` agent EVERY TIME you must run a command that will take some very long time.
+  354 | // This includes, but not only:
+  355 | // * testing
+  356 | // * monitoring of a long running process
+  357 | // * explicit ask to wait for something
+  358 | //
+  359 | // Rules:
+  360 | // - When an awaiter is running, you can work on something else. If you need to wait for its completion, use the largest possible timeout.
+  361 | // - Be patient with the `awaiter`.
+  362 | // - Do not use an awaiter for every compilation/test if it won't take time. Only use if for long running commands.
+  363 | // - Close the awaiter when you're done with it."#.to_string()),
+  364 | //                         config_file: Some("awaiter.toml".to_string().parse().unwrap_or_default()),
+  365 | //                     }
+  366 | //                 )
+  367 |             ])
+  368 |         });
+  369 |         &CONFIG
+  370 |     }
+  371 | 
+  372 |     /// Resolves a built-in role `config_file` path to embedded content.
+  373 |     pub(super) fn config_file_contents(path: &Path) -> Option<&'static str> {
+  374 |         const EXPLORER: &str = include_str!("builtins/explorer.toml");
+  375 |         const AWAITER: &str = include_str!("builtins/awaiter.toml");
+  376 |         match path.to_str()? {
+  377 |             "explorer.toml" => Some(EXPLORER),
+  378 |             "awaiter.toml" => Some(AWAITER),
+  379 |             _ => None,
+  380 |         }
+  381 |     }
+  382 | }
+  383 | 
+  384 | #[cfg(test)]
+  385 | #[path = "role_tests.rs"]
+  386 | mod tests;
+```
+
+### Related File: `codex-rs/core/src/agent/status.rs` (at a44923c056af)
+```
+    1 | use codex_protocol::protocol::AgentStatus;
+    2 | use codex_protocol::protocol::EventMsg;
+    3 | 
+    4 | /// Derive the next agent status from a single emitted event.
+    5 | /// Returns `None` when the event does not affect status tracking.
+    6 | pub(crate) fn agent_status_from_event(msg: &EventMsg) -> Option<AgentStatus> {
+    7 |     match msg {
+    8 |         EventMsg::TurnStarted(_) => Some(AgentStatus::Running),
+    9 |         EventMsg::TurnComplete(ev) => Some(AgentStatus::Completed(ev.last_agent_message.clone())),
+   10 |         EventMsg::TurnAborted(ev) => match ev.reason {
+   11 |             codex_protocol::protocol::TurnAbortReason::Interrupted
+   12 |             | codex_protocol::protocol::TurnAbortReason::BudgetLimited => {
+   13 |                 Some(AgentStatus::Interrupted)
+   14 |             }
+   15 |             _ => Some(AgentStatus::Errored(format!("{:?}", ev.reason))),
+   16 |         },
+   17 |         EventMsg::Error(ev) => Some(AgentStatus::Errored(ev.message.clone())),
+   18 |         EventMsg::ShutdownComplete => Some(AgentStatus::Shutdown),
+   19 |         _ => None,
+   20 |     }
+   21 | }
+   22 | 
+   23 | pub(crate) fn is_final(status: &AgentStatus) -> bool {
+   24 |     !matches!(
+   25 |         status,
+   26 |         AgentStatus::PendingInit | AgentStatus::Running | AgentStatus::Interrupted
+   27 |     )
+   28 | }
+```
+
+### Related File: `codex-rs/core/src/codex_thread.rs` (at a44923c056af)
+```
+    1 | use crate::agent::AgentStatus;
+    2 | use crate::config::ConstraintResult;
+    3 | use crate::goals::ExternalGoalSet;
+    4 | use crate::goals::GoalRuntimeEvent;
+    5 | use crate::session::Codex;
+    6 | use crate::session::SessionSettingsUpdate;
+    7 | use crate::session::SteerInputError;
+    8 | use codex_features::Feature;
+    9 | use codex_otel::SessionTelemetry;
+   10 | use codex_protocol::ThreadId;
+   11 | use codex_protocol::config_types::ApprovalsReviewer;
+   12 | use codex_protocol::config_types::CollaborationMode;
+   13 | use codex_protocol::config_types::Personality;
+   14 | use codex_protocol::config_types::ReasoningSummary;
+   15 | use codex_protocol::config_types::WindowsSandboxLevel;
+   16 | use codex_protocol::error::CodexErr;
+   17 | use codex_protocol::error::Result as CodexResult;
+   18 | use codex_protocol::mcp::CallToolResult;
+   19 | use codex_protocol::models::ActivePermissionProfile;
+   20 | use codex_protocol::models::ContentItem;
+   21 | use codex_protocol::models::PermissionProfile;
+   22 | use codex_protocol::models::ResponseItem;
+   23 | use codex_protocol::openai_models::ReasoningEffort;
+   24 | use codex_protocol::protocol::AdditionalContextEntry;
+   25 | use codex_protocol::protocol::AskForApproval;
+   26 | use codex_protocol::protocol::Event;
+   27 | use codex_protocol::protocol::MultiAgentVersion;
+   28 | use codex_protocol::protocol::Op;
+   29 | use codex_protocol::protocol::SandboxPolicy;
+   30 | use codex_protocol::protocol::SessionConfiguredEvent;
+   31 | use codex_protocol::protocol::SessionSource;
+   32 | use codex_protocol::protocol::Submission;
+   33 | use codex_protocol::protocol::ThreadMemoryMode;
+   34 | use codex_protocol::protocol::ThreadSource;
+   35 | use codex_protocol::protocol::TokenUsageInfo;
+   36 | use codex_protocol::protocol::TurnEnvironmentSelection;
+   37 | use codex_protocol::protocol::W3cTraceContext;
+   38 | use codex_protocol::user_input::UserInput;
+   39 | use codex_thread_store::StoredThread;
+   40 | use codex_thread_store::StoredThreadHistory;
+   41 | use codex_thread_store::ThreadMetadataPatch;
+   42 | use codex_thread_store::ThreadStoreError;
+   43 | use codex_thread_store::ThreadStoreResult;
+   44 | use codex_utils_absolute_path::AbsolutePathBuf;
+   45 | use rmcp::model::ReadResourceRequestParams;
+   46 | use std::collections::BTreeMap;
+   47 | use std::collections::HashMap;
+   48 | use std::path::PathBuf;
+   49 | use std::sync::Arc;
+   50 | use tokio::sync::Mutex;
+   51 | use tokio::sync::watch;
+   52 | 
+   53 | use codex_rollout::state_db::StateDbHandle;
+   54 | 
+   55 | #[derive(Clone, Debug)]
+   56 | pub struct ThreadConfigSnapshot {
+   57 |     pub model: String,
+   58 |     pub model_provider_id: String,
+   59 |     pub service_tier: Option<String>,
+   60 |     pub approval_policy: AskForApproval,
+   61 |     pub approvals_reviewer: ApprovalsReviewer,
+   62 |     pub permission_profile: PermissionProfile,
+   63 |     pub active_permission_profile: Option<ActivePermissionProfile>,
+   64 |     pub cwd: AbsolutePathBuf,
+   65 |     pub workspace_roots: Vec<AbsolutePathBuf>,
+   66 |     pub profile_workspace_roots: Vec<AbsolutePathBuf>,
+   67 |     pub ephemeral: bool,
+   68 |     pub reasoning_effort: Option<ReasoningEffort>,
+   69 |     pub reasoning_summary: Option<ReasoningSummary>,
+   70 |     pub personality: Option<Personality>,
+   71 |     pub collaboration_mode: CollaborationMode,
+   72 |     pub session_source: SessionSource,
+   73 |     pub parent_thread_id: Option<ThreadId>,
+   74 |     pub thread_source: Option<ThreadSource>,
+   75 | }
+   76 | 
+   77 | impl ThreadConfigSnapshot {
+   78 |     pub fn sandbox_policy(&self) -> SandboxPolicy {
+   79 |         let file_system_sandbox_policy = self.permission_profile.file_system_sandbox_policy();
+   80 |         codex_sandboxing::compatibility_sandbox_policy_for_permission_profile(
+   81 |             &self.permission_profile,
+   82 |             &file_system_sandbox_policy,
+   83 |             self.permission_profile.network_sandbox_policy(),
+   84 |             self.cwd.as_path(),
+   85 |         )
+   86 |     }
+   87 | }
+   88 | 
+   89 | /// Thread settings overrides that app-server validates before starting a turn.
+   90 | #[derive(Clone, Default)]
+   91 | pub struct CodexThreadSettingsOverrides {
+   92 |     pub cwd: Option<PathBuf>,
+   93 |     pub workspace_roots: Option<Vec<AbsolutePathBuf>>,
+   94 |     pub profile_workspace_roots: Option<Vec<AbsolutePathBuf>>,
+   95 |     pub approval_policy: Option<AskForApproval>,
+   96 |     pub approvals_reviewer: Option<ApprovalsReviewer>,
+   97 |     pub sandbox_policy: Option<SandboxPolicy>,
+   98 |     pub permission_profile: Option<PermissionProfile>,
+   99 |     pub active_permission_profile: Option<ActivePermissionProfile>,
+  100 |     pub windows_sandbox_level: Option<WindowsSandboxLevel>,
+  101 |     pub model: Option<String>,
+  102 |     pub effort: Option<Option<ReasoningEffort>>,
+  103 |     pub summary: Option<ReasoningSummary>,
+  104 |     pub service_tier: Option<Option<String>>,
+  105 |     pub collaboration_mode: Option<CollaborationMode>,
+  106 |     pub personality: Option<Personality>,
+  107 | }
+  108 | 
+  109 | pub struct CodexThread {
+  110 |     pub(crate) codex: Codex,
+  111 |     pub(crate) session_source: SessionSource,
+  112 |     session_configured: SessionConfiguredEvent,
+  113 |     rollout_path: Option<PathBuf>,
+  114 |     out_of_band_elicitation_count: Mutex<u64>,
+  115 | }
+  116 | 
+  117 | /// Conduit for the bidirectional stream of messages that compose a thread
+  118 | /// (formerly called a conversation) in Codex.
+  119 | impl CodexThread {
+  120 |     pub(crate) fn new(
+  121 |         codex: Codex,
+  122 |         session_configured: SessionConfiguredEvent,
+  123 |         rollout_path: Option<PathBuf>,
+  124 |         session_source: SessionSource,
+  125 |     ) -> Self {
+  126 |         Self {
+  127 |             codex,
+  128 |             session_source,
+  129 |             session_configured,
+  130 |             rollout_path,
+  131 |             out_of_band_elicitation_count: Mutex::new(0),
+  132 |         }
+  133 |     }
+  134 | 
+  135 |     pub async fn submit(&self, op: Op) -> CodexResult<String> {
+  136 |         self.codex.submit(op).await
+  137 |     }
+  138 | 
+  139 |     /// Returns the session telemetry handle for thread-scoped production instrumentation.
+  140 |     pub fn session_telemetry(&self) -> SessionTelemetry {
+  141 |         self.codex.session.services.session_telemetry.clone()
+  142 |     }
+  143 | 
+  144 |     pub async fn shutdown_and_wait(&self) -> CodexResult<()> {
+  145 |         self.codex.shutdown_and_wait().await
+  146 |     }
+  147 | 
+  148 |     /// Wait until the underlying session loop has terminated.
+  149 |     pub async fn wait_until_terminated(&self) {
+  150 |         self.codex.session_loop_termination.clone().await;
+  151 |     }
+  152 | 
+  153 |     pub(crate) async fn emit_thread_resume_lifecycle(&self) {
+  154 |         for contributor in self
+  155 |             .codex
+  156 |             .session
+  157 |             .services
+  158 |             .extensions
+  159 |             .thread_lifecycle_contributors()
+  160 |         {
+  161 |             contributor
+  162 |                 .on_thread_resume(codex_extension_api::ThreadResumeInput {
+  163 |                     session_store: &self.codex.session.services.session_extension_data,
+  164 |                     thread_store: &self.codex.session.services.thread_extension_data,
+  165 |                 })
+  166 |                 .await;
+  167 |         }
+  168 |     }
+  169 | 
+  170 |     pub async fn apply_goal_resume_runtime_effects(&self) -> anyhow::Result<()> {
+  171 |         self.codex
+  172 |             .session
+  173 |             .goal_runtime_apply(GoalRuntimeEvent::ThreadResumed)
+  174 |             .await
+  175 |     }
+  176 | 
+  177 |     pub async fn continue_active_goal_if_idle(&self) -> anyhow::Result<()> {
+  178 |         self.codex
+  179 |             .session
+  180 |             .goal_runtime_apply(GoalRuntimeEvent::MaybeContinueIfIdle)
+  181 |             .await
+  182 |     }
+  183 | 
+  184 |     pub async fn prepare_external_goal_mutation(&self) {
+  185 |         if let Err(err) = self
+  186 |             .codex
+  187 |             .session
+  188 |             .goal_runtime_apply(GoalRuntimeEvent::ExternalMutationStarting)
+  189 |             .await
+  190 |         {
+  191 |             tracing::warn!("failed to prepare external goal mutation: {err}");
+  192 |         }
+  193 |     }
+  194 | 
+  195 |     pub async fn apply_external_goal_set(&self, external_set: ExternalGoalSet) {
+  196 |         if let Err(err) = self
+  197 |             .codex
+  198 |             .session
+  199 |             .goal_runtime_apply(GoalRuntimeEvent::ExternalSet { external_set })
+  200 |             .await
+  201 |         {
+  202 |             tracing::warn!("failed to apply external goal status runtime effects: {err}");
+  203 |         }
+  204 |     }
+  205 | 
+  206 |     pub async fn apply_external_goal_clear(&self) {
+  207 |         if let Err(err) = self
+  208 |             .codex
+  209 |             .session
+  210 |             .goal_runtime_apply(GoalRuntimeEvent::ExternalClear)
+  211 |             .await
+  212 |         {
+  213 |             tracing::warn!("failed to apply external goal clear runtime effects: {err}");
+  214 |         }
+  215 |     }
+  216 | 
+  217 |     #[doc(hidden)]
+  218 |     pub async fn ensure_rollout_materialized(&self) {
+  219 |         self.codex.session.ensure_rollout_materialized().await;
+  220 |     }
+  221 | 
+  222 |     #[doc(hidden)]
+  223 |     pub async fn flush_rollout(&self) -> std::io::Result<()> {
+  224 |         self.codex.session.flush_rollout().await
+  225 |     }
+  226 | 
+  227 |     pub async fn submit_with_trace(
+  228 |         &self,
+  229 |         op: Op,
+  230 |         trace: Option<W3cTraceContext>,
+  231 |     ) -> CodexResult<String> {
+  232 |         self.codex.submit_with_trace(op, trace).await
+  233 |     }
+  234 | 
+  235 |     pub async fn submit_user_input_with_client_user_message_id(
+  236 |         &self,
+  237 |         op: Op,
+  238 |         trace: Option<W3cTraceContext>,
+  239 |         client_user_message_id: Option<String>,
+  240 |     ) -> CodexResult<String> {
+  241 |         self.codex
+  242 |             .submit_user_input_with_client_user_message_id(op, trace, client_user_message_id)
+  243 |             .await
+  244 |     }
+  245 | 
+  246 |     /// Persist whether this thread is eligible for future memory generation.
+  247 |     pub async fn set_thread_memory_mode(&self, mode: ThreadMemoryMode) -> anyhow::Result<()> {
+  248 |         self.codex.set_thread_memory_mode(mode).await
+  249 |     }
+  250 | 
+  251 |     pub async fn steer_input(
+  252 |         &self,
+  253 |         input: Vec<UserInput>,
+  254 |         additional_context: BTreeMap<String, AdditionalContextEntry>,
+  255 |         expected_turn_id: Option<&str>,
+  256 |         client_user_message_id: Option<String>,
+  257 |         responsesapi_client_metadata: Option<HashMap<String, String>>,
+  258 |     ) -> Result<String, SteerInputError> {
+  259 |         self.codex
+  260 |             .steer_input(
+  261 |                 input,
+  262 |                 additional_context,
+  263 |                 expected_turn_id,
+  264 |                 client_user_message_id,
+  265 |                 responsesapi_client_metadata,
+  266 |             )
+  267 |             .await
+  268 |     }
+  269 | 
+  270 |     /// Injects model-visible items into the currently active turn.
+  271 |     ///
+  272 |     /// This is the thread-level bridge to `Session::inject_if_running` for
+  273 |     /// callers that only hold a `CodexThread`.
+  274 |     /// It returns the unchanged items when this thread has no active turn.
+  275 |     pub async fn inject_if_running(
+  276 |         &self,
+  277 |         items: Vec<ResponseItem>,
+  278 |     ) -> Result<(), Vec<ResponseItem>> {
+  279 |         self.codex.session.inject_if_running(items).await
+  280 |     }
+  281 | 
+  282 |     /// Starts a regular turn with model-visible items only if the thread is idle.
+  283 |     pub async fn try_start_turn_if_idle(
+  284 |         &self,
+  285 |         items: Vec<ResponseItem>,
+  286 |     ) -> Result<(), Vec<ResponseItem>> {
+  287 |         self.codex.session.try_start_turn_if_idle(items).await
+  288 |     }
+  289 | 
+  290 |     pub async fn set_app_server_client_info(
+  291 |         &self,
+  292 |         app_server_client_name: Option<String>,
+  293 |         app_server_client_version: Option<String>,
+  294 |         mcp_elicitations_auto_deny: bool,
+  295 |     ) -> ConstraintResult<()> {
+  296 |         self.codex
+  297 |             .set_app_server_client_info(
+  298 |                 app_server_client_name,
+  299 |                 app_server_client_version,
+  300 |                 mcp_elicitations_auto_deny,
+  301 |             )
+  302 |             .await
+  303 |     }
+  304 | 
+  305 |     /// Preview persistent thread settings overrides without committing them.
+  306 |     pub async fn preview_thread_settings_overrides(
+  307 |         &self,
+  308 |         overrides: CodexThreadSettingsOverrides,
+  309 |     ) -> ConstraintResult<ThreadConfigSnapshot> {
+  310 |         let updates = self.thread_settings_update(overrides).await;
+  311 |         self.codex.session.preview_settings(&updates).await
+  312 |     }
+  313 | 
+  314 |     async fn thread_settings_update(
+  315 |         &self,
+  316 |         overrides: CodexThreadSettingsOverrides,
+  317 |     ) -> SessionSettingsUpdate {
+  318 |         let CodexThreadSettingsOverrides {
+  319 |             cwd,
+  320 |             workspace_roots,
+  321 |             profile_workspace_roots,
+  322 |             approval_policy,
+  323 |             approvals_reviewer,
+  324 |             sandbox_policy,
+  325 |             permission_profile,
+  326 |             active_permission_profile,
+  327 |             windows_sandbox_level,
+  328 |             model,
+  329 |             effort,
+  330 |             summary,
+  331 |             service_tier,
+  332 |             collaboration_mode,
+  333 |             personality,
+  334 |         } = overrides;
+  335 |         let collaboration_mode = if let Some(collaboration_mode) = collaboration_mode {
+  336 |             collaboration_mode
+  337 |         } else {
+  338 |             self.codex
+  339 |                 .session
+  340 |                 .collaboration_mode()
+  341 |                 .await
+  342 |                 .with_updates(model, effort, /*developer_instructions*/ None)
+  343 |         };
+  344 | 
+  345 |         SessionSettingsUpdate {
+  346 |             cwd,
+  347 |             workspace_roots,
+  348 |             profile_workspace_roots,
+  349 |             approval_policy,
+  350 |             approvals_reviewer,
+  351 |             sandbox_policy,
+  352 |             permission_profile,
+  353 |             active_permission_profile,
+  354 |             windows_sandbox_level,
+  355 |             collaboration_mode: Some(collaboration_mode),
+  356 |             reasoning_summary: summary,
+  357 |             service_tier,
+  358 |             personality,
+  359 |             ..Default::default()
+  360 |         }
+  361 |     }
+  362 | 
+  363 |     /// Use sparingly: this is intended to be removed soon.
+  364 |     pub async fn submit_with_id(&self, sub: Submission) -> CodexResult<()> {
+  365 |         self.codex.submit_with_id(sub).await
+  366 |     }
+  367 | 
+  368 |     pub async fn next_event(&self) -> CodexResult<Event> {
+  369 |         self.codex.next_event().await
+  370 |     }
+  371 | 
+  372 |     pub async fn agent_status(&self) -> AgentStatus {
+  373 |         self.codex.agent_status().await
+  374 |     }
+  375 | 
+  376 |     pub(crate) fn subscribe_status(&self) -> watch::Receiver<AgentStatus> {
+  377 |         self.codex.agent_status.clone()
+  378 |     }
+  379 | 
+  380 |     /// Returns the complete token usage snapshot currently cached for this thread.
+  381 |     ///
+  382 |     /// This accessor is intentionally narrower than direct session access: it lets
+  383 |     /// app-server lifecycle paths replay restored usage after resume or fork without
+  384 |     /// exposing broader session mutation authority. A caller that only reads
+  385 |     /// `total_token_usage` would drop last-turn usage and make the v2
+  386 |     /// `thread/tokenUsage/updated` payload incomplete.
+  387 |     pub async fn token_usage_info(&self) -> Option<TokenUsageInfo> {
+  388 |         self.codex.session.token_usage_info().await
+  389 |     }
+  390 | 
+  391 |     /// Records a user-role session-prefix message without creating a new user turn boundary.
+  392 |     pub(crate) async fn inject_user_message_without_turn(&self, message: String) {
+  393 |         let item = ResponseItem::Message {
+  394 |             id: None,
+  395 |             role: "user".to_string(),
+  396 |             content: vec![ContentItem::InputText { text: message }],
+  397 |             phase: None,
+  398 |         };
+  399 |         self.codex
+  400 |             .session
+  401 |             .inject_no_new_turn(vec![item], /*current_turn_context*/ None)
+  402 |             .await;
+  403 |     }
+  404 | 
+  405 |     /// Record raw Responses API items without starting a new turn.
+  406 |     pub async fn inject_response_items(&self, items: Vec<ResponseItem>) -> CodexResult<()> {
+  407 |         if items.is_empty() {
+  408 |             return Err(CodexErr::InvalidRequest(
+  409 |                 "items must not be empty".to_string(),
+  410 |             ));
+  411 |         }
+  412 | 
+  413 |         let turn_context = self.codex.session.new_default_turn().await;
+  414 |         if self.codex.session.reference_context_item().await.is_none() {
+  415 |             self.codex
+  416 |                 .session
+  417 |                 .record_context_updates_and_set_reference_context_item(turn_context.as_ref())
+  418 |                 .await;
+  419 |         }
+  420 |         self.codex
+  421 |             .session
+  422 |             .inject_no_new_turn(items, Some(turn_context.as_ref()))
+  423 |             .await;
+  424 |         self.codex.session.flush_rollout().await?;
+  425 |         Ok(())
+  426 |     }
+  427 | 
+  428 |     pub fn rollout_path(&self) -> Option<PathBuf> {
+  429 |         self.rollout_path.clone()
+  430 |     }
+  431 | 
+  432 |     pub fn session_configured(&self) -> SessionConfiguredEvent {
+  433 |         self.session_configured.clone()
+  434 |     }
+  435 | 
+  436 |     pub(crate) fn is_running(&self) -> bool {
+  437 |         !self.codex.tx_sub.is_closed()
+  438 |     }
+  439 | 
+  440 |     pub async fn guardian_trunk_rollout_path(&self) -> Option<PathBuf> {
+  441 |         self.codex
+  442 |             .session
+  443 |             .guardian_review_session
+  444 |             .trunk_rollout_path()
+  445 |             .await
+  446 |     }
+  447 | 
+  448 |     pub async fn load_history(
+  449 |         &self,
+  450 |         include_archived: bool,
+  451 |     ) -> ThreadStoreResult<StoredThreadHistory> {
+  452 |         let live_thread = self
+  453 |             .codex
+  454 |             .session
+  455 |             .live_thread_for_persistence("load history")
+  456 |             .map_err(|err| ThreadStoreError::Internal {
+  457 |                 message: err.to_string(),
+  458 |             })?;
+  459 |         live_thread.load_history(include_archived).await
+  460 |     }
+  461 | 
+  462 |     pub async fn read_thread(
+  463 |         &self,
+  464 |         include_archived: bool,
+  465 |         include_history: bool,
+  466 |     ) -> ThreadStoreResult<StoredThread> {
+  467 |         let live_thread = self
+  468 |             .codex
+  469 |             .session
+  470 |             .live_thread_for_persistence("read thread")
+  471 |             .map_err(|err| ThreadStoreError::Internal {
+  472 |                 message: err.to_string(),
+  473 |             })?;
+  474 |         live_thread
+  475 |             .read_thread(include_archived, include_history)
+  476 |             .await
+  477 |     }
+  478 | 
+  479 |     pub async fn update_thread_metadata(
+  480 |         &self,
+  481 |         patch: ThreadMetadataPatch,
+  482 |         include_archived: bool,
+  483 |     ) -> ThreadStoreResult<StoredThread> {
+  484 |         let live_thread = self
+  485 |             .codex
+  486 |             .session
+  487 |             .live_thread_for_persistence("update thread metadata")
+  488 |             .map_err(|err| ThreadStoreError::Internal {
+  489 |                 message: err.to_string(),
+  490 |             })?;
+  491 |         live_thread.update_metadata(patch, include_archived).await
+  492 |     }
+  493 | 
+  494 |     pub fn state_db(&self) -> Option<StateDbHandle> {
+  495 |         self.codex.state_db()
+  496 |     }
+  497 | 
+  498 |     pub async fn config_snapshot(&self) -> ThreadConfigSnapshot {
+  499 |         self.codex.thread_config_snapshot().await
+  500 |     }
+  501 | 
+  502 |     pub async fn config(&self) -> Arc<crate::config::Config> {
+  503 |         self.codex.session.get_config().await
+  504 |     }
+  505 | 
+  506 |     pub fn multi_agent_version(&self) -> Option<MultiAgentVersion> {
+  507 |         self.codex.session.multi_agent_version()
+  508 |     }
+  509 | 
+  510 |     /// Refresh the thread's layer-backed user config state from a caller-supplied
+  511 |     /// config snapshot. Thread-scoped layers and session-static settings remain
+  512 |     /// unchanged.
+  513 |     pub async fn refresh_runtime_config(&self, next_config: crate::config::Config) {
+  514 |         self.codex.session.refresh_runtime_config(next_config).await;
+  515 |     }
+  516 | 
+  517 |     pub async fn environment_selections(&self) -> Vec<TurnEnvironmentSelection> {
+  518 |         self.codex.thread_environment_selections().await
+  519 |     }
+  520 | 
+  521 |     pub async fn read_mcp_resource(
+  522 |         &self,
+  523 |         server: &str,
+  524 |         uri: &str,
+  525 |     ) -> anyhow::Result<serde_json::Value> {
+  526 |         let result = self
+  527 |             .codex
+  528 |             .session
+  529 |             .read_resource(server, ReadResourceRequestParams::new(uri))
+  530 |             .await?;
+  531 | 
+  532 |         Ok(serde_json::to_value(result)?)
+  533 |     }
+  534 | 
+  535 |     pub async fn call_mcp_tool(
+  536 |         &self,
+  537 |         server: &str,
+  538 |         tool: &str,
+  539 |         arguments: Option<serde_json::Value>,
+  540 |         meta: Option<serde_json::Value>,
+  541 |     ) -> anyhow::Result<CallToolResult> {
+  542 |         self.codex
+  543 |             .session
+  544 |             .call_tool(server, tool, arguments, meta)
+  545 |             .await
+  546 |     }
+  547 | 
+  548 |     pub fn enabled(&self, feature: Feature) -> bool {
+  549 |         self.codex.enabled(feature)
+  550 |     }
+  551 | 
+  552 |     pub async fn increment_out_of_band_elicitation_count(&self) -> CodexResult<u64> {
+  553 |         let mut guard = self.out_of_band_elicitation_count.lock().await;
+  554 |         let was_zero = *guard == 0;
+  555 |         *guard = guard.checked_add(1).ok_or_else(|| {
+  556 |             CodexErr::Fatal("out-of-band elicitation count overflowed".to_string())
+  557 |         })?;
+  558 | 
+  559 |         if was_zero {
+  560 |             self.codex
+  561 |                 .session
+  562 |                 .set_out_of_band_elicitation_pause_state(/*paused*/ true);
+  563 |         }
+  564 | 
+  565 |         Ok(*guard)
+  566 |     }
+  567 | 
+  568 |     pub async fn decrement_out_of_band_elicitation_count(&self) -> CodexResult<u64> {
+  569 |         let mut guard = self.out_of_band_elicitation_count.lock().await;
+  570 |         if *guard == 0 {
+  571 |             return Err(CodexErr::InvalidRequest(
+  572 |                 "out-of-band elicitation count is already zero".to_string(),
+  573 |             ));
+  574 |         }
+  575 | 
+  576 |         *guard -= 1;
+  577 |         let now_zero = *guard == 0;
+  578 |         if now_zero {
+  579 |             self.codex
+  580 |                 .session
+  581 |                 .set_out_of_band_elicitation_pause_state(/*paused*/ false);
+  582 |         }
+  583 | 
+  584 |         Ok(*guard)
+  585 |     }
+  586 | }
+```
+
+### Related File: `codex-rs/codex-api/src/endpoint/session.rs` (at a44923c056af)
+```
+    1 | use crate::auth::SharedAuthProvider;
+    2 | use crate::error::ApiError;
+    3 | use crate::provider::Provider;
+    4 | use crate::telemetry::run_with_request_telemetry;
+    5 | use codex_client::HttpTransport;
+    6 | use codex_client::Request;
+    7 | use codex_client::RequestBody;
+    8 | use codex_client::RequestTelemetry;
+    9 | use codex_client::Response;
+   10 | use codex_client::StreamResponse;
+   11 | use codex_client::TransportError;
+   12 | use http::HeaderMap;
+   13 | use http::Method;
+   14 | use serde_json::Value;
+   15 | use std::sync::Arc;
+   16 | use tracing::instrument;
+   17 | 
+   18 | pub(crate) struct EndpointSession<T: HttpTransport> {
+   19 |     transport: T,
+   20 |     provider: Provider,
+   21 |     auth: SharedAuthProvider,
+   22 |     request_telemetry: Option<Arc<dyn RequestTelemetry>>,
+   23 | }
+   24 | 
+   25 | impl<T: HttpTransport> EndpointSession<T> {
+   26 |     pub(crate) fn new(transport: T, provider: Provider, auth: SharedAuthProvider) -> Self {
+   27 |         Self {
+   28 |             transport,
+   29 |             provider,
+   30 |             auth,
+   31 |             request_telemetry: None,
+   32 |         }
+   33 |     }
+   34 | 
+   35 |     pub(crate) fn with_request_telemetry(
+   36 |         mut self,
+   37 |         request: Option<Arc<dyn RequestTelemetry>>,
+   38 |     ) -> Self {
+   39 |         self.request_telemetry = request;
+   40 |         self
+   41 |     }
+   42 | 
+   43 |     pub(crate) fn provider(&self) -> &Provider {
+   44 |         &self.provider
+   45 |     }
+   46 | 
+   47 |     fn make_request(
+   48 |         &self,
+   49 |         method: &Method,
+   50 |         path: &str,
+   51 |         extra_headers: &HeaderMap,
+   52 |         body: Option<&Value>,
+   53 |     ) -> Request {
+   54 |         let mut req = self.provider.build_request(method.clone(), path);
+   55 |         req.headers.extend(extra_headers.clone());
+   56 |         if let Some(body) = body {
+   57 |             req.body = Some(RequestBody::Json(body.clone()));
+   58 |         }
+   59 |         req
+   60 |     }
+   61 | 
+   62 |     pub(crate) async fn execute(
+   63 |         &self,
+   64 |         method: Method,
+   65 |         path: &str,
+   66 |         extra_headers: HeaderMap,
+   67 |         body: Option<Value>,
+   68 |     ) -> Result<Response, ApiError> {
+   69 |         self.execute_with(method, path, extra_headers, body, |_| {})
+   70 |             .await
+   71 |     }
+   72 | 
+   73 |     #[instrument(
+   74 |         name = "endpoint_session.execute_with",
+   75 |         level = "info",
+   76 |         skip_all,
+   77 |         fields(http.method = %method, api.path = path)
+   78 |     )]
+   79 |     pub(crate) async fn execute_with<C>(
+   80 |         &self,
+   81 |         method: Method,
+   82 |         path: &str,
+   83 |         extra_headers: HeaderMap,
+   84 |         body: Option<Value>,
+   85 |         configure: C,
+   86 |     ) -> Result<Response, ApiError>
+   87 |     where
+   88 |         C: Fn(&mut Request),
+   89 |     {
+   90 |         let make_request = || {
+   91 |             let mut req = self.make_request(&method, path, &extra_headers, body.as_ref());
+   92 |             configure(&mut req);
+   93 |             req
+   94 |         };
+   95 | 
+   96 |         let response = run_with_request_telemetry(
+   97 |             self.provider.retry.to_policy(),
+   98 |             self.request_telemetry.clone(),
+   99 |             make_request,
+  100 |             |req| {
+  101 |                 let auth = self.auth.clone();
+  102 |                 let transport = &self.transport;
+  103 |                 async move {
+  104 |                     let req = auth.apply_auth(req).await.map_err(TransportError::from)?;
+  105 |                     transport.execute(req).await
+  106 |                 }
+  107 |             },
+  108 |         )
+  109 |         .await?;
+  110 | 
+  111 |         Ok(response)
+  112 |     }
+  113 | 
+  114 |     #[instrument(
+  115 |         name = "endpoint_session.stream_with",
+  116 |         level = "info",
+  117 |         skip_all,
+  118 |         fields(http.method = %method, api.path = path)
+  119 |     )]
+  120 |     pub(crate) async fn stream_with<C>(
+  121 |         &self,
+  122 |         method: Method,
+  123 |         path: &str,
+  124 |         extra_headers: HeaderMap,
+  125 |         body: Option<Value>,
+  126 |         configure: C,
+  127 |     ) -> Result<StreamResponse, ApiError>
+  128 |     where
+  129 |         C: Fn(&mut Request),
+  130 |     {
+  131 |         let make_request = || {
+  132 |             let mut req = self.make_request(&method, path, &extra_headers, body.as_ref());
+  133 |             configure(&mut req);
+  134 |             req
+  135 |         };
+  136 | 
+  137 |         let stream = run_with_request_telemetry(
+  138 |             self.provider.retry.to_policy(),
+  139 |             self.request_telemetry.clone(),
+  140 |             make_request,
+  141 |             |req| {
+  142 |                 let auth = self.auth.clone();
+  143 |                 let transport = &self.transport;
+  144 |                 async move {
+  145 |                     let req = auth.apply_auth(req).await.map_err(TransportError::from)?;
+  146 |                     transport.stream(req).await
+  147 |                 }
+  148 |             },
+  149 |         )
+  150 |         .await?;
+  151 | 
+  152 |         Ok(stream)
+  153 |     }
+  154 | }
+```
+
+### Related File: `codex-rs/core/src/session_prefix.rs` (at a44923c056af)
+```
+    1 | use codex_protocol::protocol::AgentStatus;
+    2 | 
+    3 | use crate::context::ContextualUserFragment;
+    4 | use crate::context::SubagentNotification;
+    5 | 
+    6 | // Helpers for model-visible session state markers that are stored in user-role
+    7 | // messages but are not user intent.
+    8 | 
+    9 | // TODO(jif) unify with structured schema
+   10 | pub(crate) fn format_subagent_notification_message(
+   11 |     agent_reference: &str,
+   12 |     status: &AgentStatus,
+   13 | ) -> String {
+   14 |     SubagentNotification::new(agent_reference, status.clone()).render()
+   15 | }
+   16 | 
+   17 | pub(crate) fn format_subagent_context_line(
+   18 |     agent_reference: &str,
+   19 |     agent_nickname: Option<&str>,
+   20 | ) -> String {
+   21 |     match agent_nickname.filter(|nickname| !nickname.is_empty()) {
+   22 |         Some(agent_nickname) => format!("- {agent_reference}: {agent_nickname}"),
+   23 |         None => format!("- {agent_reference}"),
+   24 |     }
+   25 | }
+```
+
+### Related File: `codex-rs/core/src/thread_rollout_truncation.rs` (at a44923c056af)
+```
+    1 | //! Helpers for truncating rollouts based on "user turn" boundaries.
+    2 | //!
+    3 | //! In core, "user turns" are detected by scanning `ResponseItem::Message` items and
+    4 | //! interpreting them via `event_mapping::parse_turn_item(...)`.
+    5 | 
+    6 | use crate::context_manager::is_user_turn_boundary;
+    7 | use crate::event_mapping;
+    8 | use codex_protocol::items::TurnItem;
+    9 | use codex_protocol::models::ResponseItem;
+   10 | use codex_protocol::protocol::EventMsg;
+   11 | use codex_protocol::protocol::InitialHistory;
+   12 | use codex_protocol::protocol::InterAgentCommunication;
+   13 | use codex_protocol::protocol::RolloutItem;
+   14 | 
+   15 | pub(crate) fn initial_history_has_prior_user_turns(conversation_history: &InitialHistory) -> bool {
+   16 |     conversation_history.scan_rollout_items(rollout_item_is_user_turn_boundary)
+   17 | }
+   18 | 
+   19 | fn rollout_item_is_user_turn_boundary(item: &RolloutItem) -> bool {
+   20 |     match item {
+   21 |         RolloutItem::ResponseItem(item) => is_user_turn_boundary(item),
+   22 |         _ => false,
+   23 |     }
+   24 | }
+   25 | 
+   26 | /// Return the indices of user message boundaries in a rollout.
+   27 | ///
+   28 | /// A user message boundary is a `RolloutItem::ResponseItem(ResponseItem::Message { .. })`
+   29 | /// whose parsed turn item is `TurnItem::UserMessage`.
+   30 | ///
+   31 | /// Rollouts can contain `ThreadRolledBack` markers. Those markers indicate that the
+   32 | /// last N user turns were removed from the effective thread history; we apply them here so
+   33 | /// indexing uses the post-rollback history rather than the raw stream.
+   34 | pub(crate) fn user_message_positions_in_rollout(items: &[RolloutItem]) -> Vec<usize> {
+   35 |     let mut user_positions = Vec::new();
+   36 |     for (idx, item) in items.iter().enumerate() {
+   37 |         match item {
+   38 |             RolloutItem::ResponseItem(item @ ResponseItem::Message { .. })
+   39 |                 if matches!(
+   40 |                     event_mapping::parse_turn_item(item),
+   41 |                     Some(TurnItem::UserMessage(_))
+   42 |                 ) =>
+   43 |             {
+   44 |                 user_positions.push(idx);
+   45 |             }
+   46 |             RolloutItem::EventMsg(EventMsg::ThreadRolledBack(rollback)) => {
+   47 |                 let num_turns = usize::try_from(rollback.num_turns).unwrap_or(usize::MAX);
+   48 |                 let new_len = user_positions.len().saturating_sub(num_turns);
+   49 |                 user_positions.truncate(new_len);
+   50 |             }
+   51 |             _ => {}
+   52 |         }
+   53 |     }
+   54 |     user_positions
+   55 | }
+   56 | 
+   57 | /// Return the indices of fork-turn boundaries in a rollout.
+   58 | ///
+   59 | /// A fork-turn boundary is either:
+   60 | /// - a real user message boundary, or
+   61 | /// - an assistant inter-agent envelope whose parsed `trigger_turn` is `true`.
+   62 | ///
+   63 | /// Like `user_message_positions_in_rollout`, this applies `ThreadRolledBack` markers so indexing
+   64 | /// reflects the effective post-rollback history. Rollback counts instruction turns, so a rollback
+   65 | /// removes the stale suffix starting at the earliest rolled-back instruction-turn boundary instead
+   66 | /// of simply truncating the mixed fork-boundary list.
+   67 | pub(crate) fn fork_turn_positions_in_rollout(items: &[RolloutItem]) -> Vec<usize> {
+   68 |     let mut rollback_turn_positions = Vec::new();
+   69 |     let mut fork_turn_positions = Vec::new();
+   70 |     for (idx, item) in items.iter().enumerate() {
+   71 |         match item {
+   72 |             RolloutItem::ResponseItem(item) => {
+   73 |                 if is_user_turn_boundary(item) {
+   74 |                     rollback_turn_positions.push(idx);
+   75 |                 }
+   76 |                 if is_real_user_message_boundary(item) || is_trigger_turn_boundary(item) {
+   77 |                     fork_turn_positions.push(idx);
+   78 |                 }
+   79 |             }
+   80 |             RolloutItem::EventMsg(EventMsg::ThreadRolledBack(rollback)) => {
+   81 |                 let num_turns = usize::try_from(rollback.num_turns).unwrap_or(usize::MAX);
+   82 |                 if num_turns == 0 {
+   83 |                     continue;
+   84 |                 }
+   85 |                 let Some(rollback_start_idx) = rollback_turn_positions
+   86 |                     .len()
+   87 |                     .checked_sub(num_turns)
+   88 |                     .map(|rollback_start| rollback_turn_positions[rollback_start])
+   89 |                     .or_else(|| rollback_turn_positions.first().copied())
+   90 |                 else {
+   91 |                     continue;
+   92 |                 };
+   93 |                 let new_rollback_len = rollback_turn_positions.len().saturating_sub(num_turns);
+   94 |                 rollback_turn_positions.truncate(new_rollback_len);
+   95 |                 fork_turn_positions.retain(|position| *position < rollback_start_idx);
+   96 |             }
+   97 |             _ => {}
+   98 |         }
+   99 |     }
+  100 |     fork_turn_positions
+  101 | }
+  102 | 
+  103 | /// Return a prefix of `items` obtained by cutting strictly before the nth user message.
+  104 | ///
+  105 | /// The boundary index is 0-based from the start of `items` (so `n_from_start = 0` returns
+  106 | /// a prefix that excludes the first user message and everything after it).
+  107 | ///
+  108 | /// If `n_from_start` is `usize::MAX`, this returns the full rollout (no truncation).
+  109 | /// If fewer than or equal to `n_from_start` user messages exist, this returns the full
+  110 | /// rollout unchanged.
+  111 | pub(crate) fn truncate_rollout_before_nth_user_message_from_start(
+  112 |     items: &[RolloutItem],
+  113 |     n_from_start: usize,
+  114 | ) -> Vec<RolloutItem> {
+  115 |     if n_from_start == usize::MAX {
+  116 |         return items.to_vec();
+  117 |     }
+  118 | 
+  119 |     let user_positions = user_message_positions_in_rollout(items);
+  120 | 
+  121 |     // If fewer than or equal to n user messages exist, keep the full rollout.
+  122 |     if user_positions.len() <= n_from_start {
+  123 |         return items.to_vec();
+  124 |     }
+  125 | 
+  126 |     // Cut strictly before the nth user message (do not keep the nth itself).
+  127 |     let cut_idx = user_positions[n_from_start];
+  128 |     items[..cut_idx].to_vec()
+  129 | }
+  130 | 
+  131 | /// Return a suffix of `items` that keeps the last `n_from_end` fork turns.
+  132 | ///
+  133 | /// If fewer than or equal to `n_from_end` fork turns exist, this keeps from the first fork-turn
+  134 | /// boundary and still drops pre-turn startup context.
+  135 | pub(crate) fn truncate_rollout_to_last_n_fork_turns(
+  136 |     items: &[RolloutItem],
+  137 |     n_from_end: usize,
+  138 | ) -> Vec<RolloutItem> {
+  139 |     if n_from_end == 0 {
+  140 |         return Vec::new();
+  141 |     }
+  142 | 
+  143 |     let fork_turn_positions = fork_turn_positions_in_rollout(items);
+  144 |     let Some(keep_idx) = fork_turn_positions
+  145 |         .len()
+  146 |         .checked_sub(n_from_end)
+  147 |         .map(|position| fork_turn_positions[position])
+  148 |         .or_else(|| fork_turn_positions.first().copied())
+  149 |     else {
+  150 |         return Vec::new();
+  151 |     };
+  152 |     items[keep_idx..].to_vec()
+  153 | }
+  154 | 
+  155 | fn is_real_user_message_boundary(item: &ResponseItem) -> bool {
+  156 |     matches!(
+  157 |         event_mapping::parse_turn_item(item),
+  158 |         Some(TurnItem::UserMessage(_))
+  159 |     )
+  160 | }
+  161 | 
+  162 | fn is_trigger_turn_boundary(item: &ResponseItem) -> bool {
+  163 |     let ResponseItem::Message { role, content, .. } = item else {
+  164 |         return false;
+  165 |     };
+  166 | 
+  167 |     role == "assistant"
+  168 |         && InterAgentCommunication::from_message_content(content)
+  169 |             .is_some_and(|communication| communication.trigger_turn)
+  170 | }
+  171 | 
+  172 | #[cfg(test)]
+  173 | #[path = "thread_rollout_truncation_tests.rs"]
+  174 | mod tests;
+```
+
+### Related File: `codex-rs/core/src/utils/path_utils.rs` (at a44923c056af)
+```
+    1 | pub use codex_utils_path::*;
+```
+
+### Related File: `codex-rs/app-server-protocol/src/protocol/v2/windows_sandbox.rs` (at a44923c056af)
+```
+    1 | use codex_utils_absolute_path::AbsolutePathBuf;
+    2 | use schemars::JsonSchema;
+    3 | use serde::Deserialize;
+    4 | use serde::Serialize;
+    5 | use ts_rs::TS;
+    6 | 
+    7 | #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+    8 | #[serde(rename_all = "camelCase")]
+    9 | #[ts(export_to = "v2/")]
+   10 | pub struct WindowsWorldWritableWarningNotification {
+   11 |     pub sample_paths: Vec<String>,
+   12 |     pub extra_count: usize,
+   13 |     pub failed_scan: bool,
+   14 | }
+   15 | 
+   16 | #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
+   17 | #[serde(rename_all = "camelCase")]
+   18 | #[ts(export_to = "v2/")]
+   19 | pub enum WindowsSandboxSetupMode {
+   20 |     Elevated,
+   21 |     Unelevated,
+   22 | }
+   23 | 
+   24 | #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
+   25 | #[serde(rename_all = "camelCase")]
+   26 | #[ts(export_to = "v2/")]
+   27 | pub enum WindowsSandboxReadiness {
+   28 |     Ready,
+   29 |     NotConfigured,
+   30 |     UpdateRequired,
+   31 | }
+   32 | 
+   33 | #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+   34 | #[serde(rename_all = "camelCase")]
+   35 | #[ts(export_to = "v2/")]
+   36 | pub struct WindowsSandboxSetupStartParams {
+   37 |     pub mode: WindowsSandboxSetupMode,
+   38 |     #[ts(optional = nullable)]
+   39 |     pub cwd: Option<AbsolutePathBuf>,
+   40 | }
+   41 | 
+   42 | #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+   43 | #[serde(rename_all = "camelCase")]
+   44 | #[ts(export_to = "v2/")]
+   45 | pub struct WindowsSandboxSetupStartResponse {
+   46 |     pub started: bool,
+   47 | }
+   48 | 
+   49 | #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+   50 | #[serde(rename_all = "camelCase")]
+   51 | #[ts(export_to = "v2/")]
+   52 | pub struct WindowsSandboxReadinessResponse {
+   53 |     pub status: WindowsSandboxReadiness,
+   54 | }
+   55 | 
+   56 | #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema, TS)]
+   57 | #[serde(rename_all = "camelCase")]
+   58 | #[ts(export_to = "v2/")]
+   59 | pub struct WindowsSandboxSetupCompletedNotification {
+   60 |     pub mode: WindowsSandboxSetupMode,
+   61 |     pub success: bool,
+   62 |     pub error: Option<String>,
+   63 | }
+```
+
+### Related File: `codex-rs/core/src/config/schema.rs` (at a44923c056af)
+```
+    1 | use codex_config::schema::canonicalize;
+    2 | use codex_config::schema::config_schema_json;
+    3 | use codex_config::schema::write_config_schema;
+    4 | 
+    5 | #[cfg(test)]
+    6 | #[path = "schema_tests.rs"]
+    7 | mod tests;
+```
+
+### Related File: `codex-rs/core/src/function_tool.rs` (at a44923c056af)
+```
+    1 | pub use codex_tools::FunctionCallError;
+```
+
+
+Review the Pull Request above and return ONLY the JSON object with your findings.

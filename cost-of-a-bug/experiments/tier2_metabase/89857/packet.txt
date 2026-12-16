@@ -1,0 +1,315 @@
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/db.clj b/enterprise/backend/src/metabase_enterprise/data_testing/db.clj
+index c5bae755a945..7c49d42db56e 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/db.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/db.clj
+@@ -728,6 +728,14 @@
+   [transform-ids :- [:sequential ::lib.schema.id/transform]]
+   (app-db/select-batched #(t2/select :model/Transform :id [:in %]) transform-ids))
+ 
++(mu/defn table-locations :- [:sequential [:map {:closed true}
++                                          [:id     ::lib.schema.id/table]
++                                          [:db_id  ::lib.schema.id/database]
++                                          [:schema [:maybe :string]]]]
++  "The id, Database id and schema of each Table with `table-ids`."
++  [table-ids :- [:sequential ::lib.schema.id/table]]
++  (app-db/select-batched #(t2/select [:model/Table :id :db_id :schema] :id [:in %]) table-ids))
++
+ (mu/defn database-exists?
+   "Whether a Database with `database-id` exists."
+   [database-id :- ::lib.schema.id/database]
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/fixture.clj b/enterprise/backend/src/metabase_enterprise/data_testing/fixture.clj
+index 3cfa2c03d19f..8dce43304fff 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/fixture.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/fixture.clj
+@@ -4,17 +4,12 @@
+   (:require
+    [clojure.set :as set]
+    [clojure.string :as str]
+-   [malli.core :as mc]
+    [metabase-enterprise.data-testing.db :as data-testing.db]
+    [metabase-enterprise.data-testing.errors :as data-testing.errors]
+    [metabase-enterprise.data-testing.permissions :as data-testing.permissions]
+    [metabase-enterprise.data-testing.schema :as data-testing.schema]
+-   [metabase-enterprise.data-testing.test-type :as data-testing.test-type]
+-   [metabase.models.interface :as mi]
+    [metabase.util.i18n :refer [tru]]
+-   [metabase.util.malli :as mu]
+-   [metabase.util.malli.registry :as mr]
+-   [toucan2.core :as t2]))
++   [metabase.util.malli :as mu]))
+ 
+ (set! *warn-on-reflection* true)
+ 
+@@ -88,27 +83,3 @@
+                     {:table table :format :rows :columns columns :rows rows})
+                   input))
+               inputs)))))
+-
+-(def ^:private test-types
+-  "Every type of saved test. An input of a test of any type can name a fixture."
+-  (mc/children (mr/resolve-schema ::data-testing.schema/test-type)))
+-
+-(mu/defn tests-naming :- [:sequential [:map
+-                                       [:test_type ::data-testing.schema/test-type]
+-                                       [:id pos-int?]
+-                                       [:name :string]
+-                                       [:can_read :boolean]]]
+-  "The saved tests, of every type, with an input that names the fixture with `entity-id`, by type and then by name,
+-  each with whether the current user can read it."
+-  [entity-id :- :string]
+-  (->> test-types
+-       (mapcat (fn [test-type]
+-                 (let [model      (:model (data-testing.test-type/spec test-type))
+-                       candidates (data-testing.db/saved-tests-with-inputs-containing model entity-id)]
+-                   (for [saved-test (t2/hydrate (filterv #(some #{entity-id} (fixture-ids (:inputs %))) candidates)
+-                                                :can_read)]
+-                     {:test_type test-type
+-                      :id        (:id saved-test)
+-                      :name      (:name saved-test)
+-                      :can_read  (boolean (mi/can-read? saved-test))}))))
+-       (sort-by (juxt :test_type :name :id))))
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/fixture_api.clj b/enterprise/backend/src/metabase_enterprise/data_testing/fixture_api.clj
+index 1c5d96d11911..19cc7d80b619 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/fixture_api.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/fixture_api.clj
+@@ -4,17 +4,23 @@
+   read-only, no fixture can be created, changed, or deleted."
+   (:require
+    [clojure.string :as str]
++   [malli.core :as mc]
+    [metabase-enterprise.data-testing.db :as data-testing.db]
+    [metabase-enterprise.data-testing.fixture :as data-testing.fixture]
++   [metabase-enterprise.data-testing.models :as data-testing.models]
+    [metabase-enterprise.data-testing.models.test-fixture :as data-testing.models.test-fixture]
+    [metabase-enterprise.data-testing.schema :as data-testing.schema]
++   [metabase-enterprise.data-testing.test-type :as data-testing.test-type]
+    [metabase.api.common :as api]
+    [metabase.api.macros :as api.macros]
+    [metabase.api.routes.common :refer [+auth]]
+    [metabase.models.interface :as mi]
++   [metabase.util :as u]
+    [metabase.util.i18n :refer [tru trun]]
+    [metabase.util.malli :as mu]
+-   [metabase.util.malli.schema :as ms]))
++   [metabase.util.malli.registry :as mr]
++   [metabase.util.malli.schema :as ms]
++   [toucan2.core :as t2]))
+ 
+ (set! *warn-on-reflection* true)
+ 
+@@ -73,26 +79,107 @@
+     (data-testing.models.test-fixture/update-test-fixtures! [(assoc body :id id)]))
+   (fixture-response (data-testing.db/test-fixture id)))
+ 
++(def ^:private test-types
++  "Every type of saved test. An input of a test of any type can name a fixture."
++  (mc/children (mr/resolve-schema ::data-testing.schema/test-type)))
++
++(defn- saved-test-spec
++  [test-type]
++  (data-testing.models/saved-test-spec (:model (data-testing.test-type/spec test-type))))
++
++(def ^:private subject-details
++  {:card    (fn [card] {:card_type (:type card)})
++   :segment (fn [segment] {:table_id (:table_id segment)})
++   :measure (fn [measure] {:table_id (:table_id measure)})})
++
++(defn- saved-tests-naming
++  [test-type entity-id]
++  (let [model      (:model (data-testing.test-type/spec test-type))
++        candidates (data-testing.db/saved-tests-with-inputs-containing model entity-id)]
++    (t2/hydrate (filterv #(some #{entity-id} (data-testing.fixture/fixture-ids (:inputs %))) candidates)
++                :can_read)))
++
++(defn- subjects-by-id
++  [test-type saved-tests]
++  (let [{:keys [subject-key subjects]} (saved-test-spec test-type)]
++    (u/index-by :id (subjects (into [] (comp (map subject-key) (distinct)) saved-tests)))))
++
++(defn- tests-of-type-naming
++  [test-type entity-id]
++  (let [saved-tests (saved-tests-naming test-type entity-id)
++        subject-key (:subject-key (saved-test-spec test-type))
++        details     (subject-details test-type)
++        id->subject (if details (subjects-by-id test-type saved-tests) {})]
++    (for [saved-test saved-tests]
++      (merge {:test_type  test-type
++              :id         (:id saved-test)
++              :name       (:name saved-test)
++              :subject_id (subject-key saved-test)
++              :can_read   (boolean (mi/can-read? saved-test))}
++             (when details (details (id->subject (subject-key saved-test))))))))
++
++(defn- with-table
++  [id->table test]
++  (if (contains? test :table_id)
++    (-> test (dissoc :table_id) (assoc :table (id->table (:table_id test))))
++    test))
++
++(defn- with-tables
++  [tests]
++  (let [id->table (u/index-by :id (data-testing.db/table-locations (into [] (keep :table_id) tests)))]
++    (map #(with-table id->table %) tests)))
++
++(mu/defn- tests-naming :- [:sequential [:merge
++                                        ::data-testing.schema/test-fixture.using-test
++                                        [:map {:closed true}
++                                         [:can_read :boolean]]]]
++  "The saved tests, of every type, with an input that names the fixture with `entity-id`, by type and then by name,
++  each with the id of the thing it tests, the type of the card of a card test, the table of the segment or measure of
++  a segment or measure test, and whether the current user can read it."
++  [entity-id :- :string]
++  (->> test-types
++       (mapcat #(tests-of-type-naming % entity-id))
++       with-tables
++       (sort-by (juxt :test_type :name :id))))
++
++(defn- tests-using
++  [fixture]
++  (let [tests (tests-naming (:entity_id fixture))]
++    {:tests                 (into [] (comp (filter :can_read) (map #(dissoc % :can_read))) tests)
++     :unreadable_test_count (count (remove :can_read tests))}))
++
++(api.macros/defendpoint :get "/:id/tests" :- ::data-testing.schema/test-fixture.usage
++  "List the saved tests that name the test fixture in an input, by type and then by name. Only the tests that the
++  caller can read are listed; `unreadable_test_count` gives the number of the others."
++  [{:keys [id]} :- [:map {:closed true}
++                    [:id ms/PositiveInt]]]
++  (tests-using (api/read-check (data-testing.db/test-fixture id))))
++
++(defn- readable-tests-message
++  [fixture-name readable]
++  (if (seq readable)
++    (tru "Test fixture {0} is used by these tests: {1}. Change their inputs, or delete them, before deleting it."
++         fixture-name (str/join ", " (map (comp pr-str :name) readable)))
++    (tru "Test fixture {0} is used by tests, and cannot be deleted while they use it." fixture-name)))
++
++(defn- in-use-message
++  [fixture-name readable unreadable-count]
++  (cond-> (readable-tests-message fixture-name readable)
++    (pos? unreadable-count) (str " " (trun "{0} test that you cannot read uses it."
++                                           "{0} tests that you cannot read use it."
++                                           unreadable-count))))
++
+ (defn- check-unused
+   "Throw a 400 when saved tests name `fixture` in their inputs. The response lists, under `tests`, those the current
+
+[... file diff clipped ...]
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/schema.clj b/enterprise/backend/src/metabase_enterprise/data_testing/schema.clj
+index ec55e0109d10..6c583c6bd900 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/schema.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/schema.clj
+@@ -8,6 +8,7 @@
+    [malli.util :as mut]
+    [metabase.lib.schema.common :as lib.schema.common]
+    [metabase.lib.schema.id :as lib.schema.id]
++   [metabase.lib.schema.metadata :as lib.schema.metadata]
+    [metabase.models.schema :as models.schema]
+    [metabase.util.i18n :refer [deferred-tru]]
+    [metabase.util.malli :as mu]
+@@ -179,6 +180,27 @@
+          [:updated_at ms/TemporalInstant]]
+         fixture-fields))
+ 
++(mr/def ::test-fixture.using-test
++  "A saved test whose inputs name a test fixture, with the id of the thing it tests. A card test carries the type of
++  its card, and a segment or measure test the table of its segment or measure, nil when that table is gone."
++  [:map {:closed true}
++   [:test_type  ::test-type]
++   [:id         ms/PositiveInt]
++   [:name       :string]
++   [:subject_id ms/PositiveInt]
++   [:card_type  {:optional true} [:maybe ::lib.schema.metadata/card.type]]
++   [:table      {:optional true} [:maybe [:map {:closed true}
++                                          [:id     ::lib.schema.id/table]
++                                          [:db_id  ::lib.schema.id/database]
++                                          [:schema [:maybe :string]]]]]])
++
++(mr/def ::test-fixture.usage
++  "The saved tests that name a test fixture in an input: those the current user can read, by type and then by name,
++  and the number of the others."
++  [:map {:closed true}
++   [:tests                 [:sequential ::test-fixture.using-test]]
++   [:unreadable_test_count ms/IntGreaterThanOrEqualToZero]])
++
+ (mr/def ::test-fixture.synced-item
+   "A test fixture as remote sync lists it."
+   [:map {:closed true}
+diff --git a/enterprise/backend/test/metabase_enterprise/data_testing/fixture_api_test.clj b/enterprise/backend/test/metabase_enterprise/data_testing/fixture_api_test.clj
+index feb7776bac62..2b2e79f7be70 100644
+--- a/enterprise/backend/test/metabase_enterprise/data_testing/fixture_api_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/data_testing/fixture_api_test.clj
+@@ -30,6 +30,7 @@
+           (doseq [request [[:get 402 "ee/test-fixture"]
+                            [:post 402 "ee/test-fixture" (body "f")]
+                            [:get 402 path]
++                           [:get 402 (str path "/tests")]
+                            [:put 402 path {:name "g"}]
+                            [:delete 402 path]]]
+             (mt/assert-has-premium-feature-error
+@@ -97,6 +98,173 @@
+   [entity-id]
+   [{:table {:schema "PUBLIC" :name "ORDERS"} :format :fixture :fixture_id entity-id}])
+ 
++(deftest tests-using-fixture-test
++  (data-testing.test-util/with-transforms-enabled #{:transforms-basic :transforms-testing}
++    (mt/with-actions [_                      {:type          :model
++                                              :dataset_query (data-testing.test-util/table-query :categories)}
++                      {action-id :action-id} {}]
++      (mt/with-temp [:model/TestFixture   {used-id :id used-eid :entity_id} {:name "used"}
++                     :model/TestFixture   {free-id :id}                     {:name "free"}
++                     :model/TestFixture   {other-eid :entity_id}            {:name "other"}
++                     :model/Card          {card-id :id}                     {}
++                     :model/Card          {metric-id :id}                   {:type :metric}
++                     :model/Transform     {transform-id :id}                {}
++                     :model/Segment       {segment-id :id}                  (data-testing.test-util/segment-on
++                                                                             (mt/id :people) "A segment")
++                     :model/Measure       {measure-id :id}                  (data-testing.test-util/measure-on
++                                                                             (mt/id :orders) "A measure")
++                     :model/TransformTest {transform-test-id :id}           {:transform_id transform-id
++                                                                             :name         "Orders check"
++                                                                             :inputs       (naming used-eid)}
++                     :model/CardTest      {card-test-id :id}                {:card_id card-id
++                                                                             :name    "Revenue check"
++                                                                             :inputs  (naming used-eid)}
++                     :model/CardTest      {metric-test-id :id}              {:card_id metric-id
++                                                                             :name    "Margin check"
++                                                                             :inputs  (naming used-eid)}
++                     :model/SegmentTest   {segment-test-id :id}             {:segment_id segment-id
++                                                                             :name       "People check"
++                                                                             :inputs     (naming used-eid)}
++                     :model/MeasureTest   {measure-test-id :id}             {:measure_id measure-id
++                                                                             :name       "Total check"
++                                                                             :inputs     (naming used-eid)}
++                     :model/ActionTest    {action-test-id :id}              {:action_id action-id
++                                                                             :name      "Insert check"
++                                                                             :inputs    (naming used-eid)}
++                     :model/CardTest      _                                 {:card_id card-id
++                                                                             :name    "Names another fixture"
++                                                                             :inputs  (naming other-eid)}]
++        (testing (str "GET /:id/tests lists the tests that name the fixture, by type and then by name, each with what "
++                      "it tests")
++          (is (= {:tests                 [{:test_type  "action"
++                                           :id         action-test-id
++                                           :name       "Insert check"
++                                           :subject_id action-id}
++                                          {:test_type  "card"
++                                           :id         metric-test-id
++                                           :name       "Margin check"
++                                           :subject_id metric-id
++                                           :card_type  "metric"}
++                                          {:test_type  "card"
++                                           :id         card-test-id
++                                           :name       "Revenue check"
++                                           :subject_id card-id
++                                           :card_type  "question"}
++                                          {:test_type  "measure"
++                                           :id         measure-test-id
++                                           :name       "Total check"
++                                           :subject_id measure-id
++                                           :table      {:id (mt/id :orders) :db_id (mt/id) :schema "PUBLIC"}}
++                                          {:test_type  "segment"
+
+[... file diff clipped ...]
+
+[Bounded packet: showing portions of 5 of 5 changed files.]

@@ -1,0 +1,66 @@
+# Pull Request Under Review
+- Repository: cline/cline
+- Language: TypeScript
+- PR Number: #1808
+- Title: Add support for Azure's DeepSeek model.
+- Base Commit: 4d8bdf29458db722a2bce1dfacc50771959b32fa
+- Review Commit: cb4d5c90460885942cbbae0298b95f4ee5682086
+
+## Unified Diff
+```diff
+diff --git a/.changeset/hot-pens-own.md b/.changeset/hot-pens-own.md
+new file mode 100644
+index 0000000..3932b1d
+--- /dev/null
++++ b/.changeset/hot-pens-own.md
+@@ -0,0 +1,5 @@
++---
++"claude-dev": patch
++---
++
++Fixed to be able to use DeepSeek in Azure.
+diff --git a/src/api/providers/deepseek.ts b/src/api/providers/deepseek.ts
+index 9049e64..9eb25be 100644
+--- a/src/api/providers/deepseek.ts
++++ b/src/api/providers/deepseek.ts
+@@ -23,7 +23,7 @@ export class DeepSeekHandler implements ApiHandler {
+ 	async *createMessage(systemPrompt: string, messages: Anthropic.Messages.MessageParam[]): ApiStream {
+ 		const model = this.getModel()
+ 
+-		const isDeepseekReasoner = model.id.includes("deepseek-reasoner")
++		const isDeepseekReasoner = model.id.includes("deepseek-reasoner") || model.id.includes("deepseek-r1")
+ 
+ 		let openAiMessages: OpenAI.Chat.ChatCompletionMessageParam[] = [
+ 			{ role: "system", content: systemPrompt },
+diff --git a/src/api/providers/openai.ts b/src/api/providers/openai.ts
+index 7309d5b..dc76492 100644
+--- a/src/api/providers/openai.ts
++++ b/src/api/providers/openai.ts
+@@ -14,7 +14,12 @@ export class OpenAiHandler implements ApiHandler {
+ 	constructor(options: ApiHandlerOptions) {
+ 		this.options = options
+ 		// Azure API shape slightly differs from the core API shape: https://github.com/openai/openai-node?tab=readme-ov-file#microsoft-azure-openai
+-		if (this.options.openAiBaseUrl?.toLowerCase().includes("azure.com")) {
++		if (this.options.openAiBaseUrl?.toLowerCase().includes("deepseek")) {
++			this.client = new OpenAI({
++				baseURL: this.options.openAiBaseUrl,
++				apiKey: this.options.openAiApiKey,
++			})
++		} else if (this.options.openAiBaseUrl?.toLowerCase().includes("azure.com")) {
+ 			this.client = new AzureOpenAI({
+ 				baseURL: this.options.openAiBaseUrl,
+ 				apiKey: this.options.openAiApiKey,
+@@ -31,7 +36,7 @@ export class OpenAiHandler implements ApiHandler {
+ 	@withRetry()
+ 	async *createMessage(systemPrompt: string, messages: Anthropic.Messages.MessageParam[]): ApiStream {
+ 		const modelId = this.options.openAiModelId ?? ""
+-		const isDeepseekReasoner = modelId.includes("deepseek-reasoner")
++		const isDeepseekReasoner = modelId.includes("deepseek-reasoner") || modelId.includes("deepseek-r1")
+ 
+ 		let openAiMessages: OpenAI.Chat.ChatCompletionMessageParam[] = [
+ 			{ role: "system", content: systemPrompt },
+
+```
+
+
+Review the Pull Request above and return ONLY the JSON object with your findings.

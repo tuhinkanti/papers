@@ -1,0 +1,149 @@
+{
+  "context": "diff_only",
+  "cost_usd_reported": null,
+  "effort": "high",
+  "elapsed_seconds": 130.02031302452087,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "The node samples and encodes one batch before the training loop, then reuses it for every optimizer step. With the default batch size of 1, training on a folder uses just one randomly selected image and never sees the rest. Select a batch each step, or encode the dataset once and batch the resulting latents.",
+      "end_line": 390,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 385
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The seeded generator is never used. Image selection, LoRA initialization, and sigma sampling all draw from the global RNG; only the per-step noise seed uses the node's seed. Re-running the same workflow with the same seed therefore does not reproduce training.",
+      "end_line": 399,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 398
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Resuming requires the filename to contain a numeric step count in the expected position. Selecting an ordinary LoRA file, or one produced by Save LoRA Weights without its optional steps input, raises ValueError before the weights are loaded. Treat a missing step count as zero rather than rejecting the file.",
+      "end_line": 409,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 404
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The resume path reads alpha from `<module>.weight.alpha`, but the serializer writes the adapter's `alpha` parameter as `<module>.alpha`. A checkpoint with a non-default alpha therefore silently resumes at 1.0, changing the adapter's effective strength.",
+      "end_line": 442,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 415
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The trainer saves one-dimensional weight deltas as `.diff` and bias deltas as `.diff_b`, but initializes both to zero when resuming, even if those keys are present in the checkpoint. Continuing training silently discards those learned updates.",
+      "end_line": 464,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 446
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Converting a LoRA with a mid tensor cannot construct the convolution layers. The convolution index is off by one (`mid.ndim - 2` is 2 for a 2D kernel), the constructors omit the required kernel size, and the mid constructor passes the tensor itself as the channel count. Construct these parameters from the stored shapes or reject unsupported adapters explicitly.",
+      "end_line": 37,
+      "path": "comfy/weight_adapter/lora.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 22
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The training adapter unpacks `dora_scale` but never stores, applies, or exports it. Resuming a DoRA checkpoint therefore trains and saves a plain LoRA instead of preserving the loaded adapter. Preserve the DoRA scaling or reject DoRA checkpoints before training.",
+      "end_line": 53,
+      "path": "comfy/weight_adapter/lora.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 19
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The node replaces module forwards before entering the try/finally that restores them. If GPU loading raises, for example on an out-of-memory error, the model is left with checkpointing wrappers installed. Enter the cleanup scope before patching and restore only the modules patched by this invocation.",
+      "end_line": 506,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 486
+    },
+    {
+      "category": "Security Vulnerability",
+      "comment": "The workflow-controlled prefix is interpolated directly into the LoRA output path. Parent-directory components can make the node write a checkpoint outside the LoRA directory. Resolve the destination against the configured output root and reject paths that escape it.",
+      "end_line": 606,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 600
+    },
+    {
+      "category": "Security Vulnerability",
+      "comment": "The loss graph uses the workflow-controlled prefix directly as a path component. An absolute prefix can override the temp directory, and parent-directory components can leave it. Constrain the resolved PNG destination to the intended output directory before saving.",
+      "end_line": 687,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 683
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Loss normalization divides by zero whenever all values are equal. This always happens for a valid one-step training run, so its loss graph cannot be saved. Plot constant values at a fixed height and handle empty histories before calling min or max.",
+      "end_line": 642,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 641
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The LoRA dtype defaults to `bf32`, which is not one of the offered values (`bf16` or `fp32`). Use a supported default so newly created nodes advertise a valid configuration.",
+      "end_line": 351,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 348
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Selecting Pad performs the exact same resize as Stretch, distorting images whose aspect ratio differs from the first image. Resize while preserving aspect ratio and pad to the target dimensions, or remove the Pad option.",
+      "end_line": 112,
+      "path": "comfy_extras/nodes_train.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 107
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The fixture and tests change the process-global input directory without restoring it. Later tests can inherit a path pointing at a deleted temporary directory, making results order-dependent. Save and restore the original directory in fixture teardown.",
+      "end_line": 48,
+      "path": "tests-unit/folder_paths_test/misc_test.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 28
+    }
+  ],
+  "input_tokens": 10887,
+  "instance_id": "comfyanonymous__ComfyUI#pr8446",
+  "language": "Python",
+  "model": "gpt-6.2-sol",
+  "n_findings": 14,
+  "output_tokens": 6285,
+  "pack_sha256": "ee511fee7539762bcc6a80a5e39eb07370bb9087156a0d3cace22589ab00ef46",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 4677,
+  "recorded_at": "2026-11-30T02:08:23.406705Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

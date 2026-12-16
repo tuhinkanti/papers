@@ -1,0 +1,2420 @@
+# Pull Request Under Review
+- Repository: juspay/hyperswitch
+- Language: Rust
+- PR Number: #9130
+- Title: feat(connector): [Checkout] Add Google Pay Predecrypt Flow
+- Base Commit: b26e845198407f3672a7f80d8eea670419858e0e
+- Review Commit: 0231de6ae6795ef7fa85e5ab87b6fe46a4955333
+
+## Unified Diff
+```diff
+diff --git a/config/config.example.toml b/config/config.example.toml
+index a3b7432..0c5e1f7 100644
+--- a/config/config.example.toml
++++ b/config/config.example.toml
+@@ -471,7 +471,7 @@ force_cookies = true                 # Whether to use only cookies for JWT extra
+ #tokenization configuration which describe token lifetime and payment method for specific connector
+ [tokenization]
+ stripe = { long_lived_token = false, payment_method = "wallet", payment_method_type = { type = "disable_only", list = "google_pay" } }
+-checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization" }
++checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization",google_pay_pre_decrypt_flow = "network_tokenization" }
+ mollie = { long_lived_token = false, payment_method = "card" }
+ stax = { long_lived_token = true, payment_method = "card,bank_debit" }
+ square = { long_lived_token = false, payment_method = "card" }
+diff --git a/config/deployments/integration_test.toml b/config/deployments/integration_test.toml
+index c3b43b9..ce2b874 100644
+--- a/config/deployments/integration_test.toml
++++ b/config/deployments/integration_test.toml
+@@ -841,7 +841,7 @@ redsys = { payment_method = "card" }
+ #tokenization configuration which describe token lifetime and payment method for specific connector
+ [tokenization]
+ braintree = { long_lived_token = false, payment_method = "card" }
+-checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization" }
++checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization", google_pay_pre_decrypt_flow = "network_tokenization" }
+ gocardless = { long_lived_token = true, payment_method = "bank_debit" }
+ hipay = { long_lived_token = false, payment_method = "card" }
+ mollie = { long_lived_token = false, payment_method = "card" }
+diff --git a/config/deployments/production.toml b/config/deployments/production.toml
+index e476068..1f3dfd1 100644
+--- a/config/deployments/production.toml
++++ b/config/deployments/production.toml
+@@ -850,7 +850,7 @@ redsys = { payment_method = "card" }
+ #tokenization configuration which describe token lifetime and payment method for specific connector
+ [tokenization]
+ braintree = { long_lived_token = false, payment_method = "card" }
+-checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization" }
++checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization", google_pay_pre_decrypt_flow = "network_tokenization" }
+ gocardless = { long_lived_token = true, payment_method = "bank_debit" }
+ hipay = { long_lived_token = false, payment_method = "card" }
+ mollie = { long_lived_token = false, payment_method = "card" }
+diff --git a/config/deployments/sandbox.toml b/config/deployments/sandbox.toml
+index ebcfa28..f00d273 100644
+--- a/config/deployments/sandbox.toml
++++ b/config/deployments/sandbox.toml
+@@ -857,7 +857,7 @@ redsys = { payment_method = "card" }
+ #tokenization configuration which describe token lifetime and payment method for specific connector
+ [tokenization]
+ braintree = { long_lived_token = false, payment_method = "card" }
+-checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization" }
++checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization", google_pay_pre_decrypt_flow = "network_tokenization" }
+ gocardless = { long_lived_token = true, payment_method = "bank_debit" }
+ hipay = { long_lived_token = false, payment_method = "card" }
+ mollie = { long_lived_token = false, payment_method = "card" }
+diff --git a/config/development.toml b/config/development.toml
+index fe311ef..2133f88 100644
+--- a/config/development.toml
++++ b/config/development.toml
+@@ -986,7 +986,7 @@ apple_pay = { country = "US,CA,IL,GB", currency = "ILS,USD,EUR" }
+ 
+ [tokenization]
+ stripe = { long_lived_token = false, payment_method = "wallet", payment_method_type = { type = "disable_only", list = "google_pay" } }
+-checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization" }
++checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization", google_pay_pre_decrypt_flow = "network_tokenization"  }
+ stax = { long_lived_token = true, payment_method = "card,bank_debit" }
+ mollie = { long_lived_token = false, payment_method = "card" }
+ square = { long_lived_token = false, payment_method = "card" }
+diff --git a/config/docker_compose.toml b/config/docker_compose.toml
+index fbe2be1..372546d 100644
+--- a/config/docker_compose.toml
++++ b/config/docker_compose.toml
+@@ -392,7 +392,7 @@ workers = 1
+ #tokenization configuration which describe token lifetime and payment method for specific connector
+ [tokenization]
+ stripe = { long_lived_token = false, payment_method = "wallet", payment_method_type = { type = "disable_only", list = "google_pay" } }
+-checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization" }
++checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization", google_pay_pre_decrypt_flow = "network_tokenization" }
+ mollie = { long_lived_token = false, payment_method = "card" }
+ stax = { long_lived_token = true, payment_method = "card,bank_debit" }
+ square = { long_lived_token = false, payment_method = "card" }
+diff --git a/crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs b/crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs
+index 41e56f1..705a91b 100644
+--- a/crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs
++++ b/crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs
+@@ -212,6 +212,19 @@ pub enum PaymentSource {
+     Card(CardSource),
+     Wallets(WalletSource),
+     ApplePayPredecrypt(Box<ApplePayPredecrypt>),
++    GooglePayPredecrypt(Box<GooglePayPredecrypt>),
++}
++
++#[derive(Debug, Serialize)]
++pub struct GooglePayPredecrypt {
++    #[serde(rename = "type")]
++    _type: String,
++    token: cards::CardNumber,
++    token_type: String,
++    expiry_month: Secret<String>,
++    expiry_year: Secret<String>,
++    eci: Option<String>,
++    cryptogram: Secret<String>,
+ }
+ 
+ #[derive(Debug, Serialize)]
+@@ -317,21 +330,55 @@ impl TryFrom<&CheckoutRouterData<&PaymentsAuthorizeRouterData>> for PaymentsRequ
+                 Ok(a)
+             }
+             PaymentMethodData::Wallet(wallet_data) => match wallet_data {
+-                WalletData::GooglePay(_) => Ok(PaymentSource::Wallets(WalletSource {
+-                    source_type: CheckoutSourceTypes::Token,
+-                    token: match item.router_data.get_payment_method_token()? {
+-                        PaymentMethodToken::Token(token) => token,
+-                        PaymentMethodToken::ApplePayDecrypt(_) => Err(
+-                            unimplemented_payment_method!("Apple Pay", "Simplified", "Checkout"),
+-                        )?,
++                WalletData::GooglePay(_) => {
++                    let payment_method_token = item.router_data.get_payment_method_token()?;
++                    match payment_method_token {
++                        PaymentMethodToken::Token(token) => {
++                            Ok(PaymentSource::Wallets(WalletSource {
++                                source_type: CheckoutSourceTypes::Token,
++                                token,
++                            }))
++                        }
++                        PaymentMethodToken::GooglePayDecrypt(google_pay_decrypted_data) => {
++                            let token = google_pay_decrypted_data
++                                .application_primary_account_number
++                                .clone();
++                            let expiry_month = google_pay_decrypted_data
++                                .get_expiry_month()
++                                .change_context(errors::ConnectorError::InvalidDataFormat {
++                                    field_name: "payment_method_data.card.card_exp_month",
++                                })?;
++                            let expiry_year = google_pay_decrypted_data
++                                .get_four_digit_expiry_year()
++                                .change_context(errors::ConnectorError::InvalidDataFormat {
++                                    field_name: "payment_method_data.card.card_exp_year",
++                                })?;
++                            let cryptogram = google_pay_decrypted_data
++                                .cryptogram
++                                .clone()
++                                .ok_or_else(|| errors::ConnectorError::MissingRequiredField {
++                                    field_name: "cryptogram",
++                                })?;
++                            Ok(PaymentSource::GooglePayPredecrypt(Box::new(
++                                GooglePayPredecrypt {
++                                    _type: "network_token".to_string(),
++                                    token,
++                                    token_type: "googlepay".to_string(),
++                                    expiry_month,
++                                    expiry_year,
++                                    eci: Some("06".to_string()),
++                                    cryptogram,
++                                },
++                            )))
++                        }
+                         PaymentMethodToken::PazeDecrypt(_) => {
+                             Err(unimplemented_payment_method!("Paze", "Checkout"))?
+                         }
+-                        PaymentMethodToken::GooglePayDecrypt(_) => {
+-                            Err(unimplemented_payment_method!("Google Pay", "Checkout"))?
++                        PaymentMethodToken::ApplePayDecrypt(_) => {
++                            Err(unimplemented_payment_method!("Apple Pay", "Checkout"))?
+                         }
+-                    },
+-                })),
++                    }
++                }
+                 WalletData::ApplePay(_) => {
+                     let payment_method_token = item.router_data.get_payment_method_token()?;
+                     match payment_method_token {
+diff --git a/crates/router/src/configs/settings.rs b/crates/router/src/configs/settings.rs
+index 84bc63c..d28dabe 100644
+--- a/crates/router/src/configs/settings.rs
++++ b/crates/router/src/configs/settings.rs
+@@ -637,6 +637,7 @@ pub struct PaymentMethodTokenFilter {
+     pub payment_method_type: Option<PaymentMethodTypeTokenFilter>,
+     pub long_lived_token: bool,
+     pub apple_pay_pre_decrypt_flow: Option<ApplePayPreDecryptFlow>,
++    pub google_pay_pre_decrypt_flow: Option<GooglePayPreDecryptFlow>,
+     pub flow: Option<PaymentFlow>,
+ }
+ 
+@@ -654,6 +655,14 @@ pub enum ApplePayPreDecryptFlow {
+     NetworkTokenization,
+ }
+ 
++#[derive(Debug, Deserialize, Clone, Default)]
++#[serde(deny_unknown_fields, rename_all = "snake_case")]
++pub enum GooglePayPreDecryptFlow {
++    #[default]
++    ConnectorTokenization,
++    NetworkTokenization,
++}
++
+ #[derive(Debug, Deserialize, Clone, Default)]
+ pub struct TempLockerEnablePaymentMethodFilter {
+     #[serde(deserialize_with = "deserialize_hashset")]
+diff --git a/crates/router/src/core/payments.rs b/crates/router/src/core/payments.rs
+index 77deaae..03df132 100644
+--- a/crates/router/src/core/payments.rs
++++ b/crates/router/src/core/payments.rs
+@@ -108,7 +108,9 @@ use crate::core::routing::helpers as routing_helpers;
+ #[cfg(all(feature = "v1", feature = "dynamic_routing"))]
+ use crate::types::api::convert_connector_data_to_routable_connectors;
+ use crate::{
+-    configs::settings::{ApplePayPreDecryptFlow, PaymentFlow, PaymentMethodTypeTokenFilter},
++    configs::settings::{
++        ApplePayPreDecryptFlow, GooglePayPreDecryptFlow, PaymentFlow, PaymentMethodTypeTokenFilter,
++    },
+     consts,
+     core::{
+         errors::{self, CustomResult, RouterResponse, RouterResult},
+@@ -6854,6 +6856,11 @@ fn is_payment_method_tokenization_enabled_for_connector(
+                     payment_method_token,
+                     connector_filter.apple_pay_pre_decrypt_flow.clone(),
+                 )
++                && is_google_pay_pre_decrypt_type_connector_tokenization(
++                    payment_method_type,
++                    payment_method_token,
++                    connector_filter.google_pay_pre_decrypt_flow.clone(),
++                )
+                 && is_payment_flow_allowed_for_connector(
+                     mandate_flow_enabled,
+                     connector_filter.flow.clone(),
+@@ -6894,6 +6901,23 @@ fn is_apple_pay_pre_decrypt_type_connector_tokenization(
+     }
+ }
+ 
++fn is_google_pay_pre_decrypt_type_connector_tokenization(
++    payment_method_type: Option<storage::enums::PaymentMethodType>,
++    payment_method_token: Option<&PaymentMethodToken>,
++    google_pay_pre_decrypt_flow_filter: Option<GooglePayPreDecryptFlow>,
++) -> bool {
++    match (payment_method_type, payment_method_token) {
++        (
++            Some(storage::enums::PaymentMethodType::GooglePay),
++            Some(PaymentMethodToken::GooglePayDecrypt(..)),
++        ) => !matches!(
++            google_pay_pre_decrypt_flow_filter,
++            Some(GooglePayPreDecryptFlow::NetworkTokenization)
++        ),
++        _ => true,
++    }
++}
++
+ fn decide_apple_pay_flow(
+     state: &SessionState,
+     payment_method_type: Option<enums::PaymentMethodType>,
+diff --git a/loadtest/config/development.toml b/loadtest/config/development.toml
+index b545322..7b3c84b 100644
+--- a/loadtest/config/development.toml
++++ b/loadtest/config/development.toml
+@@ -680,7 +680,7 @@ apple_pay = { country = "US,CA,IL,GB", currency = "ILS,USD,EUR" }
+ #tokenization configuration which describe token lifetime and payment method for specific connector
+ [tokenization]
+ stripe = { long_lived_token = false, payment_method = "wallet", payment_method_type = { type = "disable_only", list = "google_pay" } }
+-checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization" }
++checkout = { long_lived_token = false, payment_method = "wallet", apple_pay_pre_decrypt_flow = "network_tokenization", google_pay_pre_decrypt_flow = "network_tokenization" }
+ mollie = { long_lived_token = false, payment_method = "card" }
+ braintree = { long_lived_token = false, payment_method = "card" }
+ gocardless = { long_lived_token = true, payment_method = "bank_debit" }
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs` (at 0231de6ae679)
+```
+    1 | use common_enums::enums::{self, AttemptStatus};
+    2 | use common_utils::{
+    3 |     errors::{CustomResult, ParsingError},
+    4 |     ext_traits::ByteSliceExt,
+    5 |     request::Method,
+    6 |     types::MinorUnit,
+    7 | };
+    8 | use error_stack::ResultExt;
+    9 | use hyperswitch_domain_models::{
+   10 |     payment_method_data::{PaymentMethodData, WalletData},
+   11 |     router_data::{ConnectorAuthType, ErrorResponse, PaymentMethodToken, RouterData},
+   12 |     router_flow_types::{Execute, RSync},
+   13 |     router_request_types::ResponseId,
+   14 |     router_response_types::{PaymentsResponseData, RedirectForm, RefundsResponseData},
+   15 |     types::{
+   16 |         PaymentsAuthorizeRouterData, PaymentsCancelRouterData, PaymentsCaptureRouterData,
+   17 |         PaymentsSyncRouterData, RefundsRouterData, TokenizationRouterData,
+   18 |     },
+   19 | };
+   20 | use hyperswitch_interfaces::{consts, errors, webhooks};
+   21 | use masking::{ExposeInterface, Secret};
+   22 | use serde::{Deserialize, Serialize};
+   23 | use time::PrimitiveDateTime;
+   24 | use url::Url;
+   25 | 
+   26 | use crate::{
+   27 |     types::{
+   28 |         PaymentsCancelResponseRouterData, PaymentsCaptureResponseRouterData,
+   29 |         PaymentsResponseRouterData, PaymentsSyncResponseRouterData, RefundsResponseRouterData,
+   30 |         ResponseRouterData, SubmitEvidenceRouterData, UploadFileRouterData,
+   31 |     },
+   32 |     unimplemented_payment_method,
+   33 |     utils::{
+   34 |         self, PaymentsCaptureRequestData, RouterData as OtherRouterData,
+   35 |         WalletData as OtherWalletData,
+   36 |     },
+   37 | };
+   38 | 
+   39 | #[derive(Debug, Serialize)]
+   40 | pub struct CheckoutRouterData<T> {
+   41 |     pub amount: MinorUnit,
+   42 |     pub router_data: T,
+   43 | }
+   44 | 
+   45 | impl<T> From<(MinorUnit, T)> for CheckoutRouterData<T> {
+   46 |     fn from((amount, item): (MinorUnit, T)) -> Self {
+   47 |         Self {
+   48 |             amount,
+   49 |             router_data: item,
+   50 |         }
+   51 |     }
+   52 | }
+   53 | 
+   54 | #[derive(Debug, Serialize)]
+   55 | #[serde(rename_all = "lowercase")]
+   56 | #[serde(tag = "type", content = "token_data")]
+   57 | pub enum TokenRequest {
+   58 |     Googlepay(CheckoutGooglePayData),
+   59 |     Applepay(CheckoutApplePayData),
+   60 | }
+   61 | 
+   62 | #[derive(Debug, Serialize)]
+   63 | #[serde(rename_all = "lowercase")]
+   64 | #[serde(tag = "type", content = "token_data")]
+   65 | pub enum PreDecryptedTokenRequest {
+   66 |     Applepay(Box<CheckoutApplePayData>),
+   67 | }
+   68 | 
+   69 | #[derive(Debug, Serialize, Deserialize)]
+   70 | #[serde(rename_all = "camelCase")]
+   71 | pub struct CheckoutGooglePayData {
+   72 |     protocol_version: Secret<String>,
+   73 |     signature: Secret<String>,
+   74 |     signed_message: Secret<String>,
+   75 | }
+   76 | 
+   77 | #[derive(Debug, Serialize, Deserialize)]
+   78 | pub struct CheckoutApplePayData {
+   79 |     version: Secret<String>,
+   80 |     data: Secret<String>,
+   81 |     signature: Secret<String>,
+   82 |     header: CheckoutApplePayHeader,
+   83 | }
+   84 | 
+   85 | #[derive(Debug, Serialize, Deserialize)]
+   86 | #[serde(rename_all = "camelCase")]
+   87 | pub struct CheckoutApplePayHeader {
+   88 |     ephemeral_public_key: Secret<String>,
+   89 |     public_key_hash: Secret<String>,
+   90 |     transaction_id: Secret<String>,
+   91 | }
+   92 | 
+   93 | impl TryFrom<&TokenizationRouterData> for TokenRequest {
+   94 |     type Error = error_stack::Report<errors::ConnectorError>;
+   95 |     fn try_from(item: &TokenizationRouterData) -> Result<Self, Self::Error> {
+   96 |         match item.request.payment_method_data.clone() {
+   97 |             PaymentMethodData::Wallet(wallet_data) => match wallet_data.clone() {
+   98 |                 WalletData::GooglePay(_data) => {
+   99 |                     let json_wallet_data: CheckoutGooglePayData =
+  100 |                         wallet_data.get_wallet_token_as_json("Google Pay".to_string())?;
+  101 |                     Ok(Self::Googlepay(json_wallet_data))
+  102 |                 }
+  103 |                 WalletData::ApplePay(_data) => {
+  104 |                     let json_wallet_data: CheckoutApplePayData =
+  105 |                         wallet_data.get_wallet_token_as_json("Apple Pay".to_string())?;
+  106 |                     Ok(Self::Applepay(json_wallet_data))
+  107 |                 }
+  108 |                 WalletData::AliPayQr(_)
+  109 |                 | WalletData::AliPayRedirect(_)
+  110 |                 | WalletData::AliPayHkRedirect(_)
+  111 |                 | WalletData::AmazonPay(_)
+  112 |                 | WalletData::AmazonPayRedirect(_)
+  113 |                 | WalletData::Paysera(_)
+  114 |                 | WalletData::Skrill(_)
+  115 |                 | WalletData::BluecodeRedirect {}
+  116 |                 | WalletData::MomoRedirect(_)
+  117 |                 | WalletData::KakaoPayRedirect(_)
+  118 |                 | WalletData::GoPayRedirect(_)
+  119 |                 | WalletData::GcashRedirect(_)
+  120 |                 | WalletData::ApplePayRedirect(_)
+  121 |                 | WalletData::ApplePayThirdPartySdk(_)
+  122 |                 | WalletData::DanaRedirect {}
+  123 |                 | WalletData::GooglePayRedirect(_)
+  124 |                 | WalletData::GooglePayThirdPartySdk(_)
+  125 |                 | WalletData::MbWayRedirect(_)
+  126 |                 | WalletData::MobilePayRedirect(_)
+  127 |                 | WalletData::PaypalRedirect(_)
+  128 |                 | WalletData::PaypalSdk(_)
+  129 |                 | WalletData::Paze(_)
+  130 |                 | WalletData::SamsungPay(_)
+  131 |                 | WalletData::TwintRedirect {}
+  132 |                 | WalletData::VippsRedirect {}
+  133 |                 | WalletData::TouchNGoRedirect(_)
+  134 |                 | WalletData::WeChatPayRedirect(_)
+  135 |                 | WalletData::CashappQr(_)
+  136 |                 | WalletData::SwishQr(_)
+  137 |                 | WalletData::WeChatPayQr(_)
+  138 |                 | WalletData::Mifinity(_)
+  139 |                 | WalletData::RevolutPay(_) => Err(errors::ConnectorError::NotImplemented(
+  140 |                     utils::get_unimplemented_payment_method_error_message("checkout"),
+  141 |                 )
+  142 |                 .into()),
+  143 |             },
+  144 |             PaymentMethodData::Card(_)
+  145 |             | PaymentMethodData::PayLater(_)
+  146 |             | PaymentMethodData::BankRedirect(_)
+  147 |             | PaymentMethodData::BankDebit(_)
+  148 |             | PaymentMethodData::BankTransfer(_)
+  149 |             | PaymentMethodData::Crypto(_)
+  150 |             | PaymentMethodData::MandatePayment
+  151 |             | PaymentMethodData::Reward
+  152 |             | PaymentMethodData::RealTimePayment(_)
+  153 |             | PaymentMethodData::MobilePayment(_)
+  154 |             | PaymentMethodData::Upi(_)
+  155 |             | PaymentMethodData::Voucher(_)
+  156 |             | PaymentMethodData::CardRedirect(_)
+  157 |             | PaymentMethodData::GiftCard(_)
+  158 |             | PaymentMethodData::OpenBanking(_)
+  159 |             | PaymentMethodData::CardToken(_)
+  160 |             | PaymentMethodData::NetworkToken(_)
+  161 |             | PaymentMethodData::CardDetailsForNetworkTransactionId(_) => {
+  162 |                 Err(errors::ConnectorError::NotImplemented(
+  163 |                     utils::get_unimplemented_payment_method_error_message("checkout"),
+  164 |                 )
+  165 |                 .into())
+  166 |             }
+  167 |         }
+  168 |     }
+  169 | }
+  170 | 
+  171 | #[derive(Debug, Eq, PartialEq, Deserialize, Serialize)]
+  172 | pub struct CheckoutTokenResponse {
+  173 |     token: Secret<String>,
+  174 | }
+  175 | 
+  176 | impl<F, T> TryFrom<ResponseRouterData<F, CheckoutTokenResponse, T, PaymentsResponseData>>
+  177 |     for RouterData<F, T, PaymentsResponseData>
+  178 | {
+  179 |     type Error = error_stack::Report<errors::ConnectorError>;
+  180 |     fn try_from(
+  181 |         item: ResponseRouterData<F, CheckoutTokenResponse, T, PaymentsResponseData>,
+  182 |     ) -> Result<Self, Self::Error> {
+  183 |         Ok(Self {
+  184 |             response: Ok(PaymentsResponseData::TokenizationResponse {
+  185 |                 token: item.response.token.expose(),
+  186 |             }),
+  187 |             ..item.data
+  188 |         })
+  189 |     }
+  190 | }
+  191 | 
+  192 | #[derive(Debug, Serialize)]
+  193 | pub struct CardSource {
+  194 |     #[serde(rename = "type")]
+  195 |     pub source_type: CheckoutSourceTypes,
+  196 |     pub number: cards::CardNumber,
+  197 |     pub expiry_month: Secret<String>,
+  198 |     pub expiry_year: Secret<String>,
+  199 |     pub cvv: Secret<String>,
+  200 | }
+  201 | 
+  202 | #[derive(Debug, Serialize)]
+  203 | pub struct WalletSource {
+  204 |     #[serde(rename = "type")]
+  205 |     pub source_type: CheckoutSourceTypes,
+  206 |     pub token: Secret<String>,
+  207 | }
+  208 | 
+  209 | #[derive(Debug, Serialize)]
+  210 | #[serde(untagged)]
+  211 | pub enum PaymentSource {
+  212 |     Card(CardSource),
+  213 |     Wallets(WalletSource),
+  214 |     ApplePayPredecrypt(Box<ApplePayPredecrypt>),
+  215 |     GooglePayPredecrypt(Box<GooglePayPredecrypt>),
+  216 | }
+  217 | 
+  218 | #[derive(Debug, Serialize)]
+  219 | pub struct GooglePayPredecrypt {
+  220 |     #[serde(rename = "type")]
+  221 |     _type: String,
+  222 |     token: cards::CardNumber,
+  223 |     token_type: String,
+  224 |     expiry_month: Secret<String>,
+  225 |     expiry_year: Secret<String>,
+  226 |     eci: Option<String>,
+  227 |     cryptogram: Secret<String>,
+  228 | }
+  229 | 
+  230 | #[derive(Debug, Serialize)]
+  231 | pub struct ApplePayPredecrypt {
+  232 |     token: cards::CardNumber,
+  233 |     #[serde(rename = "type")]
+  234 |     decrypt_type: String,
+  235 |     token_type: String,
+  236 |     expiry_month: Secret<String>,
+  237 |     expiry_year: Secret<String>,
+  238 |     eci: Option<String>,
+  239 |     cryptogram: Secret<String>,
+  240 | }
+  241 | 
+  242 | #[derive(Debug, Serialize)]
+  243 | #[serde(rename_all = "lowercase")]
+  244 | pub enum CheckoutSourceTypes {
+  245 |     Card,
+  246 |     Token,
+  247 | }
+  248 | 
+  249 | pub struct CheckoutAuthType {
+  250 |     pub(super) api_key: Secret<String>,
+  251 |     pub(super) processing_channel_id: Secret<String>,
+  252 |     pub(super) api_secret: Secret<String>,
+  253 | }
+  254 | 
+  255 | #[derive(Debug, Serialize)]
+  256 | pub struct ReturnUrl {
+  257 |     pub success_url: Option<String>,
+  258 |     pub failure_url: Option<String>,
+  259 | }
+  260 | 
+  261 | #[derive(Debug, Serialize)]
+  262 | pub struct PaymentsRequest {
+  263 |     pub source: PaymentSource,
+  264 |     pub amount: MinorUnit,
+  265 |     pub currency: String,
+  266 |     pub processing_channel_id: Secret<String>,
+  267 |     #[serde(rename = "3ds")]
+  268 |     pub three_ds: CheckoutThreeDS,
+  269 |     #[serde(flatten)]
+  270 |     pub return_url: ReturnUrl,
+  271 |     pub capture: bool,
+  272 |     pub reference: String,
+  273 |     pub metadata: Option<Secret<serde_json::Value>>,
+  274 | }
+  275 | 
+  276 | #[derive(Debug, Serialize, Deserialize)]
+  277 | pub struct CheckoutMeta {
+  278 |     pub psync_flow: CheckoutPaymentIntent,
+  279 | }
+  280 | 
+  281 | #[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
+  282 | pub enum CheckoutPaymentIntent {
+  283 |     Capture,
+  284 |     Authorize,
+  285 | }
+  286 | 
+  287 | #[derive(Debug, Serialize)]
+  288 | pub struct CheckoutThreeDS {
+  289 |     enabled: bool,
+  290 |     force_3ds: bool,
+  291 |     eci: Option<String>,
+  292 |     cryptogram: Option<Secret<String>>,
+  293 |     xid: Option<String>,
+  294 |     version: Option<String>,
+  295 | }
+  296 | 
+  297 | impl TryFrom<&ConnectorAuthType> for CheckoutAuthType {
+  298 |     type Error = error_stack::Report<errors::ConnectorError>;
+  299 |     fn try_from(auth_type: &ConnectorAuthType) -> Result<Self, Self::Error> {
+  300 |         if let ConnectorAuthType::SignatureKey {
+  301 |             api_key,
+  302 |             api_secret,
+  303 |             key1,
+  304 |         } = auth_type
+  305 |         {
+  306 |             Ok(Self {
+  307 |                 api_key: api_key.to_owned(),
+  308 |                 api_secret: api_secret.to_owned(),
+  309 |                 processing_channel_id: key1.to_owned(),
+  310 |             })
+  311 |         } else {
+  312 |             Err(errors::ConnectorError::FailedToObtainAuthType.into())
+  313 |         }
+  314 |     }
+  315 | }
+  316 | impl TryFrom<&CheckoutRouterData<&PaymentsAuthorizeRouterData>> for PaymentsRequest {
+  317 |     type Error = error_stack::Report<errors::ConnectorError>;
+  318 |     fn try_from(
+  319 |         item: &CheckoutRouterData<&PaymentsAuthorizeRouterData>,
+  320 |     ) -> Result<Self, Self::Error> {
+  321 |         let source_var = match item.router_data.request.payment_method_data.clone() {
+  322 |             PaymentMethodData::Card(ccard) => {
+  323 |                 let a = PaymentSource::Card(CardSource {
+  324 |                     source_type: CheckoutSourceTypes::Card,
+  325 |                     number: ccard.card_number.clone(),
+  326 |                     expiry_month: ccard.card_exp_month.clone(),
+  327 |                     expiry_year: ccard.card_exp_year.clone(),
+  328 |                     cvv: ccard.card_cvc,
+  329 |                 });
+  330 |                 Ok(a)
+  331 |             }
+  332 |             PaymentMethodData::Wallet(wallet_data) => match wallet_data {
+  333 |                 WalletData::GooglePay(_) => {
+  334 |                     let payment_method_token = item.router_data.get_payment_method_token()?;
+  335 |                     match payment_method_token {
+  336 |                         PaymentMethodToken::Token(token) => {
+  337 |                             Ok(PaymentSource::Wallets(WalletSource {
+  338 |                                 source_type: CheckoutSourceTypes::Token,
+  339 |                                 token,
+  340 |                             }))
+  341 |                         }
+  342 |                         PaymentMethodToken::GooglePayDecrypt(google_pay_decrypted_data) => {
+  343 |                             let token = google_pay_decrypted_data
+  344 |                                 .application_primary_account_number
+  345 |                                 .clone();
+  346 |                             let expiry_month = google_pay_decrypted_data
+  347 |                                 .get_expiry_month()
+  348 |                                 .change_context(errors::ConnectorError::InvalidDataFormat {
+  349 |                                     field_name: "payment_method_data.card.card_exp_month",
+  350 |                                 })?;
+  351 |                             let expiry_year = google_pay_decrypted_data
+  352 |                                 .get_four_digit_expiry_year()
+  353 |                                 .change_context(errors::ConnectorError::InvalidDataFormat {
+  354 |                                     field_name: "payment_method_data.card.card_exp_year",
+  355 |                                 })?;
+  356 |                             let cryptogram = google_pay_decrypted_data
+  357 |                                 .cryptogram
+  358 |                                 .clone()
+  359 |                                 .ok_or_else(|| errors::ConnectorError::MissingRequiredField {
+  360 |                                     field_name: "cryptogram",
+  361 |                                 })?;
+  362 |                             Ok(PaymentSource::GooglePayPredecrypt(Box::new(
+  363 |                                 GooglePayPredecrypt {
+  364 |                                     _type: "network_token".to_string(),
+  365 |                                     token,
+  366 |                                     token_type: "googlepay".to_string(),
+  367 |                                     expiry_month,
+  368 |                                     expiry_year,
+  369 |                                     eci: Some("06".to_string()),
+  370 |                                     cryptogram,
+  371 |                                 },
+  372 |                             )))
+  373 |                         }
+  374 |                         PaymentMethodToken::PazeDecrypt(_) => {
+  375 |                             Err(unimplemented_payment_method!("Paze", "Checkout"))?
+  376 |                         }
+  377 |                         PaymentMethodToken::ApplePayDecrypt(_) => {
+  378 |                             Err(unimplemented_payment_method!("Apple Pay", "Checkout"))?
+  379 |                         }
+  380 |                     }
+  381 |                 }
+  382 |                 WalletData::ApplePay(_) => {
+  383 |                     let payment_method_token = item.router_data.get_payment_method_token()?;
+  384 |                     match payment_method_token {
+  385 |                         PaymentMethodToken::Token(apple_pay_payment_token) => {
+  386 |                             Ok(PaymentSource::Wallets(WalletSource {
+  387 |                                 source_type: CheckoutSourceTypes::Token,
+  388 |                                 token: apple_pay_payment_token,
+  389 |                             }))
+  390 |                         }
+  391 |                         PaymentMethodToken::ApplePayDecrypt(decrypt_data) => {
+  392 |                             let exp_month = decrypt_data.get_expiry_month().change_context(
+  393 |                                 errors::ConnectorError::InvalidDataFormat {
+  394 |                                     field_name: "expiration_month",
+  395 |                                 },
+  396 |                             )?;
+  397 |                             let expiry_year_4_digit = decrypt_data.get_four_digit_expiry_year();
+  398 |                             Ok(PaymentSource::ApplePayPredecrypt(Box::new(
+  399 |                                 ApplePayPredecrypt {
+  400 |                                     token: decrypt_data.application_primary_account_number,
+  401 |                                     decrypt_type: "network_token".to_string(),
+  402 |                                     token_type: "applepay".to_string(),
+  403 |                                     expiry_month: exp_month,
+  404 |                                     expiry_year: expiry_year_4_digit,
+  405 |                                     eci: decrypt_data.payment_data.eci_indicator,
+  406 |                                     cryptogram: decrypt_data.payment_data.online_payment_cryptogram,
+  407 |                                 },
+  408 |                             )))
+  409 |                         }
+  410 |                         PaymentMethodToken::PazeDecrypt(_) => {
+  411 |                             Err(unimplemented_payment_method!("Paze", "Checkout"))?
+  412 |                         }
+  413 |                         PaymentMethodToken::GooglePayDecrypt(_) => {
+  414 |                             Err(unimplemented_payment_method!("Google Pay", "Checkout"))?
+  415 |                         }
+  416 |                     }
+  417 |                 }
+  418 |                 WalletData::AliPayQr(_)
+  419 |                 | WalletData::AliPayRedirect(_)
+  420 |                 | WalletData::AliPayHkRedirect(_)
+  421 |                 | WalletData::AmazonPay(_)
+  422 |                 | WalletData::AmazonPayRedirect(_)
+  423 |                 | WalletData::Paysera(_)
+  424 |                 | WalletData::Skrill(_)
+  425 |                 | WalletData::BluecodeRedirect {}
+  426 |                 | WalletData::MomoRedirect(_)
+  427 |                 | WalletData::KakaoPayRedirect(_)
+  428 |                 | WalletData::GoPayRedirect(_)
+  429 |                 | WalletData::GcashRedirect(_)
+  430 |                 | WalletData::ApplePayRedirect(_)
+  431 |                 | WalletData::ApplePayThirdPartySdk(_)
+  432 |                 | WalletData::DanaRedirect {}
+  433 |                 | WalletData::GooglePayRedirect(_)
+  434 |                 | WalletData::GooglePayThirdPartySdk(_)
+  435 |                 | WalletData::MbWayRedirect(_)
+  436 |                 | WalletData::MobilePayRedirect(_)
+  437 |                 | WalletData::PaypalRedirect(_)
+  438 |                 | WalletData::PaypalSdk(_)
+  439 |                 | WalletData::Paze(_)
+  440 |                 | WalletData::SamsungPay(_)
+  441 |                 | WalletData::TwintRedirect {}
+  442 |                 | WalletData::VippsRedirect {}
+  443 |                 | WalletData::TouchNGoRedirect(_)
+  444 |                 | WalletData::WeChatPayRedirect(_)
+  445 |                 | WalletData::CashappQr(_)
+  446 |                 | WalletData::SwishQr(_)
+  447 |                 | WalletData::WeChatPayQr(_)
+  448 |                 | WalletData::Mifinity(_)
+  449 |                 | WalletData::RevolutPay(_) => Err(errors::ConnectorError::NotImplemented(
+  450 |                     utils::get_unimplemented_payment_method_error_message("checkout"),
+  451 |                 )),
+  452 |             },
+  453 | 
+  454 |             PaymentMethodData::PayLater(_)
+  455 |             | PaymentMethodData::BankRedirect(_)
+  456 |             | PaymentMethodData::BankDebit(_)
+  457 |             | PaymentMethodData::BankTransfer(_)
+  458 |             | PaymentMethodData::Crypto(_)
+  459 |             | PaymentMethodData::MandatePayment
+  460 |             | PaymentMethodData::Reward
+  461 |             | PaymentMethodData::RealTimePayment(_)
+  462 |             | PaymentMethodData::MobilePayment(_)
+  463 |             | PaymentMethodData::Upi(_)
+  464 |             | PaymentMethodData::Voucher(_)
+  465 |             | PaymentMethodData::CardRedirect(_)
+  466 |             | PaymentMethodData::GiftCard(_)
+  467 |             | PaymentMethodData::OpenBanking(_)
+  468 |             | PaymentMethodData::CardToken(_)
+  469 |             | PaymentMethodData::NetworkToken(_)
+  470 |             | PaymentMethodData::CardDetailsForNetworkTransactionId(_) => {
+  471 |                 Err(errors::ConnectorError::NotImplemented(
+  472 |                     utils::get_unimplemented_payment_method_error_message("checkout"),
+  473 |                 ))
+  474 |             }
+  475 |         }?;
+  476 | 
+  477 |         let authentication_data = item.router_data.request.authentication_data.as_ref();
+  478 | 
+  479 |         let three_ds = match item.router_data.auth_type {
+  480 |             enums::AuthenticationType::ThreeDs => CheckoutThreeDS {
+  481 |                 enabled: true,
+  482 |                 force_3ds: true,
+  483 |                 eci: authentication_data.and_then(|auth| auth.eci.clone()),
+  484 |                 cryptogram: authentication_data.map(|auth| auth.cavv.clone()),
+  485 |                 xid: authentication_data
+  486 |                     .and_then(|auth| auth.threeds_server_transaction_id.clone()),
+  487 |                 version: authentication_data.and_then(|auth| {
+  488 |                     auth.message_version
+  489 |                         .clone()
+  490 |                         .map(|version| version.to_string())
+  491 |                 }),
+  492 |             },
+  493 |             enums::AuthenticationType::NoThreeDs => CheckoutThreeDS {
+  494 |                 enabled: false,
+  495 |                 force_3ds: false,
+  496 |                 eci: None,
+  497 |                 cryptogram: None,
+  498 |                 xid: None,
+  499 |                 version: None,
+  500 |             },
+  501 |         };
+  502 | 
+  503 |         let return_url = ReturnUrl {
+  504 |             success_url: item
+  505 |                 .router_data
+  506 |                 .request
+  507 |                 .router_return_url
+  508 |                 .as_ref()
+  509 |                 .map(|return_url| format!("{return_url}?status=success")),
+  510 |             failure_url: item
+  511 |                 .router_data
+  512 |                 .request
+  513 |                 .router_return_url
+  514 |                 .as_ref()
+  515 |                 .map(|return_url| format!("{return_url}?status=failure")),
+  516 |         };
+  517 | 
+  518 |         let capture = matches!(
+  519 |             item.router_data.request.capture_method,
+  520 |             Some(enums::CaptureMethod::Automatic)
+  521 |         );
+  522 | 
+  523 |         let connector_auth = &item.router_data.connector_auth_type;
+  524 |         let auth_type: CheckoutAuthType = connector_auth.try_into()?;
+  525 |         let processing_channel_id = auth_type.processing_channel_id;
+  526 |         let metadata = item.router_data.request.metadata.clone().map(Into::into);
+  527 |         Ok(Self {
+  528 |             source: source_var,
+  529 |             amount: item.amount.to_owned(),
+  530 |             currency: item.router_data.request.currency.to_string(),
+  531 |             processing_channel_id,
+  532 |             three_ds,
+  533 |             return_url,
+  534 |             capture,
+  535 |             reference: item.router_data.connector_request_reference_id.clone(),
+  536 |             metadata,
+  537 |         })
+  538 |     }
+  539 | }
+  540 | 
+  541 | #[derive(Default, Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+  542 | pub enum CheckoutPaymentStatus {
+  543 |     Authorized,
+  544 |     #[default]
+  545 |     Pending,
+  546 |     #[serde(rename = "Card Verified")]
+  547 |     CardVerified,
+  548 |     Declined,
+  549 |     Captured,
+  550 |     #[serde(rename = "Retry Scheduled")]
+  551 |     RetryScheduled,
+  552 |     Voided,
+  553 |     #[serde(rename = "Partially Captured")]
+  554 |     PartiallyCaptured,
+  555 |     #[serde(rename = "Partially Refunded")]
+  556 |     PartiallyRefunded,
+  557 |     Refunded,
+  558 |     Canceled,
+  559 |     Expired,
+  560 | }
+  561 | 
+  562 | impl TryFrom<CheckoutWebhookEventType> for CheckoutPaymentStatus {
+  563 |     type Error = error_stack::Report<errors::ConnectorError>;
+  564 |     fn try_from(value: CheckoutWebhookEventType) -> Result<Self, Self::Error> {
+  565 |         match value {
+  566 |             CheckoutWebhookEventType::PaymentApproved => Ok(Self::Authorized),
+  567 |             CheckoutWebhookEventType::PaymentCaptured => Ok(Self::Captured),
+  568 |             CheckoutWebhookEventType::PaymentDeclined => Ok(Self::Declined),
+  569 |             CheckoutWebhookEventType::AuthenticationStarted
+  570 |             | CheckoutWebhookEventType::AuthenticationApproved
+  571 |             | CheckoutWebhookEventType::AuthenticationAttempted => Ok(Self::Pending),
+  572 |             CheckoutWebhookEventType::AuthenticationExpired
+  573 |             | CheckoutWebhookEventType::AuthenticationFailed
+  574 |             | CheckoutWebhookEventType::PaymentAuthenticationFailed
+  575 |             | CheckoutWebhookEventType::PaymentCaptureDeclined => Ok(Self::Declined),
+  576 |             CheckoutWebhookEventType::PaymentCanceled => Ok(Self::Canceled),
+  577 |             CheckoutWebhookEventType::PaymentVoided => Ok(Self::Voided),
+  578 |             CheckoutWebhookEventType::PaymentRefunded
+  579 |             | CheckoutWebhookEventType::PaymentRefundDeclined
+  580 |             | CheckoutWebhookEventType::DisputeReceived
+  581 |             | CheckoutWebhookEventType::DisputeExpired
+  582 |             | CheckoutWebhookEventType::DisputeAccepted
+  583 |             | CheckoutWebhookEventType::DisputeCanceled
+  584 |             | CheckoutWebhookEventType::DisputeEvidenceSubmitted
+  585 |             | CheckoutWebhookEventType::DisputeEvidenceAcknowledgedByScheme
+  586 |             | CheckoutWebhookEventType::DisputeEvidenceRequired
+  587 |             | CheckoutWebhookEventType::DisputeArbitrationLost
+  588 |             | CheckoutWebhookEventType::DisputeArbitrationWon
+  589 |             | CheckoutWebhookEventType::DisputeWon
+  590 |             | CheckoutWebhookEventType::DisputeLost
+  591 |             | CheckoutWebhookEventType::Unknown => {
+  592 |                 Err(errors::ConnectorError::WebhookEventTypeNotFound.into())
+  593 |             }
+  594 |         }
+  595 |     }
+  596 | }
+  597 | 
+  598 | fn get_attempt_status_cap(
+  599 |     item: (CheckoutPaymentStatus, Option<enums::CaptureMethod>),
+  600 | ) -> AttemptStatus {
+  601 |     let (status, capture_method) = item;
+  602 |     match status {
+  603 |         CheckoutPaymentStatus::Authorized => {
+  604 |             if capture_method == Some(enums::CaptureMethod::Automatic) || capture_method.is_none() {
+  605 |                 AttemptStatus::Pending
+  606 |             } else {
+  607 |                 AttemptStatus::Authorized
+  608 |             }
+  609 |         }
+  610 |         CheckoutPaymentStatus::Captured
+  611 |         | CheckoutPaymentStatus::PartiallyRefunded
+  612 |         | CheckoutPaymentStatus::Refunded => AttemptStatus::Charged,
+  613 |         CheckoutPaymentStatus::PartiallyCaptured => AttemptStatus::PartialCharged,
+  614 |         CheckoutPaymentStatus::Declined
+  615 |         | CheckoutPaymentStatus::Expired
+  616 |         | CheckoutPaymentStatus::Canceled => AttemptStatus::Failure,
+  617 |         CheckoutPaymentStatus::Pending => AttemptStatus::AuthenticationPending,
+  618 |         CheckoutPaymentStatus::CardVerified | CheckoutPaymentStatus::RetryScheduled => {
+  619 |             AttemptStatus::Pending
+  620 |         }
+  621 |         CheckoutPaymentStatus::Voided => AttemptStatus::Voided,
+  622 |     }
+  623 | }
+  624 | 
+  625 | fn get_attempt_status_intent(
+  626 |     item: (CheckoutPaymentStatus, CheckoutPaymentIntent),
+  627 | ) -> AttemptStatus {
+  628 |     let (status, psync_flow) = item;
+  629 | 
+  630 |     match status {
+  631 |         CheckoutPaymentStatus::Authorized => {
+  632 |             if psync_flow == CheckoutPaymentIntent::Capture {
+  633 |                 AttemptStatus::Pending
+  634 |             } else {
+  635 |                 AttemptStatus::Authorized
+  636 |             }
+  637 |         }
+  638 |         CheckoutPaymentStatus::Captured
+  639 |         | CheckoutPaymentStatus::PartiallyRefunded
+  640 |         | CheckoutPaymentStatus::Refunded => AttemptStatus::Charged,
+  641 |         CheckoutPaymentStatus::PartiallyCaptured => AttemptStatus::PartialCharged,
+  642 |         CheckoutPaymentStatus::Declined
+  643 |         | CheckoutPaymentStatus::Expired
+  644 |         | CheckoutPaymentStatus::Canceled => AttemptStatus::Failure,
+  645 |         CheckoutPaymentStatus::Pending => AttemptStatus::AuthenticationPending,
+  646 |         CheckoutPaymentStatus::CardVerified | CheckoutPaymentStatus::RetryScheduled => {
+  647 |             AttemptStatus::Pending
+  648 |         }
+  649 |         CheckoutPaymentStatus::Voided => AttemptStatus::Voided,
+  650 |     }
+  651 | }
+  652 | 
+  653 | fn get_attempt_status_bal(item: (CheckoutPaymentStatus, Option<Balances>)) -> AttemptStatus {
+  654 |     let (status, balances) = item;
+  655 | 
+  656 |     match status {
+  657 |         CheckoutPaymentStatus::Authorized => {
+  658 |             if let Some(Balances {
+  659 |                 available_to_capture: 0,
+  660 |             }) = balances
+  661 |             {
+  662 |                 AttemptStatus::Charged
+  663 |             } else {
+  664 |                 AttemptStatus::Authorized
+  665 |             }
+  666 |         }
+  667 |         CheckoutPaymentStatus::Captured
+  668 |         | CheckoutPaymentStatus::PartiallyRefunded
+  669 |         | CheckoutPaymentStatus::Refunded => AttemptStatus::Charged,
+  670 |         CheckoutPaymentStatus::PartiallyCaptured => AttemptStatus::PartialCharged,
+  671 |         CheckoutPaymentStatus::Declined
+  672 |         | CheckoutPaymentStatus::Expired
+  673 |         | CheckoutPaymentStatus::Canceled => AttemptStatus::Failure,
+  674 |         CheckoutPaymentStatus::Pending => AttemptStatus::AuthenticationPending,
+  675 |         CheckoutPaymentStatus::CardVerified | CheckoutPaymentStatus::RetryScheduled => {
+  676 |             AttemptStatus::Pending
+  677 |         }
+  678 |         CheckoutPaymentStatus::Voided => AttemptStatus::Voided,
+  679 |     }
+  680 | }
+  681 | 
+  682 | #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+  683 | pub struct Href {
+  684 |     #[serde(rename = "href")]
+  685 |     redirection_url: Url,
+  686 | }
+  687 | 
+  688 | #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+  689 | pub struct Links {
+  690 |     redirect: Option<Href>,
+  691 | }
+  692 | #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+  693 | pub struct PaymentsResponse {
+  694 |     id: String,
+  695 |     amount: Option<MinorUnit>,
+  696 |     currency: Option<String>,
+  697 |     action_id: Option<String>,
+  698 |     status: CheckoutPaymentStatus,
+  699 |     #[serde(rename = "_links")]
+  700 |     links: Links,
+  701 |     balances: Option<Balances>,
+  702 |     reference: Option<String>,
+  703 |     response_code: Option<String>,
+  704 |     response_summary: Option<String>,
+  705 |     approved: Option<bool>,
+  706 |     processed_on: Option<String>,
+  707 | }
+  708 | 
+  709 | #[derive(Debug, Deserialize, Serialize)]
+  710 | #[serde(untagged)]
+  711 | pub enum PaymentsResponseEnum {
+  712 |     ActionResponse(Vec<ActionResponse>),
+  713 |     PaymentResponse(Box<PaymentsResponse>),
+  714 | }
+  715 | 
+  716 | #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+  717 | pub struct Balances {
+  718 |     available_to_capture: i32,
+  719 | }
+  720 | 
+  721 | fn get_connector_meta(
+  722 |     capture_method: enums::CaptureMethod,
+  723 | ) -> CustomResult<serde_json::Value, errors::ConnectorError> {
+  724 |     match capture_method {
+  725 |         enums::CaptureMethod::Automatic | enums::CaptureMethod::SequentialAutomatic => {
+  726 |             Ok(serde_json::json!(CheckoutMeta {
+  727 |                 psync_flow: CheckoutPaymentIntent::Capture,
+  728 |             }))
+  729 |         }
+  730 |         enums::CaptureMethod::Manual | enums::CaptureMethod::ManualMultiple => {
+  731 |             Ok(serde_json::json!(CheckoutMeta {
+  732 |                 psync_flow: CheckoutPaymentIntent::Authorize,
+  733 |             }))
+  734 |         }
+  735 |         enums::CaptureMethod::Scheduled => {
+  736 |             Err(errors::ConnectorError::CaptureMethodNotSupported.into())
+  737 |         }
+  738 |     }
+  739 | }
+  740 | 
+  741 | impl TryFrom<PaymentsResponseRouterData<PaymentsResponse>> for PaymentsAuthorizeRouterData {
+  742 |     type Error = error_stack::Report<errors::ConnectorError>;
+  743 |     fn try_from(item: PaymentsResponseRouterData<PaymentsResponse>) -> Result<Self, Self::Error> {
+  744 |         let connector_meta =
+  745 |             get_connector_meta(item.data.request.capture_method.unwrap_or_default())?;
+  746 | 
+  747 |         let redirection_data = item
+  748 |             .response
+  749 |             .links
+  750 |             .redirect
+  751 |             .map(|href| RedirectForm::from((href.redirection_url, Method::Get)));
+  752 |         let status =
+  753 |             get_attempt_status_cap((item.response.status, item.data.request.capture_method));
+  754 |         let error_response = if status == AttemptStatus::Failure {
+  755 |             Some(ErrorResponse {
+  756 |                 status_code: item.http_code,
+  757 |                 code: item
+  758 |                     .response
+  759 |                     .response_code
+  760 |                     .unwrap_or_else(|| consts::NO_ERROR_CODE.to_string()),
+  761 |                 message: item
+  762 |                     .response
+  763 |                     .response_summary
+  764 |                     .clone()
+  765 |                     .unwrap_or_else(|| consts::NO_ERROR_MESSAGE.to_string()),
+  766 |                 reason: item.response.response_summary,
+  767 |                 attempt_status: None,
+  768 |                 connector_transaction_id: Some(item.response.id.clone()),
+  769 |                 network_advice_code: None,
+  770 |                 network_decline_code: None,
+  771 |                 network_error_message: None,
+  772 |                 connector_metadata: None,
+  773 |             })
+  774 |         } else {
+  775 |             None
+  776 |         };
+  777 |         let payments_response_data = PaymentsResponseData::TransactionResponse {
+  778 |             resource_id: ResponseId::ConnectorTransactionId(item.response.id.clone()),
+  779 |             redirection_data: Box::new(redirection_data),
+  780 |             mandate_reference: Box::new(None),
+  781 |             connector_metadata: Some(connector_meta),
+  782 |             network_txn_id: None,
+  783 |             connector_response_reference_id: Some(
+  784 |                 item.response.reference.unwrap_or(item.response.id),
+  785 |             ),
+  786 |             incremental_authorization_allowed: None,
+  787 |             charges: None,
+  788 |         };
+  789 |         Ok(Self {
+  790 |             status,
+  791 |             response: error_response.map_or_else(|| Ok(payments_response_data), Err),
+  792 |             ..item.data
+  793 |         })
+  794 |     }
+  795 | }
+  796 | 
+  797 | impl TryFrom<PaymentsSyncResponseRouterData<PaymentsResponse>> for PaymentsSyncRouterData {
+  798 |     type Error = error_stack::Report<errors::ConnectorError>;
+  799 |     fn try_from(
+  800 |         item: PaymentsSyncResponseRouterData<PaymentsResponse>,
+  801 |     ) -> Result<Self, Self::Error> {
+  802 |         let redirection_data = item
+  803 |             .response
+  804 |             .links
+  805 |             .redirect
+  806 |             .map(|href| RedirectForm::from((href.redirection_url, Method::Get)));
+  807 |         let checkout_meta: CheckoutMeta =
+  808 |             utils::to_connector_meta(item.data.request.connector_meta.clone())?;
+  809 |         let status = get_attempt_status_intent((item.response.status, checkout_meta.psync_flow));
+  810 |         let error_response = if status == AttemptStatus::Failure {
+  811 |             Some(ErrorResponse {
+  812 |                 status_code: item.http_code,
+  813 |                 code: item
+  814 |                     .response
+  815 |                     .response_code
+  816 |                     .unwrap_or_else(|| consts::NO_ERROR_CODE.to_string()),
+  817 |                 message: item
+  818 |                     .response
+  819 |                     .response_summary
+  820 |                     .clone()
+  821 |                     .unwrap_or_else(|| consts::NO_ERROR_MESSAGE.to_string()),
+  822 |                 reason: item.response.response_summary,
+  823 |                 attempt_status: None,
+  824 |                 connector_transaction_id: Some(item.response.id.clone()),
+  825 |                 network_advice_code: None,
+  826 |                 network_decline_code: None,
+  827 |                 network_error_message: None,
+  828 |                 connector_metadata: None,
+  829 |             })
+  830 |         } else {
+  831 |             None
+  832 |         };
+  833 |         let payments_response_data = PaymentsResponseData::TransactionResponse {
+  834 |             resource_id: ResponseId::ConnectorTransactionId(item.response.id.clone()),
+  835 |             redirection_data: Box::new(redirection_data),
+  836 |             mandate_reference: Box::new(None),
+  837 |             connector_metadata: None,
+  838 |             network_txn_id: None,
+  839 |             connector_response_reference_id: Some(
+  840 |                 item.response.reference.unwrap_or(item.response.id),
+  841 |             ),
+  842 |             incremental_authorization_allowed: None,
+  843 |             charges: None,
+  844 |         };
+  845 |         Ok(Self {
+  846 |             status,
+  847 |             response: error_response.map_or_else(|| Ok(payments_response_data), Err),
+  848 |             ..item.data
+  849 |         })
+  850 |     }
+  851 | }
+  852 | 
+  853 | impl TryFrom<PaymentsSyncResponseRouterData<PaymentsResponseEnum>> for PaymentsSyncRouterData {
+  854 |     type Error = error_stack::Report<errors::ConnectorError>;
+  855 | 
+  856 |     fn try_from(
+  857 |         item: PaymentsSyncResponseRouterData<PaymentsResponseEnum>,
+  858 |     ) -> Result<Self, Self::Error> {
+  859 |         let capture_sync_response_list = match item.response {
+  860 |             PaymentsResponseEnum::PaymentResponse(payments_response) => {
+  861 |                 // for webhook consumption flow
+  862 |                 utils::construct_captures_response_hashmap(vec![payments_response])?
+  863 |             }
+  864 |             PaymentsResponseEnum::ActionResponse(action_list) => {
+  865 |                 // for captures sync
+  866 |                 utils::construct_captures_response_hashmap(action_list)?
+  867 |             }
+  868 |         };
+  869 |         Ok(Self {
+  870 |             response: Ok(PaymentsResponseData::MultipleCaptureResponse {
+  871 |                 capture_sync_response_list,
+  872 |             }),
+  873 |             ..item.data
+  874 |         })
+  875 |     }
+  876 | }
+  877 | 
+  878 | #[derive(Clone, Default, Debug, Eq, PartialEq, Serialize)]
+  879 | pub struct PaymentVoidRequest {
+  880 |     reference: String,
+  881 | }
+  882 | #[derive(Clone, Default, Debug, Eq, PartialEq, Deserialize, Serialize)]
+  883 | pub struct PaymentVoidResponse {
+  884 |     #[serde(skip)]
+  885 |     pub(super) status: u16,
+  886 |     action_id: String,
+  887 |     reference: String,
+  888 | }
+  889 | 
+  890 | impl From<&PaymentVoidResponse> for AttemptStatus {
+  891 |     fn from(item: &PaymentVoidResponse) -> Self {
+  892 |         if item.status == 202 {
+  893 |             Self::Voided
+  894 |         } else {
+  895 |             Self::VoidFailed
+  896 |         }
+  897 |     }
+  898 | }
+  899 | 
+  900 | impl TryFrom<PaymentsCancelResponseRouterData<PaymentVoidResponse>> for PaymentsCancelRouterData {
+  901 |     type Error = error_stack::Report<errors::ConnectorError>;
+  902 |     fn try_from(
+  903 |         item: PaymentsCancelResponseRouterData<PaymentVoidResponse>,
+  904 |     ) -> Result<Self, Self::Error> {
+  905 |         let response = &item.response;
+  906 |         Ok(Self {
+  907 |             response: Ok(PaymentsResponseData::TransactionResponse {
+  908 |                 resource_id: ResponseId::ConnectorTransactionId(response.action_id.clone()),
+  909 |                 redirection_data: Box::new(None),
+  910 |                 mandate_reference: Box::new(None),
+  911 |                 connector_metadata: None,
+  912 |                 network_txn_id: None,
+  913 |                 connector_response_reference_id: None,
+  914 |                 incremental_authorization_allowed: None,
+  915 |                 charges: None,
+  916 |             }),
+  917 |             status: response.into(),
+  918 |             ..item.data
+  919 |         })
+  920 |     }
+  921 | }
+  922 | 
+  923 | impl TryFrom<&PaymentsCancelRouterData> for PaymentVoidRequest {
+  924 |     type Error = error_stack::Report<errors::ConnectorError>;
+  925 |     fn try_from(item: &PaymentsCancelRouterData) -> Result<Self, Self::Error> {
+  926 |         Ok(Self {
+  927 |             reference: item.request.connector_transaction_id.clone(),
+  928 |         })
+  929 |     }
+  930 | }
+  931 | 
+  932 | #[derive(Debug, Serialize)]
+  933 | pub enum CaptureType {
+  934 |     Final,
+  935 |     NonFinal,
+  936 | }
+  937 | 
+  938 | #[derive(Debug, Serialize)]
+  939 | pub struct PaymentCaptureRequest {
+  940 |     pub amount: Option<MinorUnit>,
+  941 |     pub capture_type: Option<CaptureType>,
+  942 |     pub processing_channel_id: Secret<String>,
+  943 |     pub reference: Option<String>,
+  944 | }
+  945 | 
+  946 | impl TryFrom<&CheckoutRouterData<&PaymentsCaptureRouterData>> for PaymentCaptureRequest {
+  947 |     type Error = error_stack::Report<errors::ConnectorError>;
+  948 |     fn try_from(
+  949 |         item: &CheckoutRouterData<&PaymentsCaptureRouterData>,
+  950 |     ) -> Result<Self, Self::Error> {
+  951 |         let connector_auth = &item.router_data.connector_auth_type;
+  952 |         let auth_type: CheckoutAuthType = connector_auth.try_into()?;
+  953 |         let processing_channel_id = auth_type.processing_channel_id;
+  954 |         let capture_type = if item.router_data.request.is_multiple_capture() {
+  955 |             CaptureType::NonFinal
+  956 |         } else {
+  957 |             CaptureType::Final
+  958 |         };
+  959 |         let reference = item
+  960 |             .router_data
+  961 |             .request
+  962 |             .multiple_capture_data
+  963 |             .as_ref()
+  964 |             .map(|multiple_capture_data| multiple_capture_data.capture_reference.clone());
+  965 |         Ok(Self {
+  966 |             amount: Some(item.amount.to_owned()),
+  967 |             capture_type: Some(capture_type),
+  968 |             processing_channel_id,
+  969 |             reference, // hyperswitch's reference for this capture
+  970 |         })
+  971 |     }
+  972 | }
+  973 | 
+  974 | #[derive(Debug, Deserialize, Serialize)]
+  975 | pub struct PaymentCaptureResponse {
+  976 |     pub action_id: String,
+  977 |     pub reference: Option<String>,
+  978 | }
+  979 | 
+  980 | impl TryFrom<PaymentsCaptureResponseRouterData<PaymentCaptureResponse>>
+  981 |     for PaymentsCaptureRouterData
+  982 | {
+  983 |     type Error = error_stack::Report<errors::ConnectorError>;
+  984 |     fn try_from(
+  985 |         item: PaymentsCaptureResponseRouterData<PaymentCaptureResponse>,
+  986 |     ) -> Result<Self, Self::Error> {
+  987 |         let connector_meta = serde_json::json!(CheckoutMeta {
+  988 |             psync_flow: CheckoutPaymentIntent::Capture,
+  989 |         });
+  990 |         let (status, amount_captured) = if item.http_code == 202 {
+  991 |             (
+  992 |                 AttemptStatus::Charged,
+  993 |                 Some(item.data.request.amount_to_capture),
+  994 |             )
+  995 |         } else {
+  996 |             (AttemptStatus::Pending, None)
+  997 |         };
+  998 | 
+  999 |         // if multiple capture request, return capture action_id so that it will be updated in the captures table.
+ 1000 |         // else return previous connector_transaction_id.
+ 1001 |         let resource_id = if item.data.request.is_multiple_capture() {
+ 1002 |             item.response.action_id
+ 1003 |         } else {
+ 1004 |             item.data.request.connector_transaction_id.to_owned()
+ 1005 |         };
+ 1006 | 
+ 1007 |         Ok(Self {
+ 1008 |             response: Ok(PaymentsResponseData::TransactionResponse {
+ 1009 |                 resource_id: ResponseId::ConnectorTransactionId(resource_id),
+ 1010 |                 redirection_data: Box::new(None),
+ 1011 |                 mandate_reference: Box::new(None),
+ 1012 |                 connector_metadata: Some(connector_meta),
+ 1013 |                 network_txn_id: None,
+ 1014 |                 connector_response_reference_id: item.response.reference,
+ 1015 |                 incremental_authorization_allowed: None,
+ 1016 |                 charges: None,
+ 1017 |             }),
+ 1018 |             status,
+ 1019 |             amount_captured,
+ 1020 |             ..item.data
+ 1021 |         })
+ 1022 |     }
+ 1023 | }
+ 1024 | 
+ 1025 | #[derive(Clone, Debug, Serialize, Deserialize)]
+ 1026 | pub struct RefundRequest {
+ 1027 |     amount: Option<MinorUnit>,
+ 1028 |     reference: String,
+ 1029 | }
+ 1030 | 
+ 1031 | impl<F> TryFrom<&CheckoutRouterData<&RefundsRouterData<F>>> for RefundRequest {
+ 1032 |     type Error = error_stack::Report<errors::ConnectorError>;
+ 1033 |     fn try_from(item: &CheckoutRouterData<&RefundsRouterData<F>>) -> Result<Self, Self::Error> {
+ 1034 |         let reference = item.router_data.request.refund_id.clone();
+ 1035 |         Ok(Self {
+ 1036 |             amount: Some(item.amount.to_owned()),
+ 1037 |             reference,
+ 1038 |         })
+ 1039 |     }
+ 1040 | }
+ 1041 | #[allow(dead_code)]
+ 1042 | #[derive(Deserialize, Debug, Serialize)]
+ 1043 | pub struct RefundResponse {
+ 1044 |     action_id: String,
+ 1045 |     reference: String,
+ 1046 | }
+ 1047 | 
+ 1048 | #[derive(Deserialize)]
+ 1049 | pub struct CheckoutRefundResponse {
+ 1050 |     pub(super) status: u16,
+ 1051 |     pub(super) response: RefundResponse,
+ 1052 | }
+ 1053 | 
+ 1054 | impl From<&CheckoutRefundResponse> for enums::RefundStatus {
+ 1055 |     fn from(item: &CheckoutRefundResponse) -> Self {
+ 1056 |         if item.status == 202 {
+ 1057 |             Self::Success
+ 1058 |         } else {
+ 1059 |             Self::Failure
+ 1060 |         }
+ 1061 |     }
+ 1062 | }
+ 1063 | 
+ 1064 | impl TryFrom<RefundsResponseRouterData<Execute, CheckoutRefundResponse>>
+ 1065 |     for RefundsRouterData<Execute>
+ 1066 | {
+ 1067 |     type Error = error_stack::Report<errors::ConnectorError>;
+ 1068 |     fn try_from(
+ 1069 |         item: RefundsResponseRouterData<Execute, CheckoutRefundResponse>,
+ 1070 |     ) -> Result<Self, Self::Error> {
+ 1071 |         let refund_status = enums::RefundStatus::from(&item.response);
+ 1072 |         Ok(Self {
+ 1073 |             response: Ok(RefundsResponseData {
+ 1074 |                 connector_refund_id: item.response.response.action_id.clone(),
+ 1075 |                 refund_status,
+ 1076 |             }),
+ 1077 |             ..item.data
+ 1078 |         })
+ 1079 |     }
+ 1080 | }
+ 1081 | 
+ 1082 | impl TryFrom<RefundsResponseRouterData<RSync, CheckoutRefundResponse>>
+ 1083 |     for RefundsRouterData<RSync>
+ 1084 | {
+ 1085 |     type Error = error_stack::Report<errors::ConnectorError>;
+ 1086 |     fn try_from(
+ 1087 |         item: RefundsResponseRouterData<RSync, CheckoutRefundResponse>,
+ 1088 |     ) -> Result<Self, Self::Error> {
+ 1089 |         let refund_status = enums::RefundStatus::from(&item.response);
+ 1090 |         Ok(Self {
+ 1091 |             response: Ok(RefundsResponseData {
+ 1092 |                 connector_refund_id: item.response.response.action_id.clone(),
+ 1093 |                 refund_status,
+ 1094 |             }),
+ 1095 |             ..item.data
+ 1096 |         })
+ 1097 |     }
+ 1098 | }
+ 1099 | 
+ 1100 | #[derive(Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+ 1101 | pub struct CheckoutErrorResponse {
+ 1102 |     pub request_id: Option<String>,
+ 1103 |     pub error_type: Option<String>,
+ 1104 |     pub error_codes: Option<Vec<String>>,
+ 1105 | }
+ 1106 | 
+ 1107 | #[derive(Deserialize, Debug, PartialEq, Serialize)]
+ 1108 | pub enum ActionType {
+ 1109 |     Authorization,
+ 1110 |     Void,
+ 1111 |     Capture,
+ 1112 |     Refund,
+ 1113 |     Payout,
+ 1114 |     Return,
+ 1115 |     #[serde(rename = "Card Verification")]
+ 1116 |     CardVerification,
+ 1117 | }
+ 1118 | 
+ 1119 | #[derive(Deserialize, Debug, Serialize)]
+ 1120 | pub struct ActionResponse {
+ 1121 |     #[serde(rename = "id")]
+ 1122 |     pub action_id: String,
+ 1123 |     pub amount: MinorUnit,
+ 1124 |     #[serde(rename = "type")]
+ 1125 |     pub action_type: ActionType,
+ 1126 |     pub approved: Option<bool>,
+ 1127 |     pub reference: Option<String>,
+ 1128 | }
+ 1129 | 
+ 1130 | impl From<&ActionResponse> for enums::RefundStatus {
+ 1131 |     fn from(item: &ActionResponse) -> Self {
+ 1132 |         match item.approved {
+ 1133 |             Some(true) => Self::Success,
+ 1134 |             Some(false) => Self::Failure,
+ 1135 |             None => Self::Pending,
+ 1136 |         }
+ 1137 |     }
+ 1138 | }
+ 1139 | 
+ 1140 | impl utils::MultipleCaptureSyncResponse for ActionResponse {
+ 1141 |     fn get_connector_capture_id(&self) -> String {
+ 1142 |         self.action_id.clone()
+ 1143 |     }
+ 1144 | 
+ 1145 |     fn get_capture_attempt_status(&self) -> AttemptStatus {
+ 1146 |         match self.approved {
+ 1147 |             Some(true) => AttemptStatus::Charged,
+ 1148 |             Some(false) => AttemptStatus::Failure,
+ 1149 |             None => AttemptStatus::Pending,
+ 1150 |         }
+ 1151 |     }
+ 1152 | 
+ 1153 |     fn get_connector_reference_id(&self) -> Option<String> {
+ 1154 |         self.reference.clone()
+ 1155 |     }
+ 1156 | 
+ 1157 |     fn is_capture_response(&self) -> bool {
+ 1158 |         self.action_type == ActionType::Capture
+ 1159 |     }
+ 1160 | 
+ 1161 |     fn get_amount_captured(&self) -> Result<Option<MinorUnit>, error_stack::Report<ParsingError>> {
+ 1162 |         Ok(Some(self.amount))
+ 1163 |     }
+ 1164 | }
+ 1165 | 
+ 1166 | impl utils::MultipleCaptureSyncResponse for Box<PaymentsResponse> {
+ 1167 |     fn get_connector_capture_id(&self) -> String {
+ 1168 |         self.action_id.clone().unwrap_or("".into())
+ 1169 |     }
+ 1170 | 
+ 1171 |     fn get_capture_attempt_status(&self) -> AttemptStatus {
+ 1172 |         get_attempt_status_bal((self.status.clone(), self.balances.clone()))
+ 1173 |     }
+ 1174 | 
+ 1175 |     fn get_connector_reference_id(&self) -> Option<String> {
+ 1176 |         self.reference.clone()
+ 1177 |     }
+ 1178 | 
+ 1179 |     fn is_capture_response(&self) -> bool {
+ 1180 |         self.status == CheckoutPaymentStatus::Captured
+ 1181 |     }
+ 1182 |     fn get_amount_captured(&self) -> Result<Option<MinorUnit>, error_stack::Report<ParsingError>> {
+ 1183 |         Ok(self.amount)
+ 1184 |     }
+ 1185 | }
+ 1186 | 
+ 1187 | #[derive(Debug, Clone, serde::Deserialize, Eq, PartialEq)]
+ 1188 | #[serde(rename_all = "lowercase")]
+ 1189 | pub enum CheckoutRedirectResponseStatus {
+ 1190 |     Success,
+ 1191 |     Failure,
+ 1192 | }
+ 1193 | 
+ 1194 | #[derive(Debug, Clone, serde::Deserialize, Eq, PartialEq)]
+ 1195 | pub struct CheckoutRedirectResponse {
+ 1196 |     pub status: Option<CheckoutRedirectResponseStatus>,
+ 1197 |     #[serde(rename = "cko-session-id")]
+ 1198 |     pub cko_session_id: Option<String>,
+ 1199 | }
+ 1200 | 
+ 1201 | impl TryFrom<RefundsResponseRouterData<Execute, &ActionResponse>> for RefundsRouterData<Execute> {
+ 1202 |     type Error = error_stack::Report<errors::ConnectorError>;
+ 1203 |     fn try_from(
+ 1204 |         item: RefundsResponseRouterData<Execute, &ActionResponse>,
+ 1205 |     ) -> Result<Self, Self::Error> {
+ 1206 |         let refund_status = enums::RefundStatus::from(item.response);
+ 1207 |         Ok(Self {
+ 1208 |             response: Ok(RefundsResponseData {
+ 1209 |                 connector_refund_id: item.response.action_id.clone(),
+ 1210 |                 refund_status,
+ 1211 |             }),
+ 1212 |             ..item.data
+ 1213 |         })
+ 1214 |     }
+ 1215 | }
+ 1216 | 
+ 1217 | impl TryFrom<RefundsResponseRouterData<RSync, &ActionResponse>> for RefundsRouterData<RSync> {
+ 1218 |     type Error = error_stack::Report<errors::ConnectorError>;
+ 1219 |     fn try_from(
+ 1220 |         item: RefundsResponseRouterData<RSync, &ActionResponse>,
+ 1221 |     ) -> Result<Self, Self::Error> {
+ 1222 |         let refund_status = enums::RefundStatus::from(item.response);
+ 1223 |         Ok(Self {
+ 1224 |             response: Ok(RefundsResponseData {
+ 1225 |                 connector_refund_id: item.response.action_id.clone(),
+ 1226 |                 refund_status,
+ 1227 |             }),
+ 1228 |             ..item.data
+ 1229 |         })
+ 1230 |     }
+ 1231 | }
+ 1232 | 
+ 1233 | impl From<CheckoutRedirectResponseStatus> for AttemptStatus {
+ 1234 |     fn from(item: CheckoutRedirectResponseStatus) -> Self {
+ 1235 |         match item {
+ 1236 |             CheckoutRedirectResponseStatus::Success => Self::AuthenticationSuccessful,
+ 1237 |             CheckoutRedirectResponseStatus::Failure => Self::Failure,
+ 1238 |         }
+ 1239 |     }
+ 1240 | }
+ 1241 | 
+ 1242 | pub fn is_refund_event(event_code: &CheckoutWebhookEventType) -> bool {
+ 1243 |     matches!(
+ 1244 |         event_code,
+ 1245 |         CheckoutWebhookEventType::PaymentRefunded | CheckoutWebhookEventType::PaymentRefundDeclined
+ 1246 |     )
+ 1247 | }
+ 1248 | 
+ 1249 | pub fn is_chargeback_event(event_code: &CheckoutWebhookEventType) -> bool {
+ 1250 |     matches!(
+ 1251 |         event_code,
+ 1252 |         CheckoutWebhookEventType::DisputeReceived
+ 1253 |             | CheckoutWebhookEventType::DisputeExpired
+ 1254 |             | CheckoutWebhookEventType::DisputeAccepted
+ 1255 |             | CheckoutWebhookEventType::DisputeCanceled
+ 1256 |             | CheckoutWebhookEventType::DisputeEvidenceSubmitted
+ 1257 |             | CheckoutWebhookEventType::DisputeEvidenceAcknowledgedByScheme
+ 1258 |             | CheckoutWebhookEventType::DisputeEvidenceRequired
+ 1259 |             | CheckoutWebhookEventType::DisputeArbitrationLost
+ 1260 |             | CheckoutWebhookEventType::DisputeArbitrationWon
+ 1261 |             | CheckoutWebhookEventType::DisputeWon
+ 1262 |             | CheckoutWebhookEventType::DisputeLost
+ 1263 |     )
+ 1264 | }
+ 1265 | 
+ 1266 | #[derive(Debug, Deserialize, strum::Display, Clone)]
+ 1267 | #[serde(rename_all = "snake_case")]
+ 1268 | pub enum CheckoutWebhookEventType {
+ 1269 |     AuthenticationStarted,
+ 1270 |     AuthenticationApproved,
+ 1271 |     AuthenticationAttempted,
+ 1272 |     AuthenticationExpired,
+ 1273 |     AuthenticationFailed,
+ 1274 |     PaymentApproved,
+ 1275 |     PaymentCaptured,
+ 1276 |     PaymentDeclined,
+ 1277 |     PaymentRefunded,
+ 1278 |     PaymentRefundDeclined,
+ 1279 |     PaymentAuthenticationFailed,
+ 1280 |     PaymentCanceled,
+ 1281 |     PaymentCaptureDeclined,
+ 1282 |     PaymentVoided,
+ 1283 |     DisputeReceived,
+ 1284 |     DisputeExpired,
+ 1285 |     DisputeAccepted,
+ 1286 |     DisputeCanceled,
+ 1287 |     DisputeEvidenceSubmitted,
+ 1288 |     DisputeEvidenceAcknowledgedByScheme,
+ 1289 |     DisputeEvidenceRequired,
+ 1290 |     DisputeArbitrationLost,
+ 1291 |     DisputeArbitrationWon,
+ 1292 |     DisputeWon,
+ 1293 |     DisputeLost,
+ 1294 |     #[serde(other)]
+ 1295 |     Unknown,
+ 1296 | }
+ 1297 | 
+ 1298 | #[derive(Debug, Deserialize)]
+ 1299 | pub struct CheckoutWebhookEventTypeBody {
+ 1300 |     #[serde(rename = "type")]
+ 1301 |     pub transaction_type: CheckoutWebhookEventType,
+ 1302 | }
+ 1303 | 
+ 1304 | #[derive(Debug, Deserialize)]
+ 1305 | pub struct CheckoutWebhookData {
+ 1306 |     pub id: String,
+ 1307 |     pub payment_id: Option<String>,
+ 1308 |     pub action_id: Option<String>,
+ 1309 |     pub reference: Option<String>,
+ 1310 |     pub amount: MinorUnit,
+ 1311 |     pub balances: Option<Balances>,
+ 1312 |     pub response_code: Option<String>,
+ 1313 |     pub response_summary: Option<String>,
+ 1314 |     pub currency: String,
+ 1315 |     pub processed_on: Option<String>,
+ 1316 |     pub approved: Option<bool>,
+ 1317 | }
+ 1318 | 
+ 1319 | #[derive(Debug, Deserialize)]
+ 1320 | pub struct CheckoutWebhookBody {
+ 1321 |     #[serde(rename = "type")]
+ 1322 |     pub transaction_type: CheckoutWebhookEventType,
+ 1323 |     pub data: CheckoutWebhookData,
+ 1324 |     #[serde(rename = "_links")]
+ 1325 |     pub links: Links,
+ 1326 | }
+ 1327 | 
+ 1328 | #[derive(Debug, Serialize, Deserialize)]
+ 1329 | pub struct CheckoutDisputeWebhookData {
+ 1330 |     pub id: String,
+ 1331 |     pub payment_id: Option<String>,
+ 1332 |     pub action_id: Option<String>,
+ 1333 |     pub amount: MinorUnit,
+ 1334 |     pub currency: enums::Currency,
+ 1335 |     #[serde(default, with = "common_utils::custom_serde::iso8601::option")]
+ 1336 |     pub evidence_required_by: Option<PrimitiveDateTime>,
+ 1337 |     pub reason_code: Option<String>,
+ 1338 |     #[serde(default, with = "common_utils::custom_serde::iso8601::option")]
+ 1339 |     pub date: Option<PrimitiveDateTime>,
+ 1340 | }
+ 1341 | #[derive(Debug, Deserialize)]
+ 1342 | pub struct CheckoutDisputeWebhookBody {
+ 1343 |     #[serde(rename = "type")]
+ 1344 |     pub transaction_type: CheckoutDisputeTransactionType,
+ 1345 |     pub data: CheckoutDisputeWebhookData,
+ 1346 |     #[serde(default, with = "common_utils::custom_serde::iso8601::option")]
+ 1347 |     pub created_on: Option<PrimitiveDateTime>,
+ 1348 | }
+ 1349 | #[derive(Debug, Deserialize, strum::Display, Clone)]
+ 1350 | #[serde(rename_all = "snake_case")]
+ 1351 | pub enum CheckoutDisputeTransactionType {
+ 1352 |     DisputeReceived,
+ 1353 |     DisputeExpired,
+ 1354 |     DisputeAccepted,
+ 1355 |     DisputeCanceled,
+ 1356 |     DisputeEvidenceSubmitted,
+ 1357 |     DisputeEvidenceAcknowledgedByScheme,
+ 1358 |     DisputeEvidenceRequired,
+ 1359 |     DisputeArbitrationLost,
+ 1360 |     DisputeArbitrationWon,
+ 1361 |     DisputeWon,
+ 1362 |     DisputeLost,
+ 1363 | }
+ 1364 | 
+ 1365 | impl From<CheckoutWebhookEventType> for api_models::webhooks::IncomingWebhookEvent {
+ 1366 |     fn from(transaction_type: CheckoutWebhookEventType) -> Self {
+ 1367 |         match transaction_type {
+ 1368 |             CheckoutWebhookEventType::AuthenticationStarted
+ 1369 |             | CheckoutWebhookEventType::AuthenticationApproved
+ 1370 |             | CheckoutWebhookEventType::AuthenticationAttempted => Self::EventNotSupported,
+ 1371 |             CheckoutWebhookEventType::AuthenticationExpired
+ 1372 |             | CheckoutWebhookEventType::AuthenticationFailed
+ 1373 |             | CheckoutWebhookEventType::PaymentAuthenticationFailed => {
+ 1374 |                 Self::PaymentIntentAuthorizationFailure
+ 1375 |             }
+ 1376 |             CheckoutWebhookEventType::PaymentApproved => Self::EventNotSupported,
+ 1377 |             CheckoutWebhookEventType::PaymentCaptured => Self::PaymentIntentSuccess,
+ 1378 |             CheckoutWebhookEventType::PaymentDeclined => Self::PaymentIntentFailure,
+ 1379 |             CheckoutWebhookEventType::PaymentRefunded => Self::RefundSuccess,
+ 1380 |             CheckoutWebhookEventType::PaymentRefundDeclined => Self::RefundFailure,
+ 1381 |             CheckoutWebhookEventType::PaymentCanceled => Self::PaymentIntentCancelFailure,
+ 1382 |             CheckoutWebhookEventType::PaymentCaptureDeclined => Self::PaymentIntentCaptureFailure,
+ 1383 |             CheckoutWebhookEventType::PaymentVoided => Self::PaymentIntentCancelled,
+ 1384 |             CheckoutWebhookEventType::DisputeReceived
+ 1385 |             | CheckoutWebhookEventType::DisputeEvidenceRequired => Self::DisputeOpened,
+ 1386 |             CheckoutWebhookEventType::DisputeExpired => Self::DisputeExpired,
+ 1387 |             CheckoutWebhookEventType::DisputeAccepted => Self::DisputeAccepted,
+ 1388 |             CheckoutWebhookEventType::DisputeCanceled => Self::DisputeCancelled,
+ 1389 |             CheckoutWebhookEventType::DisputeEvidenceSubmitted
+ 1390 |             | CheckoutWebhookEventType::DisputeEvidenceAcknowledgedByScheme => {
+ 1391 |                 Self::DisputeChallenged
+ 1392 |             }
+ 1393 |             CheckoutWebhookEventType::DisputeWon
+ 1394 |             | CheckoutWebhookEventType::DisputeArbitrationWon => Self::DisputeWon,
+ 1395 |             CheckoutWebhookEventType::DisputeLost
+ 1396 |             | CheckoutWebhookEventType::DisputeArbitrationLost => Self::DisputeLost,
+ 1397 |             CheckoutWebhookEventType::Unknown => Self::EventNotSupported,
+ 1398 |         }
+ 1399 |     }
+ 1400 | }
+ 1401 | 
+ 1402 | impl From<CheckoutDisputeTransactionType> for api_models::enums::DisputeStage {
+ 1403 |     fn from(code: CheckoutDisputeTransactionType) -> Self {
+ 1404 |         match code {
+ 1405 |             CheckoutDisputeTransactionType::DisputeArbitrationLost
+ 1406 |             | CheckoutDisputeTransactionType::DisputeArbitrationWon => Self::PreArbitration,
+ 1407 |             CheckoutDisputeTransactionType::DisputeReceived
+ 1408 |             | CheckoutDisputeTransactionType::DisputeExpired
+ 1409 |             | CheckoutDisputeTransactionType::DisputeAccepted
+ 1410 |             | CheckoutDisputeTransactionType::DisputeCanceled
+ 1411 |             | CheckoutDisputeTransactionType::DisputeEvidenceSubmitted
+ 1412 |             | CheckoutDisputeTransactionType::DisputeEvidenceAcknowledgedByScheme
+ 1413 |             | CheckoutDisputeTransactionType::DisputeEvidenceRequired
+ 1414 |             | CheckoutDisputeTransactionType::DisputeWon
+ 1415 |             | CheckoutDisputeTransactionType::DisputeLost => Self::Dispute,
+ 1416 |         }
+ 1417 |     }
+ 1418 | }
+ 1419 | 
+ 1420 | #[derive(Debug, Deserialize)]
+ 1421 | pub struct CheckoutWebhookObjectResource {
+ 1422 |     pub data: serde_json::Value,
+ 1423 | }
+ 1424 | 
+ 1425 | pub fn construct_file_upload_request(
+ 1426 |     file_upload_router_data: UploadFileRouterData,
+ 1427 | ) -> CustomResult<reqwest::multipart::Form, errors::ConnectorError> {
+ 1428 |     let request = file_upload_router_data.request;
+ 1429 |     let mut multipart = reqwest::multipart::Form::new();
+ 1430 |     multipart = multipart.text("purpose", "dispute_evidence");
+ 1431 |     let file_data = reqwest::multipart::Part::bytes(request.file)
+ 1432 |         .file_name(format!(
+ 1433 |             "{}.{}",
+ 1434 |             request.file_key,
+ 1435 |             request
+ 1436 |                 .file_type
+ 1437 |                 .as_ref()
+ 1438 |                 .split('/')
+ 1439 |                 .next_back()
+ 1440 |                 .unwrap_or_default()
+ 1441 |         ))
+ 1442 |         .mime_str(request.file_type.as_ref())
+ 1443 |         .change_context(errors::ConnectorError::RequestEncodingFailed)
+ 1444 |         .attach_printable("Failure in constructing file data")?;
+ 1445 |     multipart = multipart.part("file", file_data);
+ 1446 |     Ok(multipart)
+ 1447 | }
+ 1448 | 
+ 1449 | #[derive(Debug, Deserialize, Serialize)]
+ 1450 | pub struct FileUploadResponse {
+ 1451 |     #[serde(rename = "id")]
+ 1452 |     pub file_id: String,
+ 1453 | }
+ 1454 | 
+ 1455 | #[derive(Default, Debug, Serialize)]
+ 1456 | pub struct Evidence {
+ 1457 |     pub proof_of_delivery_or_service_file: Option<String>,
+ 1458 |     pub invoice_or_receipt_file: Option<String>,
+ 1459 |     pub invoice_showing_distinct_transactions_file: Option<String>,
+ 1460 |     pub customer_communication_file: Option<String>,
+ 1461 |     pub refund_or_cancellation_policy_file: Option<String>,
+ 1462 |     pub recurring_transaction_agreement_file: Option<String>,
+ 1463 |     pub additional_evidence_file: Option<String>,
+ 1464 | }
+ 1465 | 
+ 1466 | impl TryFrom<&webhooks::IncomingWebhookRequestDetails<'_>> for PaymentsResponse {
+ 1467 |     type Error = error_stack::Report<errors::ConnectorError>;
+ 1468 | 
+ 1469 |     fn try_from(
+ 1470 |         request: &webhooks::IncomingWebhookRequestDetails<'_>,
+ 1471 |     ) -> Result<Self, Self::Error> {
+ 1472 |         let details: CheckoutWebhookBody = request
+ 1473 |             .body
+ 1474 |             .parse_struct("CheckoutWebhookBody")
+ 1475 |             .change_context(errors::ConnectorError::WebhookBodyDecodingFailed)?;
+ 1476 |         let data = details.data;
+ 1477 |         let psync_struct = Self {
+ 1478 |             id: data.payment_id.unwrap_or(data.id),
+ 1479 |             amount: Some(data.amount),
+ 1480 |             status: CheckoutPaymentStatus::try_from(details.transaction_type)?,
+ 1481 |             links: details.links,
+ 1482 |             balances: data.balances,
+ 1483 |             reference: data.reference,
+ 1484 |             response_code: data.response_code,
+ 1485 |             response_summary: data.response_summary,
+ 1486 |             action_id: data.action_id,
+ 1487 |             currency: Some(data.currency),
+ 1488 |             processed_on: data.processed_on,
+ 1489 |             approved: data.approved,
+ 1490 |         };
+ 1491 | 
+ 1492 |         Ok(psync_struct)
+ 1493 |     }
+ 1494 | }
+ 1495 | 
+ 1496 | impl TryFrom<&webhooks::IncomingWebhookRequestDetails<'_>> for RefundResponse {
+ 1497 |     type Error = error_stack::Report<errors::ConnectorError>;
+ 1498 | 
+ 1499 |     fn try_from(
+ 1500 |         request: &webhooks::IncomingWebhookRequestDetails<'_>,
+ 1501 |     ) -> Result<Self, Self::Error> {
+ 1502 |         let details: CheckoutWebhookBody = request
+ 1503 |             .body
+ 1504 |             .parse_struct("CheckoutWebhookBody")
+ 1505 |             .change_context(errors::ConnectorError::WebhookBodyDecodingFailed)?;
+ 1506 |         let data = details.data;
+ 1507 |         let refund_struct = Self {
+ 1508 |             action_id: data
+ 1509 |                 .action_id
+ 1510 |                 .ok_or(errors::ConnectorError::WebhookBodyDecodingFailed)?,
+ 1511 |             reference: data
+ 1512 |                 .reference
+ 1513 |                 .ok_or(errors::ConnectorError::WebhookBodyDecodingFailed)?,
+ 1514 |         };
+ 1515 | 
+ 1516 |         Ok(refund_struct)
+ 1517 |     }
+ 1518 | }
+ 1519 | 
+ 1520 | impl TryFrom<&SubmitEvidenceRouterData> for Evidence {
+ 1521 |     type Error = error_stack::Report<errors::ConnectorError>;
+ 1522 |     fn try_from(item: &SubmitEvidenceRouterData) -> Result<Self, Self::Error> {
+ 1523 |         let submit_evidence_request_data = item.request.clone();
+ 1524 |         Ok(Self {
+ 1525 |             proof_of_delivery_or_service_file: submit_evidence_request_data
+ 1526 |                 .shipping_documentation_provider_file_id,
+ 1527 |             invoice_or_receipt_file: submit_evidence_request_data.receipt_provider_file_id,
+ 1528 |             invoice_showing_distinct_transactions_file: submit_evidence_request_data
+ 1529 |                 .invoice_showing_distinct_transactions_provider_file_id,
+ 1530 |             customer_communication_file: submit_evidence_request_data
+ 1531 |                 .customer_communication_provider_file_id,
+ 1532 |             refund_or_cancellation_policy_file: submit_evidence_request_data
+ 1533 |                 .refund_policy_provider_file_id,
+ 1534 |             recurring_transaction_agreement_file: submit_evidence_request_data
+ 1535 |                 .recurring_transaction_agreement_provider_file_id,
+ 1536 |             additional_evidence_file: submit_evidence_request_data
+ 1537 |                 .uncategorized_file_provider_file_id,
+ 1538 |         })
+ 1539 |     }
+ 1540 | }
+ 1541 | 
+ 1542 | impl From<String> for utils::ErrorCodeAndMessage {
+ 1543 |     fn from(error: String) -> Self {
+ 1544 |         Self {
+ 1545 |             error_code: error.clone(),
+ 1546 |             error_message: error,
+ 1547 |         }
+ 1548 |     }
+ 1549 | }
+```
+
+## 1-Hop Related Repository Files (at Review Commit)
+### Related File: `crates/api_models/src/analytics.rs` (at 0231de6ae679)
+```
+    1 | use std::collections::HashSet;
+    2 | 
+    3 | pub use common_utils::types::TimeRange;
+    4 | use common_utils::{events::ApiEventMetric, pii::EmailStrategy, types::authentication::AuthInfo};
+    5 | use masking::Secret;
+    6 | 
+    7 | use self::{
+    8 |     active_payments::ActivePaymentsMetrics,
+    9 |     api_event::{ApiEventDimensions, ApiEventMetrics},
+   10 |     auth_events::{AuthEventDimensions, AuthEventFilters, AuthEventMetrics},
+   11 |     disputes::{DisputeDimensions, DisputeMetrics},
+   12 |     frm::{FrmDimensions, FrmMetrics},
+   13 |     payment_intents::{PaymentIntentDimensions, PaymentIntentMetrics},
+   14 |     payments::{PaymentDimensions, PaymentDistributions, PaymentMetrics},
+   15 |     refunds::{RefundDimensions, RefundDistributions, RefundMetrics},
+   16 |     sdk_events::{SdkEventDimensions, SdkEventMetrics},
+   17 | };
+   18 | pub mod active_payments;
+   19 | pub mod api_event;
+   20 | pub mod auth_events;
+   21 | pub mod connector_events;
+   22 | pub mod disputes;
+   23 | pub mod frm;
+   24 | pub mod outgoing_webhook_event;
+   25 | pub mod payment_intents;
+   26 | pub mod payments;
+   27 | pub mod refunds;
+   28 | pub mod routing_events;
+   29 | pub mod sdk_events;
+   30 | pub mod search;
+   31 | 
+   32 | #[derive(Debug, serde::Serialize)]
+   33 | pub struct NameDescription {
+   34 |     pub name: String,
+   35 |     pub desc: String,
+   36 | }
+   37 | 
+   38 | #[derive(Debug, serde::Serialize)]
+   39 | #[serde(rename_all = "camelCase")]
+   40 | pub struct GetInfoResponse {
+   41 |     pub metrics: Vec<NameDescription>,
+   42 |     pub download_dimensions: Option<Vec<NameDescription>>,
+   43 |     pub dimensions: Vec<NameDescription>,
+   44 | }
+   45 | 
+   46 | #[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+   47 | pub struct TimeSeries {
+   48 |     pub granularity: Granularity,
+   49 | }
+   50 | 
+   51 | #[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+   52 | pub enum Granularity {
+   53 |     #[serde(rename = "G_ONEMIN")]
+   54 |     OneMin,
+   55 |     #[serde(rename = "G_FIVEMIN")]
+   56 |     FiveMin,
+   57 |     #[serde(rename = "G_FIFTEENMIN")]
+   58 |     FifteenMin,
+   59 |     #[serde(rename = "G_THIRTYMIN")]
+   60 |     ThirtyMin,
+   61 |     #[serde(rename = "G_ONEHOUR")]
+   62 |     OneHour,
+   63 |     #[serde(rename = "G_ONEDAY")]
+   64 |     OneDay,
+   65 | }
+   66 | pub trait ForexMetric {
+   67 |     fn is_forex_metric(&self) -> bool;
+   68 | }
+   69 | 
+   70 | #[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+   71 | #[serde(rename_all = "camelCase")]
+   72 | pub struct AnalyticsRequest {
+   73 |     pub payment_intent: Option<GetPaymentIntentMetricRequest>,
+   74 |     pub payment_attempt: Option<GetPaymentMetricRequest>,
+   75 |     pub refund: Option<GetRefundMetricRequest>,
+   76 |     pub dispute: Option<GetDisputeMetricRequest>,
+   77 | }
+   78 | 
+   79 | impl AnalyticsRequest {
+   80 |     pub fn requires_forex_functionality(&self) -> bool {
+   81 |         self.payment_attempt
+   82 |             .as_ref()
+   83 |             .map(|req| req.metrics.iter().any(|metric| metric.is_forex_metric()))
+   84 |             .unwrap_or_default()
+   85 |             || self
+   86 |                 .payment_intent
+   87 |                 .as_ref()
+   88 |                 .map(|req| req.metrics.iter().any(|metric| metric.is_forex_metric()))
+   89 |                 .unwrap_or_default()
+   90 |             || self
+   91 |                 .refund
+   92 |                 .as_ref()
+   93 |                 .map(|req| req.metrics.iter().any(|metric| metric.is_forex_metric()))
+   94 |                 .unwrap_or_default()
+   95 |             || self
+   96 |                 .dispute
+   97 |                 .as_ref()
+   98 |                 .map(|req| req.metrics.iter().any(|metric| metric.is_forex_metric()))
+   99 |                 .unwrap_or_default()
+  100 |     }
+  101 | }
+  102 | #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+  103 | #[serde(rename_all = "camelCase")]
+  104 | pub struct GetPaymentMetricRequest {
+  105 |     pub time_series: Option<TimeSeries>,
+  106 |     pub time_range: TimeRange,
+  107 |     #[serde(default)]
+  108 |     pub group_by_names: Vec<PaymentDimensions>,
+  109 |     #[serde(default)]
+  110 |     pub filters: payments::PaymentFilters,
+  111 |     pub metrics: HashSet<PaymentMetrics>,
+  112 |     pub distribution: Option<PaymentDistributionBody>,
+  113 |     #[serde(default)]
+  114 |     pub delta: bool,
+  115 | }
+  116 | 
+  117 | #[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+  118 | pub enum QueryLimit {
+  119 |     #[serde(rename = "TOP_5")]
+  120 |     Top5,
+  121 |     #[serde(rename = "TOP_10")]
+  122 |     Top10,
+  123 | }
+  124 | 
+  125 | #[allow(clippy::from_over_into)]
+  126 | impl Into<u64> for QueryLimit {
+  127 |     fn into(self) -> u64 {
+  128 |         match self {
+  129 |             Self::Top5 => 5,
+  130 |             Self::Top10 => 10,
+  131 |         }
+  132 |     }
+  133 | }
+  134 | 
+  135 | #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+  136 | #[serde(rename_all = "camelCase")]
+  137 | pub struct PaymentDistributionBody {
+  138 |     pub distribution_for: PaymentDistributions,
+  139 |     pub distribution_cardinality: QueryLimit,
+  140 | }
+  141 | 
+  142 | #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+  143 | #[serde(rename_all = "camelCase")]
+  144 | pub struct RefundDistributionBody {
+  145 |     pub distribution_for: RefundDistributions,
+  146 |     pub distribution_cardinality: QueryLimit,
+  147 | }
+  148 | 
+  149 | #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+  150 | #[serde(rename_all = "camelCase")]
+  151 | pub struct ReportRequest {
+  152 |     pub time_range: TimeRange,
+  153 |     pub emails: Option<Vec<Secret<String, EmailStrategy>>>,
+  154 | }
+  155 | 
+  156 | #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+  157 | #[serde(rename_all = "camelCase")]
+  158 | pub struct GenerateReportRequest {
+  159 |     pub request: ReportRequest,
+  160 |     pub merchant_id: Option<common_utils::id_type::MerchantId>,
+  161 |     pub auth: AuthInfo,
+  162 |     pub email: Secret<String, EmailStrategy>,
+  163 | }
+  164 | 
+  165 | #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+  166 | #[serde(rename_all = "camelCase")]
+  167 | pub struct GetPaymentIntentMetricRequest {
+  168 |     pub time_series: Option<TimeSeries>,
+  169 |     pub time_range: TimeRange,
+  170 |     #[serde(default)]
+  171 |     pub group_by_names: Vec<PaymentIntentDimensions>,
+  172 |     #[serde(default)]
+  173 |     pub filters: payment_intents::PaymentIntentFilters,
+  174 |     pub metrics: HashSet<PaymentIntentMetrics>,
+  175 |     #[serde(default)]
+  176 |     pub delta: bool,
+  177 | }
+  178 | 
+  179 | #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+  180 | #[serde(rename_all = "camelCase")]
+  181 | pub struct GetRefundMetricRequest {
+  182 |     pub time_series: Option<TimeSeries>,
+  183 |     pub time_range: TimeRange,
+  184 |     #[serde(default)]
+  185 |     pub group_by_names: Vec<RefundDimensions>,
+  186 |     #[serde(default)]
+  187 |     pub filters: refunds::RefundFilters,
+  188 |     pub metrics: HashSet<RefundMetrics>,
+  189 |     pub distribution: Option<RefundDistributionBody>,
+  190 |     #[serde(default)]
+  191 |     pub delta: bool,
+  192 | }
+  193 | 
+  194 | #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+  195 | #[serde(rename_all = "camelCase")]
+  196 | pub struct GetFrmMetricRequest {
+  197 |     pub time_series: Option<TimeSeries>,
+  198 |     pub time_range: TimeRange,
+  199 |     #[serde(default)]
+  200 |     pub group_by_names: Vec<FrmDimensions>,
+  201 |     #[serde(default)]
+  202 |     pub filters: frm::FrmFilters,
+  203 |     pub metrics: HashSet<FrmMetrics>,
+  204 |     #[serde(default)]
+  205 |     pub delta: bool,
+  206 | }
+  207 | 
+  208 | impl ApiEventMetric for GetFrmMetricRequest {}
+  209 | 
+  210 | #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+  211 | #[serde(rename_all = "camelCase")]
+  212 | pub struct GetSdkEventMetricRequest {
+  213 |     pub time_series: Option<TimeSeries>,
+  214 |     pub time_range: TimeRange,
+  215 |     #[serde(default)]
+  216 |     pub group_by_names: Vec<SdkEventDimensions>,
+  217 |     #[serde(default)]
+  218 |     pub filters: sdk_events::SdkEventFilters,
+  219 |     pub metrics: HashSet<SdkEventMetrics>,
+  220 |     #[serde(default)]
+  221 |     pub delta: bool,
+  222 | }
+  223 | 
+  224 | #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+  225 | #[serde(rename_all = "camelCase")]
+  226 | pub struct GetAuthEventMetricRequest {
+  227 |     pub time_series: Option<TimeSeries>,
+  228 |     pub time_range: TimeRange,
+  229 |     #[serde(default)]
+  230 |     pub group_by_names: Vec<AuthEventDimensions>,
+  231 |     #[serde(default)]
+  232 |     pub filters: AuthEventFilters,
+  233 |     #[serde(default)]
+  234 |     pub metrics: HashSet<AuthEventMetrics>,
+  235 |     #[serde(default)]
+  236 |     pub delta: bool,
+  237 | }
+  238 | 
+  239 | #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+  240 | #[serde(rename_all = "camelCase")]
+  241 | pub struct GetActivePaymentsMetricRequest {
+  242 |     #[serde(default)]
+  243 |     pub metrics: HashSet<ActivePaymentsMetrics>,
+  244 |     pub time_range: TimeRange,
+  245 | }
+  246 | 
+  247 | #[derive(Debug, serde::Serialize)]
+  248 | pub struct AnalyticsMetadata {
+  249 |     pub current_time_range: TimeRange,
+  250 | }
+  251 | 
+  252 | #[derive(Debug, serde::Serialize)]
+  253 | pub struct PaymentsAnalyticsMetadata {
+  254 |     pub total_payment_processed_amount: Option<u64>,
+  255 |     pub total_payment_processed_amount_in_usd: Option<u64>,
+  256 |     pub total_payment_processed_amount_without_smart_retries: Option<u64>,
+  257 |     pub total_payment_processed_amount_without_smart_retries_usd: Option<u64>,
+  258 |     pub total_payment_processed_count: Option<u64>,
+  259 |     pub total_payment_processed_count_without_smart_retries: Option<u64>,
+  260 |     pub total_failure_reasons_count: Option<u64>,
+  261 |     pub total_failure_reasons_count_without_smart_retries: Option<u64>,
+  262 | }
+  263 | 
+  264 | #[derive(Debug, serde::Serialize)]
+  265 | pub struct PaymentIntentsAnalyticsMetadata {
+  266 |     pub total_success_rate: Option<f64>,
+  267 |     pub total_success_rate_without_smart_retries: Option<f64>,
+  268 |     pub total_smart_retried_amount: Option<u64>,
+  269 |     pub total_smart_retried_amount_without_smart_retries: Option<u64>,
+  270 |     pub total_payment_processed_amount: Option<u64>,
+  271 |     pub total_payment_processed_amount_without_smart_retries: Option<u64>,
+  272 |     pub total_smart_retried_amount_in_usd: Option<u64>,
+  273 |     pub total_smart_retried_amount_without_smart_retries_in_usd: Option<u64>,
+  274 |     pub total_payment_processed_amount_in_usd: Option<u64>,
+  275 |     pub total_payment_processed_amount_without_smart_retries_in_usd: Option<u64>,
+  276 |     pub total_payment_processed_count: Option<u64>,
+  277 |     pub total_payment_processed_count_without_smart_retries: Option<u64>,
+  278 | }
+  279 | 
+  280 | #[derive(Debug, serde::Serialize)]
+  281 | pub struct RefundsAnalyticsMetadata {
+  282 |     pub total_refund_success_rate: Option<f64>,
+  283 |     pub total_refund_processed_amount: Option<u64>,
+  284 |     pub total_refund_processed_amount_in_usd: Option<u64>,
+  285 |     pub total_refund_processed_count: Option<u64>,
+  286 |     pub total_refund_reason_count: Option<u64>,
+  287 |     pub total_refund_error_message_count: Option<u64>,
+  288 | }
+  289 | #[derive(Debug, serde::Deserialize, serde::Serialize)]
+  290 | #[serde(rename_all = "camelCase")]
+  291 | pub struct GetPaymentFiltersRequest {
+  292 |     pub time_range: TimeRange,
+  293 |     #[serde(default)]
+  294 |     pub group_by_names: Vec<PaymentDimensions>,
+  295 | }
+  296 | 
+  297 | #[derive(Debug, Default, serde::Serialize)]
+  298 | #[serde(rename_all = "camelCase")]
+  299 | pub struct PaymentFiltersResponse {
+  300 |     pub query_data: Vec<FilterValue>,
+  301 | }
+  302 | 
+  303 | #[derive(Debug, serde::Serialize)]
+  304 | #[serde(rename_all = "camelCase")]
+  305 | pub struct FilterValue {
+  306 |     pub dimension: PaymentDimensions,
+  307 |     pub values: Vec<String>,
+  308 | }
+  309 | 
+  310 | #[derive(Debug, serde::Deserialize, serde::Serialize)]
+  311 | #[serde(rename_all = "camelCase")]
+  312 | pub struct GetPaymentIntentFiltersRequest {
+  313 |     pub time_range: TimeRange,
+  314 |     #[serde(default)]
+  315 |     pub group_by_names: Vec<PaymentIntentDimensions>,
+  316 | }
+  317 | 
+  318 | #[derive(Debug, Default, serde::Serialize)]
+  319 | #[serde(rename_all = "camelCase")]
+  320 | pub struct PaymentIntentFiltersResponse {
+  321 |     pub query_data: Vec<PaymentIntentFilterValue>,
+  322 | }
+  323 | 
+  324 | #[derive(Debug, serde::Serialize)]
+  325 | #[serde(rename_all = "camelCase")]
+  326 | pub struct PaymentIntentFilterValue {
+  327 |     pub dimension: PaymentIntentDimensions,
+  328 |     pub values: Vec<String>,
+  329 | }
+  330 | 
+  331 | #[derive(Debug, serde::Deserialize, serde::Serialize)]
+  332 | #[serde(rename_all = "camelCase")]
+  333 | pub struct GetRefundFilterRequest {
+  334 |     pub time_range: TimeRange,
+  335 |     #[serde(default)]
+  336 |     pub group_by_names: Vec<RefundDimensions>,
+  337 | }
+  338 | 
+  339 | #[derive(Debug, Default, serde::Serialize, Eq, PartialEq)]
+  340 | #[serde(rename_all = "camelCase")]
+  341 | pub struct RefundFiltersResponse {
+  342 |     pub query_data: Vec<RefundFilterValue>,
+  343 | }
+  344 | 
+  345 | #[derive(Debug, serde::Serialize, Eq, PartialEq)]
+  346 | #[serde(rename_all = "camelCase")]
+  347 | pub struct RefundFilterValue {
+  348 |     pub dimension: RefundDimensions,
+  349 |     pub values: Vec<String>,
+  350 | }
+  351 | 
+  352 | #[derive(Debug, serde::Deserialize, serde::Serialize)]
+  353 | #[serde(rename_all = "camelCase")]
+  354 | pub struct GetFrmFilterRequest {
+  355 |     pub time_range: TimeRange,
+  356 |     #[serde(default)]
+  357 |     pub group_by_names: Vec<FrmDimensions>,
+  358 | }
+  359 | 
+  360 | impl ApiEventMetric for GetFrmFilterRequest {}
+  361 | 
+  362 | #[derive(Debug, Default, serde::Serialize, Eq, PartialEq)]
+  363 | #[serde(rename_all = "camelCase")]
+  364 | pub struct FrmFiltersResponse {
+  365 |     pub query_data: Vec<FrmFilterValue>,
+  366 | }
+  367 | 
+  368 | impl ApiEventMetric for FrmFiltersResponse {}
+  369 | 
+  370 | #[derive(Debug, serde::Serialize, Eq, PartialEq)]
+  371 | #[serde(rename_all = "camelCase")]
+  372 | pub struct FrmFilterValue {
+  373 |     pub dimension: FrmDimensions,
+  374 |     pub values: Vec<String>,
+  375 | }
+  376 | 
+  377 | impl ApiEventMetric for FrmFilterValue {}
+  378 | 
+  379 | #[derive(Debug, serde::Deserialize, serde::Serialize)]
+  380 | #[serde(rename_all = "camelCase")]
+  381 | pub struct GetSdkEventFiltersRequest {
+  382 |     pub time_range: TimeRange,
+  383 |     #[serde(default)]
+  384 |     pub group_by_names: Vec<SdkEventDimensions>,
+  385 | }
+  386 | 
+  387 | #[derive(Debug, Default, serde::Serialize)]
+  388 | #[serde(rename_all = "camelCase")]
+  389 | pub struct SdkEventFiltersResponse {
+  390 |     pub query_data: Vec<SdkEventFilterValue>,
+  391 | }
+  392 | 
+  393 | #[derive(Debug, serde::Serialize)]
+  394 | #[serde(rename_all = "camelCase")]
+  395 | pub struct SdkEventFilterValue {
+  396 |     pub dimension: SdkEventDimensions,
+  397 |     pub values: Vec<String>,
+  398 | }
+  399 | 
+  400 | #[derive(Debug, serde::Serialize)]
+  401 | pub struct DisputesAnalyticsMetadata {
+  402 |     pub total_disputed_amount: Option<u64>,
+  403 |     pub total_dispute_lost_amount: Option<u64>,
+  404 | }
+  405 | #[derive(Debug, serde::Serialize)]
+  406 | #[serde(rename_all = "camelCase")]
+  407 | pub struct MetricsResponse<T> {
+  408 |     pub query_data: Vec<T>,
+  409 |     pub meta_data: [AnalyticsMetadata; 1],
+  410 | }
+  411 | 
+  412 | #[derive(Debug, serde::Serialize)]
+  413 | #[serde(rename_all = "camelCase")]
+  414 | pub struct PaymentsMetricsResponse<T> {
+  415 |     pub query_data: Vec<T>,
+  416 |     pub meta_data: [PaymentsAnalyticsMetadata; 1],
+  417 | }
+  418 | 
+  419 | #[derive(Debug, serde::Serialize)]
+  420 | #[serde(rename_all = "camelCase")]
+  421 | pub struct PaymentIntentsMetricsResponse<T> {
+  422 |     pub query_data: Vec<T>,
+  423 |     pub meta_data: [PaymentIntentsAnalyticsMetadata; 1],
+  424 | }
+  425 | 
+  426 | #[derive(Debug, serde::Serialize)]
+  427 | #[serde(rename_all = "camelCase")]
+  428 | pub struct RefundsMetricsResponse<T> {
+  429 |     pub query_data: Vec<T>,
+  430 |     pub meta_data: [RefundsAnalyticsMetadata; 1],
+  431 | }
+  432 | #[derive(Debug, serde::Serialize)]
+  433 | #[serde(rename_all = "camelCase")]
+  434 | pub struct DisputesMetricsResponse<T> {
+  435 |     pub query_data: Vec<T>,
+  436 |     pub meta_data: [DisputesAnalyticsMetadata; 1],
+  437 | }
+  438 | #[derive(Debug, serde::Deserialize, serde::Serialize)]
+  439 | #[serde(rename_all = "camelCase")]
+  440 | pub struct GetApiEventFiltersRequest {
+  441 |     pub time_range: TimeRange,
+  442 |     #[serde(default)]
+  443 |     pub group_by_names: Vec<ApiEventDimensions>,
+  444 | }
+  445 | 
+  446 | #[derive(Debug, Default, serde::Serialize)]
+  447 | #[serde(rename_all = "camelCase")]
+  448 | pub struct ApiEventFiltersResponse {
+  449 |     pub query_data: Vec<ApiEventFilterValue>,
+  450 | }
+  451 | 
+  452 | #[derive(Debug, serde::Serialize)]
+  453 | #[serde(rename_all = "camelCase")]
+  454 | pub struct ApiEventFilterValue {
+  455 |     pub dimension: ApiEventDimensions,
+  456 |     pub values: Vec<String>,
+  457 | }
+  458 | 
+  459 | #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+  460 | #[serde(rename_all = "camelCase")]
+  461 | pub struct GetApiEventMetricRequest {
+  462 |     pub time_series: Option<TimeSeries>,
+  463 |     pub time_range: TimeRange,
+  464 |     #[serde(default)]
+  465 |     pub group_by_names: Vec<ApiEventDimensions>,
+  466 |     #[serde(default)]
+  467 |     pub filters: api_event::ApiEventFilters,
+  468 |     pub metrics: HashSet<ApiEventMetrics>,
+  469 |     #[serde(default)]
+  470 |     pub delta: bool,
+  471 | }
+  472 | 
+  473 | #[derive(Debug, serde::Deserialize, serde::Serialize)]
+  474 | #[serde(rename_all = "camelCase")]
+  475 | pub struct GetDisputeFilterRequest {
+  476 |     pub time_range: TimeRange,
+  477 |     #[serde(default)]
+  478 |     pub group_by_names: Vec<DisputeDimensions>,
+  479 | }
+  480 | 
+  481 | #[derive(Debug, Default, serde::Serialize, Eq, PartialEq)]
+  482 | #[serde(rename_all = "camelCase")]
+  483 | pub struct DisputeFiltersResponse {
+  484 |     pub query_data: Vec<DisputeFilterValue>,
+  485 | }
+  486 | 
+  487 | #[derive(Debug, serde::Serialize, Eq, PartialEq)]
+  488 | #[serde(rename_all = "camelCase")]
+  489 | pub struct DisputeFilterValue {
+  490 |     pub dimension: DisputeDimensions,
+  491 |     pub values: Vec<String>,
+  492 | }
+  493 | 
+  494 | #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+  495 | #[serde(rename_all = "camelCase")]
+  496 | pub struct GetDisputeMetricRequest {
+  497 |     pub time_series: Option<TimeSeries>,
+  498 |     pub time_range: TimeRange,
+  499 |     #[serde(default)]
+  500 |     pub group_by_names: Vec<DisputeDimensions>,
+  501 |     #[serde(default)]
+  502 |     pub filters: disputes::DisputeFilters,
+  503 |     pub metrics: HashSet<DisputeMetrics>,
+  504 |     #[serde(default)]
+  505 |     pub delta: bool,
+  506 | }
+  507 | 
+  508 | #[derive(Clone, Debug, Default, serde::Serialize)]
+  509 | #[serde(rename_all = "snake_case")]
+  510 | pub struct SankeyResponse {
+  511 |     pub count: i64,
+  512 |     pub status: String,
+  513 |     pub refunds_status: Option<String>,
+  514 |     pub dispute_status: Option<String>,
+  515 |     pub first_attempt: i64,
+  516 | }
+  517 | 
+  518 | #[derive(Debug, serde::Deserialize, serde::Serialize)]
+  519 | #[serde(rename_all = "camelCase")]
+  520 | pub struct GetAuthEventFilterRequest {
+  521 |     pub time_range: TimeRange,
+  522 |     #[serde(default)]
+  523 |     pub group_by_names: Vec<AuthEventDimensions>,
+  524 | }
+  525 | 
+  526 | #[derive(Debug, Default, serde::Serialize, Eq, PartialEq)]
+  527 | #[serde(rename_all = "camelCase")]
+  528 | pub struct AuthEventFiltersResponse {
+  529 |     pub query_data: Vec<AuthEventFilterValue>,
+  530 | }
+  531 | 
+  532 | #[derive(Debug, serde::Serialize, Eq, PartialEq)]
+  533 | #[serde(rename_all = "camelCase")]
+  534 | pub struct AuthEventFilterValue {
+  535 |     pub dimension: AuthEventDimensions,
+  536 |     pub values: Vec<String>,
+  537 | }
+  538 | 
+  539 | #[derive(Debug, serde::Serialize)]
+  540 | #[serde(rename_all = "camelCase")]
+  541 | pub struct AuthEventMetricsResponse<T> {
+  542 |     pub query_data: Vec<T>,
+  543 |     pub meta_data: [AuthEventsAnalyticsMetadata; 1],
+  544 | }
+  545 | 
+  546 | #[derive(Debug, serde::Serialize)]
+  547 | pub struct AuthEventsAnalyticsMetadata {
+  548 |     pub total_error_message_count: Option<u64>,
+  549 | }
+```
+
+### Related File: `crates/analytics/src/api_event/types.rs` (at 0231de6ae679)
+```
+    1 | use api_models::analytics::api_event::{ApiEventDimensions, ApiEventFilters};
+    2 | use error_stack::ResultExt;
+    3 | 
+    4 | use crate::{
+    5 |     query::{QueryBuilder, QueryFilter, QueryResult, ToSql},
+    6 |     types::{AnalyticsCollection, AnalyticsDataSource},
+    7 | };
+    8 | 
+    9 | impl<T> QueryFilter<T> for ApiEventFilters
+   10 | where
+   11 |     T: AnalyticsDataSource,
+   12 |     AnalyticsCollection: ToSql<T>,
+   13 | {
+   14 |     fn set_filter_clause(&self, builder: &mut QueryBuilder<T>) -> QueryResult<()> {
+   15 |         if !self.status_code.is_empty() {
+   16 |             builder
+   17 |                 .add_filter_in_range_clause(ApiEventDimensions::StatusCode, &self.status_code)
+   18 |                 .attach_printable("Error adding status_code filter")?;
+   19 |         }
+   20 |         if !self.flow_type.is_empty() {
+   21 |             builder
+   22 |                 .add_filter_in_range_clause(ApiEventDimensions::FlowType, &self.flow_type)
+   23 |                 .attach_printable("Error adding flow_type filter")?;
+   24 |         }
+   25 |         if !self.api_flow.is_empty() {
+   26 |             builder
+   27 |                 .add_filter_in_range_clause(ApiEventDimensions::ApiFlow, &self.api_flow)
+   28 |                 .attach_printable("Error adding api_name filter")?;
+   29 |         }
+   30 | 
+   31 |         Ok(())
+   32 |     }
+   33 | }
+```
+
+
+Review the Pull Request above and return ONLY the JSON object with your findings.

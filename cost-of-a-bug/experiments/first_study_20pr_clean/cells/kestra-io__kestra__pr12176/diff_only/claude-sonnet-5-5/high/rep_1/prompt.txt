@@ -1,0 +1,365 @@
+# Pull Request Under Review
+- Repository: kestra-io/kestra
+- Language: Java
+- PR Number: #12176
+- Title: feat(core): add file type validation for FileInput and enhance Inputs Form component
+- Base Commit: 364540c45ae3c97beff21e1710fbab14c4f9bf3f
+- Review Commit: 440e57f38970bd21e3540b030cdc850e012667af
+
+## Unified Diff
+```diff
+diff --git a/core/src/main/java/io/kestra/core/models/flows/input/FileInput.java b/core/src/main/java/io/kestra/core/models/flows/input/FileInput.java
+index 14c3a6f..3b0a94c 100644
+--- a/core/src/main/java/io/kestra/core/models/flows/input/FileInput.java
++++ b/core/src/main/java/io/kestra/core/models/flows/input/FileInput.java
+@@ -1,5 +1,6 @@
+ package io.kestra.core.models.flows.input;
+ 
++import java.util.Set;
+ import io.kestra.core.models.flows.Input;
+ import io.kestra.core.validations.FileInputValidation;
+ import jakarta.validation.ConstraintViolationException;
+@@ -22,10 +23,35 @@ public class FileInput extends Input<URI> {
+ 
+     @Deprecated(since = "0.24", forRemoval = true)
+     public String extension;
++    
++    /**
++     * List of allowed file extensions (e.g., [".csv", ".txt", ".pdf"]).
++     * Each extension must start with a dot.
++     */
++    private List<String> allowedFileExtensions;
++    
++    /**
++     * Gets the file extension from the URI's path
++     */
++    private String getFileExtension(URI uri) {
++        String path = uri.getPath();
++        int lastDotIndex = path.lastIndexOf(".");
++        return lastDotIndex >= 0 ? path.substring(lastDotIndex).toLowerCase() : "";
++    }
+ 
+     @Override
+     public void validate(URI input) throws ConstraintViolationException {
+-        // no validation yet
++        if (input == null || allowedFileExtensions == null || allowedFileExtensions.isEmpty()) {
++            return;
++        }
++
++        String extension = getFileExtension(input);
++        if (!allowedFileExtensions.contains(extension.toLowerCase())) {
++            throw new ConstraintViolationException(
++                "File type not allowed. Accepted extensions: " + String.join(", ", allowedFileExtensions),
++                Set.of()
++            );
++        }
+     }
+ 
+     public static String findFileInputExtension(@NotNull final List<Input<?>> inputs, @NotNull final String fileName) {
+diff --git a/core/src/test/java/io/kestra/core/models/flows/input/FileInputTest.java b/core/src/test/java/io/kestra/core/models/flows/input/FileInputTest.java
+index e1deb91..f59897e 100644
+--- a/core/src/test/java/io/kestra/core/models/flows/input/FileInputTest.java
++++ b/core/src/test/java/io/kestra/core/models/flows/input/FileInputTest.java
+@@ -1,10 +1,18 @@
+ package io.kestra.core.models.flows.input;
+ 
+ import io.kestra.core.models.flows.Input;
++import jakarta.validation.ConstraintViolationException;
+ import org.junit.jupiter.api.Assertions;
+ import org.junit.jupiter.api.Test;
+ 
++import java.net.URI;
+ import java.util.List;
++import java.util.Arrays;
++
++import static org.hamcrest.MatcherAssert.assertThat;
++import static org.hamcrest.Matchers.containsString;
++import static org.junit.jupiter.api.Assertions.*;
++
+ class FileInputTest {
+ 
+     @Test
+@@ -28,4 +36,101 @@ class FileInputTest {
+         String result = FileInput.findFileInputExtension(inputs, "???");
+         Assertions.assertEquals(".upl", result);
+     }
+-}
+\ No newline at end of file
++
++    @Test
++    void validateValidFileTypes() {
++        final FileInput csvInput = FileInput.builder()
++            .id("csvFile")
++            .allowedFileExtensions(List.of(".csv"))
++            .build();
++
++        // Test valid CSV file
++        assertDoesNotThrow(() -> csvInput.validate(URI.create("file:///path/to/file.csv")));
++        assertDoesNotThrow(() -> csvInput.validate(URI.create("nsfile:///path/to/file.CSV"))); // Test case-insensitive
++
++        // Test multiple extensions
++        final FileInput docInput = FileInput.builder()
++            .id("docFile")
++            .allowedFileExtensions(List.of(".doc", ".docx", ".pdf"))
++            .build();
++
++        assertDoesNotThrow(() -> docInput.validate(URI.create("file:///path/to/file.doc")));
++        assertDoesNotThrow(() -> docInput.validate(URI.create("file:///path/to/file.docx")));
++        assertDoesNotThrow(() -> docInput.validate(URI.create("file:///path/to/file.pdf")));
++    }
++
++    @Test
++    void validateInvalidFileTypes() {
++        final FileInput csvInput = FileInput.builder()
++            .id("csvFile")
++            .allowedFileExtensions(List.of(".csv"))
++            .build();
++
++        // Test invalid extension
++        ConstraintViolationException exception = assertThrows(
++            ConstraintViolationException.class,
++            () -> csvInput.validate(URI.create("file:///path/to/file.txt"))
++        );
++        assertThat(exception.getMessage(), containsString("Accepted extensions: .csv"));
++
++        // Test multiple allowed types
++        final FileInput imageInput = FileInput.builder()
++            .id("imageFile")
++            .allowedFileExtensions(List.of(".jpg", ".png"))
++            .build();
++
++        exception = assertThrows(
++            ConstraintViolationException.class,
++            () -> imageInput.validate(URI.create("file:///path/to/file.gif"))
++        );
++        assertThat(exception.getMessage(), containsString("Accepted extensions: .jpg, .png"));
++    }
++
++    @Test
++    void validateMimeTypes() {
++        final FileInput textInput = FileInput.builder()
++            .id("textFile")
++            .allowedFileExtensions(List.of(".csv", ".json"))
++            .build();
++
++        // Test valid file types
++        assertDoesNotThrow(() -> textInput.validate(URI.create("file:///path/to/file.csv")));
++        assertDoesNotThrow(() -> textInput.validate(URI.create("file:///path/to/file.json")));
++
++        // Test invalid file type
++        ConstraintViolationException exception = assertThrows(
++            ConstraintViolationException.class,
++            () -> textInput.validate(URI.create("file:///path/to/file.xml"))
++        );
++        assertThat(exception.getMessage(), containsString("Accepted extensions: .csv, .json"));
++    }
++
++    @Test
++    void validateNullValues() {
++        final FileInput csvInput = FileInput.builder()
++            .id("csvFile")
++            .allowedFileExtensions(List.of(".csv"))
++            .build();
++
++        // Null input should be allowed (for optional inputs)
++        assertDoesNotThrow(() -> csvInput.validate(null));
++
++        // Null extensions should not enforce any validation
++        final FileInput anyInput = FileInput.builder()
++            .id("anyFile")
++            .allowedFileExtensions(null)
++            .build();
++        assertDoesNotThrow(() -> anyInput.validate(URI.create("file:///path/to/any.file")));
++    }
++
++    @Test
++    void validateEmptyAccept() {
++        final FileInput anyInput = FileInput.builder()
++            .id("anyFile")
++            .allowedFileExtensions(List.of())
++            .build();
++
++        // Empty extensions list should not enforce any validation
++        assertDoesNotThrow(() -> anyInput.validate(URI.create("file:///path/to/any.file")));
++    }
++}
+diff --git a/ui/src/components/inputs/InputsForm.vue b/ui/src/components/inputs/InputsForm.vue
+index 623be32..1e4af22 100644
+--- a/ui/src/components/inputs/InputsForm.vue
++++ b/ui/src/components/inputs/InputsForm.vue
+@@ -155,6 +155,7 @@
+                         :id="input.id+'-file'"
+                         class="el-input__inner custom-file-input"
+                         type="file"
++                        :accept="getAcceptedFileTypes(input)"
+                         @change="onFileChange(input, $event)"
+                         autocomplete="off"
+                     >
+@@ -260,10 +261,9 @@
+         {{ $t("no inputs") }}
+     </el-alert>
+ </template>
+-<script setup>
++<script lang="ts">
++    import {ElMessage} from "element-plus";
+     import ValidationError from "../flows/ValidationError.vue";
+-</script>
+-<script>
+     import {toRaw} from "vue";
+     import {mapStores} from "pinia";
+     import {useExecutionsStore} from "../../stores/executions";
+@@ -272,15 +272,15 @@
+     import Markdown from "../layout/Markdown.vue";
+     import Inputs from "../../utils/inputs";
+     import DurationPicker from "./DurationPicker.vue";
+-    import {inputsToFormData} from "../../utils/submitTask"
+-
++    import {inputsToFormData} from "../../utils/submitTask";
+     import DeleteOutline from "vue-material-design-icons/DeleteOutline.vue";
+-    import Plus from "vue-material-design-icons/Plus.vue";
+     import Pencil from "vue-material-design-icons/Pencil.vue";
++    import Plus from "vue-material-design-icons/Plus.vue";
+     import ContentSave from "vue-material-design-icons/ContentSave.vue";
+     import ChevronUp from "vue-material-design-icons/ChevronUp.vue";
+     import ChevronDown from "vue-material-design-icons/ChevronDown.vue";
+ 
++
+     export default {
+         computed: {
+             ...mapStores(useExecutionsStore),
+@@ -293,7 +293,7 @@
+                     null
+             }
+         },
+-        components: {Editor, Markdown, DurationPicker},
++        components: {Editor, Markdown, DurationPicker, ValidationError, ChevronUp, ChevronDown},
+         props: {
+             executeClicked: {
+                 type: Boolean,
+@@ -337,6 +337,11 @@
+                 selectedTriggerLocal: {},
+                 editingArrayId: null,
+                 editableItems: {},
++                // expose icon components to the template so linters and the template can resolve them
++                DeleteOutline,
++                Pencil,
++                Plus,
++                ContentSave,
+             };
+         },
+         emits: ["update:modelValue", "update:modelValueNoDefault", "confirm", "validation"],
+@@ -462,7 +467,42 @@
+                     return;
+                 }
+ 
+-                this.inputsValues[input.id] = files[0];
++                const file = files[0];
++                
++                // Sanitize the filename: remove spaces and special characters
++                const sanitizedName = file.name
++                    .replace(/[^a-zA-Z0-9.-]/g, "_") // Replace special chars with underscore
++                    .replace(/\s+/g, "_");           // Replace spaces with underscore
++                
++                // Create a new File object with the sanitized name
++                const sanitizedFile = new File([file], sanitizedName, {
++                    type: file.type,
++                    lastModified: file.lastModified,
++                });
++                
++                const acceptedTypes = this.getAcceptedFileTypes(input);
++                if (acceptedTypes) {
++                    const allowedTypes = acceptedTypes.toLowerCase().split(",");
++                    const fileName = sanitizedName.toLowerCase();
++                    const fileType = file.type.toLowerCase();
++                    
++                    const isAllowed = allowedTypes.some(type => {
++                        type = type.trim();
++                        if (type.startsWith(".")) {
++                            return fileName.endsWith(type);
++                        } else {
++                            return fileType === type;
++                        }
++                    });
++                    
++                    if (!isAllowed) {
++                        ElMessage.error(this.$t("fileTypeNotAllowed", {types: acceptedTypes}));
++                        e.target.value = "";
++                        return;
++                    }
++                }
++
++                this.inputsValues[input.id] = sanitizedFile;
+                 setTimeout(() => this.onChange(input), 300);
+             },
+             onYamlChange(input, e) {
+@@ -617,6 +657,12 @@
+                 }
+                 return this.$t("no_file_choosen");
+             },
++            getAcceptedFileTypes(input: { allowedFileExtensions?: string[]; accept?: string; }) {
++                if (input.allowedFileExtensions && input.allowedFileExtensions.length > 0) {
++                    return input.allowedFileExtensions.join(",");
++                }
++                return input.accept || "";
++            },
+         },
+         watch: {
+             flow () {
+@@ -802,9 +848,34 @@
+   visibility: hidden;
+ }
+ 
+-.file-placeholder {
+-  margin-left: 8px;
+-  color: var(--ks-content-secondary);
+-  font-size: 0.9em;
++.el-input-file {
++  .el-input__wrapper {
++    display: flex;
++    align-items: center;
++    padding: 4px 0 4px 0;
++    position: relative;
++    max-width: 100%;
++  }
++
++  .custom-file-input {
++    max-width: 110px;
++    min-width: 110px;
++    position: relative;
++    z-index: 1;
++  }
++
++  .file-placeholder {
++    margin-left: 8px;
++    color: var(--ks-content-secondary) !important;
++    font-size: 0.9em;
++    flex: 1;
++    max-width: calc(100% - 140px); /* 110px for button + 30px for margins/padding */
++    min-width: 0;
++    display: block;
++    overflow: hidden;
++    text-overflow: ellipsis;
++    white-space: nowrap;
++    padding-right: 16px;
++  }
+ }
+-</style>
+\ No newline at end of file
++</style>
+diff --git a/ui/src/translations/en.json b/ui/src/translations/en.json
+index fe457a6..f1d6b23 100644
+--- a/ui/src/translations/en.json
++++ b/ui/src/translations/en.json
+@@ -48,6 +48,7 @@
+     "saved": "Successfully saved",
+     "saved done": "<em>{name}</em> is successfully saved",
+     "multiple saved done": "{name} have been saved",
++    "fileTypeNotAllowed": "File type not allowed. Accepted types: {types}",
+     "delete": "Delete",
+     "deleted": "Successfully deleted",
+     "deleted confirm": "<em>{name}</em> is successfully deleted!",
+
+```
+
+
+Review the Pull Request above and return ONLY the JSON object with your findings.

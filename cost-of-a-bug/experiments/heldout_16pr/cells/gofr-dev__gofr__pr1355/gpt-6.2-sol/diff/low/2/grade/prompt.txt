@@ -1,0 +1,34 @@
+Pull Request: gofr-dev__gofr#pr1355
+
+=== REFERENCE COMMENTS (7) ===
+[REF 0] path=pkg/gofr/datasource/mongo/mongo.go lines=46-46 cat=Maintainability and Readability note=The `errIncorrectURI` error message should use "MongoDB" instead of "mongo" for consistency with the official product name.
+[REF 1] path=pkg/gofr/datasource/mongo/mongo.go lines=94-94 cat=Maintainability and Readability note=The error log message for MongoDB URI generation uses the abbreviated term "mongo" instead of the official product name "MongoDB". Update the string to "error generating MongoDB URI: %v" for naming consistency.
+[REF 2] path=pkg/gofr/datasource/mongo/mongo.go lines=98-98 cat=Code Defect note=When config.URI is provided (not empty), c.config.Host will be empty since it wasn't set. The debug log message will print an empty string instead of the actual host. Use the `host` variable returned from generateMongoURI() instead.
+
+[REF 3] path=pkg/gofr/datasource/mongo/mongo.go lines=116-116 cat=Maintainability and Readability note=The error log message uses inconsistent capitalization "mongoDB" instead of the standard "MongoDB" product name.  
+Update the log string to use correct "MongoDB" capitalization for consistency and professionalism.
+[REF 4] path=pkg/gofr/datasource/mongo/mongo.go lines=155-157 cat=Code Defect note=Double encoding issue: `url.UserPassword()` already handles URL encoding internally. Using `url.QueryEscape()` before passing credentials will cause double encoding. For example, if password contains '@', it becomes '%40', then url.UserPassword encodes '%' to '%25', resulting in '%2540'. Remove the QueryEscape calls.
+
+[REF 5] path=pkg/gofr/datasource/mongo/mongo.go lines=172-180 cat=Code Defect note=getDBHost(): this rejects valid MongoDB connection strings like `mongodb+srv://...` and also doesn’t handle multiple hosts in `Host` (replica sets) beyond returning the first hostname. Consider accepting both `mongodb` and `mongodb+srv` schemes and/or parsing host list explicitly (e.g., split parsedURL.Host on "," and take the first, or keep the full host list for logging).
+[REF 6] path=pkg/gofr/datasource/mongo/mongo.go lines=125-125 cat=Code Defect note=**Bug: Logging pointer instead of database name**
+
+This log statement will print the pointer representation of `c.Database` (which is of type `*mongo.Database`) instead of the database name string. This makes the log message unhelpful.
+
+Example output:
+```
+connected to MongoDB at localhost to database &{0xc0001234...}
+```
+
+**Fix:**
+
+```suggestion
+c.logger.Logf("connected to MongoDB at %v to database %v", host, c.config.Database)
+```
+
+=== CANDIDATE FINDINGS (4) ===
+[FINDING 0] path=pkg/gofr/datasource/mongo/mongo.go lines=155-156 cat=Code Defect comment=Credentials are escaped twice: QueryEscape inserts percent escapes, then URL.String escapes the percent signs in the user info. A password such as `p@ss` is serialized as `p%2540ss`, so the driver decodes it to `p%40ss` instead of `p@ss` and authentication fails. Encode credentials only once and add a round-trip test with reserved characters.
+[FINDING 1] path=pkg/gofr/datasource/mongo/mongo.go lines=152-152 cat=Code Defect comment=URL.Path expects an unescaped path. Applying PathEscape first causes URL.String to escape the percent signs again. For example, `sales%2026` becomes `sales%25252026` on the wire and decodes to a different database name, which can also affect the default authentication database when URI options change. Set Path from the raw database name.
+[FINDING 2] path=pkg/gofr/datasource/mongo/mongo.go lines=167-169 cat=Security Vulnerability comment=The error returned by url.Parse can include the full input URI, including its username and password. Connect logs this error verbatim, so a malformed credential-bearing URI can still expose secrets in logs. Return a sanitized parse error that does not include the original URI.
+[FINDING 3] path=pkg/gofr/datasource/mongo/mongo.go lines=172-173 cat=Code Defect comment=This check rejects `mongodb+srv://` connection strings before they reach the MongoDB driver. Previously, configured URIs were passed through unchanged, so existing SRV-based deployments can no longer connect. Accept both supported schemes or leave URI validation to the driver.
+
+Return ONLY the JSON object with semantic matches.

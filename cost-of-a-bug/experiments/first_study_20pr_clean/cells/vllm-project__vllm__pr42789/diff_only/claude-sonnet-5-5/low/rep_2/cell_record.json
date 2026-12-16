@@ -1,0 +1,59 @@
+{
+  "context": "diff_only",
+  "cost_usd_reported": 0.1088687,
+  "effort": "low",
+  "elapsed_seconds": 11.232,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "Channel-wise quantization (group_size=-1) builds its weight key from a float32 scale and GroupShape(-1, 1). That key does not match any entry in CPUExpertsInt4's SUPPORTED_W_A list, which only has bfloat16 GroupShape(1, 32/64/128/-1) keys. Backend selection therefore raises an error, so channel-wise W4A8 models that loaded before this change now fail. Group sizes other than 32, 64 and 128 (e.g. 256) fail the same way, because the generic GroupShape(1, -1) key never matches a concrete group size.",
+      "end_line": 111,
+      "path": "vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a8_int8.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 93
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The group size is taken from the quant config's block_shape, not from the layer's real group_size. In the channel-wise case the config is built with shape (-1, 1). If is_per_act_token does not catch this, the code either fails the block_shape assertion or passes group_size=1 to the kernel instead of -1, and the kernel then reads the packed weights incorrectly.",
+      "end_line": 215,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 210
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Routing behaviour has changed from the old code. Renormalization is now inferred from routing_method instead of layer.renormalize. Grouped top-k is inferred from num_expert_group instead of layer.use_grouped_topk. The scoring function is hardcoded to softmax. As a result, models using sigmoid scoring or other routing settings may route tokens to the wrong experts without any error.",
+      "end_line": 198,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 179
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The test calls the kernel with activation_kind=1 (SwiGLU_Ug, i.e. SiLU(u)*g). The reference, however, computes SiLU of the first half times the second half (the Gu ordering). The kernel and the reference compute different activations, so the comparison is likely wrong.",
+      "end_line": 267,
+      "path": "tests/kernels/moe/test_cpu_int4_moe.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 265
+    }
+  ],
+  "input_tokens": 39390,
+  "instance_id": "vllm-project__vllm#pr42789",
+  "language": "Python",
+  "model": "claude-sonnet-5-5",
+  "n_findings": 4,
+  "output_tokens": 1374,
+  "pack_sha256": "bf800b43d815296adb0b66066445a02be0ed921d12add0099155bd6347b07ec3",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 501,
+  "recorded_at": "2026-12-01T07:01:19.169670Z",
+  "replicate": 2,
+  "status": "DELIVERED"
+}

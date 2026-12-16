@@ -1,0 +1,3126 @@
+# Pull Request Under Review
+- Repository: google-gemini/gemini-cli
+- Language: TypeScript
+- PR Number: #4828
+- Title: Load and use MCP server prompts as slash commands in the CLI
+- Base Commit: de968877895a8ae5f0edb83a43b37fa190cc8ec9
+- Review Commit: 77ea28a234023019ddda3f4a5f7a81b3514d3eb8
+
+## Unified Diff
+```diff
+diff --git a/packages/cli/src/services/BuiltinCommandLoader.test.ts b/packages/cli/src/services/BuiltinCommandLoader.test.ts
+index 0e64b1a..60f9464 100644
+--- a/packages/cli/src/services/BuiltinCommandLoader.test.ts
++++ b/packages/cli/src/services/BuiltinCommandLoader.test.ts
+@@ -19,6 +19,9 @@ vi.mock('../ui/commands/ideCommand.js', () => ({ ideCommand: vi.fn() }));
+ vi.mock('../ui/commands/restoreCommand.js', () => ({
+   restoreCommand: vi.fn(),
+ }));
++vi.mock('../ui/commands/promptCommands.js', () => ({
++  createPromptCommands: vi.fn(),
++}));
+ 
+ import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+ import { BuiltinCommandLoader } from './BuiltinCommandLoader.js';
+@@ -27,6 +30,7 @@ import { CommandKind } from '../ui/commands/types.js';
+ 
+ import { ideCommand } from '../ui/commands/ideCommand.js';
+ import { restoreCommand } from '../ui/commands/restoreCommand.js';
++import { createPromptCommands } from '../ui/commands/promptCommands.js';
+ 
+ vi.mock('../ui/commands/authCommand.js', () => ({ authCommand: {} }));
+ vi.mock('../ui/commands/bugCommand.js', () => ({ bugCommand: {} }));
+@@ -40,19 +44,26 @@ vi.mock('../ui/commands/extensionsCommand.js', () => ({
+   extensionsCommand: {},
+ }));
+ vi.mock('../ui/commands/helpCommand.js', () => ({ helpCommand: {} }));
+-vi.mock('../ui/commands/mcpCommand.js', () => ({ mcpCommand: {} }));
+ vi.mock('../ui/commands/memoryCommand.js', () => ({ memoryCommand: {} }));
+ vi.mock('../ui/commands/privacyCommand.js', () => ({ privacyCommand: {} }));
+ vi.mock('../ui/commands/quitCommand.js', () => ({ quitCommand: {} }));
+ vi.mock('../ui/commands/statsCommand.js', () => ({ statsCommand: {} }));
+ vi.mock('../ui/commands/themeCommand.js', () => ({ themeCommand: {} }));
+ vi.mock('../ui/commands/toolsCommand.js', () => ({ toolsCommand: {} }));
++vi.mock('../ui/commands/mcpCommand.js', () => ({
++  mcpCommand: {
++    name: 'mcp',
++    description: 'MCP command',
++    kind: 'BUILT_IN',
++  },
++}));
+ 
+ describe('BuiltinCommandLoader', () => {
+   let mockConfig: Config;
+ 
+   const ideCommandMock = ideCommand as Mock;
+   const restoreCommandMock = restoreCommand as Mock;
++  const createPromptCommandsMock = createPromptCommands as Mock;
+ 
+   beforeEach(() => {
+     vi.clearAllMocks();
+@@ -68,6 +79,13 @@ describe('BuiltinCommandLoader', () => {
+       description: 'Restore command',
+       kind: CommandKind.BUILT_IN,
+     });
++    createPromptCommandsMock.mockReturnValue([
++      {
++        name: 'prompt',
++        description: 'prompt command',
++        kind: CommandKind.BUILT_IN,
++      },
++    ]);
+   });
+ 
+   it('should correctly pass the config object to command factory functions', async () => {
+@@ -78,6 +96,8 @@ describe('BuiltinCommandLoader', () => {
+     expect(ideCommandMock).toHaveBeenCalledWith(mockConfig);
+     expect(restoreCommandMock).toHaveBeenCalledTimes(1);
+     expect(restoreCommandMock).toHaveBeenCalledWith(mockConfig);
++    expect(createPromptCommandsMock).toHaveBeenCalledTimes(1);
++    expect(createPromptCommandsMock).toHaveBeenCalledWith(mockConfig);
+   });
+ 
+   it('should filter out null command definitions returned by factories', async () => {
+@@ -102,6 +122,8 @@ describe('BuiltinCommandLoader', () => {
+     expect(ideCommandMock).toHaveBeenCalledWith(null);
+     expect(restoreCommandMock).toHaveBeenCalledTimes(1);
+     expect(restoreCommandMock).toHaveBeenCalledWith(null);
++    expect(createPromptCommandsMock).toHaveBeenCalledTimes(1);
++    expect(createPromptCommandsMock).toHaveBeenCalledWith(null);
+   });
+ 
+   it('should return a list of all loaded commands', async () => {
+@@ -114,5 +136,8 @@ describe('BuiltinCommandLoader', () => {
+ 
+     const ideCmd = commands.find((c) => c.name === 'ide');
+     expect(ideCmd).toBeDefined();
++
++    const mcpCmd = commands.find((c) => c.name === 'mcp');
++    expect(mcpCmd).toBeDefined();
+   });
+ });
+diff --git a/packages/cli/src/services/BuiltinCommandLoader.ts b/packages/cli/src/services/BuiltinCommandLoader.ts
+index 259c601..ede35d0 100644
+--- a/packages/cli/src/services/BuiltinCommandLoader.ts
++++ b/packages/cli/src/services/BuiltinCommandLoader.ts
+@@ -28,6 +28,7 @@ import { restoreCommand } from '../ui/commands/restoreCommand.js';
+ import { statsCommand } from '../ui/commands/statsCommand.js';
+ import { themeCommand } from '../ui/commands/themeCommand.js';
+ import { toolsCommand } from '../ui/commands/toolsCommand.js';
++import { createPromptCommands } from '../ui/commands/promptCommands.js';
+ 
+ /**
+  * Loads the core, hard-coded slash commands that are an integral part
+@@ -58,14 +59,15 @@ export class BuiltinCommandLoader implements ICommandLoader {
+       extensionsCommand,
+       helpCommand,
+       ideCommand(this.config),
+-      mcpCommand,
+       memoryCommand,
+       privacyCommand,
++      mcpCommand,
+       quitCommand,
+       restoreCommand(this.config),
+       statsCommand,
+       themeCommand,
+       toolsCommand,
++      ...createPromptCommands(this.config),
+     ];
+ 
+     return allDefinitions.filter((cmd): cmd is SlashCommand => cmd !== null);
+diff --git a/packages/cli/src/ui/commands/mcpCommand.test.ts b/packages/cli/src/ui/commands/mcpCommand.test.ts
+index 2b8753a..f27b511 100644
+--- a/packages/cli/src/ui/commands/mcpCommand.test.ts
++++ b/packages/cli/src/ui/commands/mcpCommand.test.ts
+@@ -13,6 +13,7 @@ import {
+   getMCPServerStatus,
+   getMCPDiscoveryState,
+   DiscoveredMCPTool,
++  getMCPServerPrompts,
+ } from '@google/gemini-cli-core';
+ import open from 'open';
+ import { MessageActionReturn } from './types.js';
+@@ -30,6 +31,7 @@ vi.mock('@google/gemini-cli-core', async (importOriginal) => {
+     ...actual,
+     getMCPServerStatus: vi.fn(),
+     getMCPDiscoveryState: vi.fn(),
++    getMCPServerPrompts: vi.fn(),
+     MCPOAuthProvider: {
+       authenticate: vi.fn(),
+     },
+@@ -84,6 +86,7 @@ describe('mcpCommand', () => {
+     vi.mocked(getMCPDiscoveryState).mockReturnValue(
+       MCPDiscoveryState.COMPLETED,
+     );
++    vi.mocked(getMCPServerPrompts).mockReturnValue([]);
+ 
+     // Create mock config with all necessary methods
+     mockConfig = {
+@@ -223,7 +226,7 @@ describe('mcpCommand', () => {
+ 
+         // Server 2 - Connected
+         expect(message).toContain(
+-          '🟢 \u001b[1mserver2\u001b[0m - Ready (1 tools)',
++          '🟢 \u001b[1mserver2\u001b[0m - Ready (1 tool)',
+         );
+         expect(message).toContain('server2_tool1');
+ 
+@@ -365,13 +368,13 @@ describe('mcpCommand', () => {
+       if (isMessageAction(result)) {
+         const message = result.content;
+         expect(message).toContain(
+-          '🟢 \u001b[1mserver1\u001b[0m - Ready (1 tools)',
++          '🟢 \u001b[1mserver1\u001b[0m - Ready (1 tool)',
+         );
+         expect(message).toContain('\u001b[36mserver1_tool1\u001b[0m');
+         expect(message).toContain(
+           '🔴 \u001b[1mserver2\u001b[0m - Disconnected (0 tools cached)',
+         );
+-        expect(message).toContain('No tools available');
++        expect(message).toContain('No tools or prompts available');
+       }
+     });
+ 
+@@ -421,10 +424,10 @@ describe('mcpCommand', () => {
+ 
+         // Check server statuses
+         expect(message).toContain(
+-          '🟢 \u001b[1mserver1\u001b[0m - Ready (1 tools)',
++          '🟢 \u001b[1mserver1\u001b[0m - Ready (1 tool)',
+         );
+         expect(message).toContain(
+-          '🔄 \u001b[1mserver2\u001b[0m - Starting... (first startup may take longer) (tools will appear when ready)',
++          '🔄 \u001b[1mserver2\u001b[0m - Starting... (first startup may take longer) (tools and prompts will appear when ready)',
+         );
+       }
+     });
+diff --git a/packages/cli/src/ui/commands/mcpCommand.ts b/packages/cli/src/ui/commands/mcpCommand.ts
+index 5467b99..60f24a7 100644
+--- a/packages/cli/src/ui/commands/mcpCommand.ts
++++ b/packages/cli/src/ui/commands/mcpCommand.ts
+@@ -12,8 +12,10 @@ import {
+   MessageActionReturn,
+ } from './types.js';
+ import {
++  DiscoveredMCPPrompt,
+   DiscoveredMCPTool,
+   getMCPDiscoveryState,
++  getMCPServerPrompts,
+   getMCPServerStatus,
+   MCPDiscoveryState,
+   MCPServerStatus,
+@@ -101,6 +103,7 @@ const getMcpStatus = async (
+       (tool) =>
+         tool instanceof DiscoveredMCPTool && tool.serverName === serverName,
+     ) as DiscoveredMCPTool[];
++    const serverPrompts = getMCPServerPrompts(serverName) || [];
+ 
+     const status = getMCPServerStatus(serverName);
+ 
+@@ -160,9 +163,26 @@ const getMcpStatus = async (
+ 
+     // Add tool count with conditional messaging
+     if (status === MCPServerStatus.CONNECTED) {
+-      message += ` (${serverTools.length} tools)`;
++      const parts = [];
++      if (serverTools.length > 0) {
++        parts.push(
++          `${serverTools.length} ${serverTools.length === 1 ? 'tool' : 'tools'}`,
++        );
++      }
++      if (serverPrompts.length > 0) {
++        parts.push(
++          `${serverPrompts.length} ${
++            serverPrompts.length === 1 ? 'prompt' : 'prompts'
++          }`,
++        );
++      }
++      if (parts.length > 0) {
++        message += ` (${parts.join(', ')})`;
++      } else {
++        message += ` (0 tools)`;
++      }
+     } else if (status === MCPServerStatus.CONNECTING) {
+-      message += ` (tools will appear when ready)`;
++      message += ` (tools and prompts will appear when ready)`;
+     } else {
+       message += ` (${serverTools.length} tools cached)`;
+     }
+@@ -186,6 +206,7 @@ const getMcpStatus = async (
+     message += RESET_COLOR;
+ 
+     if (serverTools.length > 0) {
++      message += `  ${COLOR_CYAN}Tools:${RESET_COLOR}\n`;
+       serverTools.forEach((tool) => {
+         if (showDescriptions && tool.description) {
+           // Format tool name in cyan using simple ANSI cyan color
+@@ -222,12 +243,41 @@ const getMcpStatus = async (
+           }
+         }
+       });
+-    } else {
++    }
++    if (serverPrompts.length > 0) {
++      if (serverTools.length > 0) {
++        message += '\n';
++      }
++      message += `  ${COLOR_CYAN}Prompts:${RESET_COLOR}\n`;
++      serverPrompts.forEach((prompt: DiscoveredMCPPrompt) => {
++        if (showDescriptions && prompt.description) {
++          message += `  - ${COLOR_CYAN}${prompt.name}${RESET_COLOR}`;
++          const descLines = prompt.description.trim().split('\n');
++          if (descLines) {
++            message += ':\n';
++            for (const descLine of descLines) {
++              message += `      ${COLOR_GREEN}${descLine}${RESET_COLOR}\n`;
++            }
++          } else {
++            message += '\n';
++          }
++        } else {
++          message += `  - ${COLOR_CYAN}${prompt.name}${RESET_COLOR}\n`;
++        }
++      });
++    }
++
++    if (serverTools.length === 0 && serverPrompts.length === 0) {
++      message += '  No tools or prompts available\n';
++    } else if (serverTools.length === 0) {
+       message += '  No tools available';
+       if (status === MCPServerStatus.DISCONNECTED && needsAuthHint) {
+         message += ` ${COLOR_GREY}(type: "/mcp auth ${serverName}" to authenticate this server)${RESET_COLOR}`;
+       }
+       message += '\n';
++    } else if (status === MCPServerStatus.DISCONNECTED && needsAuthHint) {
++      // This case is for when serverTools.length > 0
++      message += `  ${COLOR_GREY}(type: "/mcp auth ${serverName}" to authenticate this server)${RESET_COLOR}\n`;
+     }
+     message += '\n';
+   }
+diff --git a/packages/cli/src/ui/commands/promptCommands.ts b/packages/cli/src/ui/commands/promptCommands.ts
+new file mode 100644
+index 0000000..568d597
+--- /dev/null
++++ b/packages/cli/src/ui/commands/promptCommands.ts
+@@ -0,0 +1,183 @@
++/**
++ * @license
++ * Copyright 2025 Google LLC
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++import {
++  SlashCommand,
++  SlashCommandActionReturn,
++  CommandContext,
++  CommandKind,
++} from './types.js';
++import {
++  Config,
++  getMCPServerPrompts,
++  getErrorMessage,
++  invokeMcpPrompt,
++  connectToMcpServer,
++} from '@google/gemini-cli-core';
++
++export function createPromptCommands(config: Config | null): SlashCommand[] {
++  const promptCommands: SlashCommand[] = [];
++  if (config) {
++    const mcpServers = config.getMcpServers() || {};
++    for (const serverName in mcpServers) {
++      const prompts = getMCPServerPrompts(serverName) || [];
++      for (const prompt of prompts) {
++        const commandName = `${prompt.name}`;
++        const newPromptCommand: SlashCommand = {
++          name: commandName,
++          description: prompt.description || `Invoke prompt ${prompt.name}`,
++          kind: CommandKind.BUILT_IN,
++          subCommands: [
++            {
++              name: 'help',
++              description: 'Show help for this prompt',
++              kind: CommandKind.BUILT_IN,
++              action: async (): Promise<SlashCommandActionReturn> => {
++                if (!prompt.arguments || prompt.arguments.length === 0) {
++                  return {
++                    type: 'message',
++                    messageType: 'info',
++                    content: `Prompt "${prompt.name}" has no arguments.`,
++                  };
++                }
++
++                let helpMessage = `Arguments for "${prompt.name}":\n\n`;
++                for (const arg of prompt.arguments) {
++                  helpMessage += `  --${arg.name}\n`;
++                  if (arg.description) {
++                    helpMessage += `    ${arg.description}\n`;
++                  }
++                  helpMessage += `    (required: ${arg.required ? 'yes' : 'no'})\n\n`;
++                }
++                return {
++                  type: 'message',
++                  messageType: 'info',
++                  content: helpMessage,
++                };
++              },
++            },
++          ],
++          action: async (
++            context: CommandContext,
++            args: string,
++          ): Promise<SlashCommandActionReturn> => {
++            const { config } = context.services;
++            if (!config) {
++              return {
++                type: 'message',
++                messageType: 'error',
++                content: 'Config not loaded.',
++              };
++            }
++
++            const promptArgs = args.trim();
++
++            const argValues: { [key: string]: string } = {};
++            // arg parsing: --key="value" or --key=value
++            const argRegex = /--([^=]+)=(?:"((?:\\.|[^"\\])*)"|([^ ]*))/g;
++            let match;
++            while ((match = argRegex.exec(promptArgs)) !== null) {
++              const key = match[1];
++              const value = match[2] ?? match[3]; // Quoted or unquoted value
++              argValues[key] = value;
++            }
++
++            const promptInputs: Record<string, unknown> = {};
++            if (prompt.arguments) {
++              for (const arg of prompt.arguments) {
++                const value = argValues[arg.name];
++                if (value) {
++                  promptInputs[arg.name] = value;
++                } else if (arg.required) {
++                  return {
++                    type: 'message',
++                    messageType: 'error',
++                    content: `Missing required argument: --${arg.name}`,
++                  };
++                }
++              }
++            }
++
++            const mcpServer = config.getMcpServers()?.[serverName];
++            if (!mcpServer) {
++              return {
++                type: 'message',
++                messageType: 'error',
++                content: `MCP server not found: ${serverName}`,
++              };
++            }
++
++            let mcpClient;
++            try {
++              mcpClient = await connectToMcpServer(
++                serverName,
++                mcpServer,
++                false,
++              );
++              const result = await invokeMcpPrompt(
++                serverName,
++                mcpClient,
++                prompt.name,
++                promptInputs,
++              );
++
++              if (result.error) {
++                return {
++                  type: 'message',
++                  messageType: 'error',
++                  content: `Error invoking prompt: ${result.error}`,
++                };
++              }
++
++              if (!result.messages?.[0]?.content?.text) {
++                return {
++                  type: 'message',
++                  messageType: 'error',
++                  content:
++                    'Received an empty or invalid prompt response from the server.',
++                };
++              }
++
++              return {
++                type: 'submit_prompt',
++                content: JSON.stringify(result.messages[0].content.text),
++              };
++            } catch (error) {
++              return {
++                type: 'message',
++                messageType: 'error',
++                content: `Error: ${getErrorMessage(error)}`,
++              };
++            } finally {
++              mcpClient?.close();
++            }
++          },
++          completion: async (_: CommandContext, partialArg: string) => {
++            if (!prompt || !prompt.arguments) {
++              return [];
++            }
++
++            const suggestions: string[] = [];
++            const usedArgNames = new Set(
++              (partialArg.match(/--([^=]+)/g) || []).map((s) => s.substring(2)),
++            );
++
++            for (const arg of prompt.arguments) {
++              if (!usedArgNames.has(arg.name)) {
++                suggestions.push(`${partialArg}--${arg.name}=""`);
++              }
++            }
++
++            return suggestions;
++          },
++        };
++        promptCommands.push(newPromptCommand);
++      }
++    }
++  }
++
++  return promptCommands;
++}
+diff --git a/packages/core/src/tools/mcp-client.test.ts b/packages/core/src/tools/mcp-client.test.ts
+index 428c9d2..323a4e2 100644
+--- a/packages/core/src/tools/mcp-client.test.ts
++++ b/packages/core/src/tools/mcp-client.test.ts
+@@ -11,6 +11,7 @@ import {
+   createTransport,
+   isEnabled,
+   discoverTools,
++  discoverPrompts,
+ } from './mcp-client.js';
+ import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+ import * as SdkClientStdioLib from '@modelcontextprotocol/sdk/client/stdio.js';
+@@ -50,6 +51,73 @@ describe('mcp-client', () => {
+     });
+   });
+ 
++  describe('discoverPrompts', () => {
++    it('should discover and log prompts', async () => {
++      const mockRequest = vi.fn().mockResolvedValue({
++        prompts: [
++          { name: 'prompt1', description: 'desc1' },
++          { name: 'prompt2' },
++        ],
++      });
++      const mockedClient = {
++        request: mockRequest,
++      } as unknown as ClientLib.Client;
++
++      await discoverPrompts('test-server', mockedClient);
++
++      expect(mockRequest).toHaveBeenCalledWith(
++        { method: 'prompts/list', params: {} },
++        expect.anything(),
++      );
++    });
++
++    it('should do nothing if no prompts are discovered', async () => {
++      const mockRequest = vi.fn().mockResolvedValue({
++        prompts: [],
++      });
++      const mockedClient = {
++        request: mockRequest,
++      } as unknown as ClientLib.Client;
++
++      const consoleLogSpy = vi
++        .spyOn(console, 'debug')
++        .mockImplementation(() => {
++          // no-op
++        });
++
++      await discoverPrompts('test-server', mockedClient);
++
++      expect(mockRequest).toHaveBeenCalledOnce();
++      expect(consoleLogSpy).not.toHaveBeenCalled();
++
++      consoleLogSpy.mockRestore();
++    });
++
++    it('should log an error if discovery fails', async () => {
++      const testError = new Error('test error');
++      testError.message = 'test error';
++      const mockRequest = vi.fn().mockRejectedValue(testError);
++      const mockedClient = {
++        request: mockRequest,
++      } as unknown as ClientLib.Client;
++
++      const consoleErrorSpy = vi
++        .spyOn(console, 'error')
++        .mockImplementation(() => {
++          // no-op
++        });
++
++      await discoverPrompts('test-server', mockedClient);
++
++      expect(mockRequest).toHaveBeenCalledOnce();
++      expect(consoleErrorSpy).toHaveBeenCalledWith(
++        `Error discovering prompts from test-server: ${testError.message}`,
++      );
++
++      consoleErrorSpy.mockRestore();
++    });
++  });
++
+   describe('appendMcpServerCommand', () => {
+     it('should do nothing if no MCP servers or command are configured', () => {
+       const out = populateMcpServerCommand({}, undefined);
+diff --git a/packages/core/src/tools/mcp-client.ts b/packages/core/src/tools/mcp-client.ts
+index 3c48210..611e1d2 100644
+--- a/packages/core/src/tools/mcp-client.ts
++++ b/packages/core/src/tools/mcp-client.ts
+@@ -15,10 +15,17 @@ import {
+   StreamableHTTPClientTransport,
+   StreamableHTTPClientTransportOptions,
+ } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
++import {
++  Prompt,
++  ListPromptsResultSchema,
++  GetPromptResult,
++  GetPromptResultSchema,
++} from '@modelcontextprotocol/sdk/types.js';
+ import { parse } from 'shell-quote';
+ import { AuthProviderType, MCPServerConfig } from '../config/config.js';
+ import { GoogleCredentialProvider } from '../mcp/google-auth-provider.js';
+ import { DiscoveredMCPTool } from './mcp-tool.js';
++
+ import { FunctionDeclaration, mcpToTool } from '@google/genai';
+ import { ToolRegistry } from './tool-registry.js';
+ import { MCPOAuthProvider } from '../mcp/oauth-provider.js';
+@@ -33,6 +40,8 @@ import { getErrorMessage } from '../utils/errors.js';
+ 
+ export const MCP_DEFAULT_TIMEOUT_MSEC = 10 * 60 * 1000; // default to 10 minutes
+ 
++export type DiscoveredMCPPrompt = Prompt;
++
+ /**
+  * Enum representing the connection status of an MCP server
+  */
+@@ -62,6 +71,11 @@ export enum MCPDiscoveryState {
+  */
+ const mcpServerStatusesInternal: Map<string, MCPServerStatus> = new Map();
+ 
++/**
++ * Map to track discovered prompts for each MCP server
++ */
++const mcpServerPromptsInternal: Map<string, DiscoveredMCPPrompt[]> = new Map();
++
+ /**
+  * Track the overall MCP discovery state
+  */
+@@ -125,6 +139,15 @@ export function getMCPServerStatus(serverName: string): MCPServerStatus {
+   );
+ }
+ 
++/**
++ * Get the discovered prompts for an MCP server
++ */
++export function getMCPServerPrompts(
++  serverName: string,
++): DiscoveredMCPPrompt[] | undefined {
++  return mcpServerPromptsInternal.get(serverName);
++}
++
+ /**
+  * Get all MCP server statuses
+  */
+@@ -383,6 +406,7 @@ export async function connectAndDiscover(
+       mcpClient.onerror = (error) => {
+         console.error(`MCP ERROR (${mcpServerName}):`, error.toString());
+         updateMCPServerStatus(mcpServerName, MCPServerStatus.DISCONNECTED);
++        mcpServerPromptsInternal.delete(mcpServerName);
+         if (mcpServerName === IDE_SERVER_NAME) {
+           ideContext.clearOpenFilesContext();
+         }
+@@ -397,6 +421,8 @@ export async function connectAndDiscover(
+         );
+       }
+ 
++      await discoverPrompts(mcpServerName, mcpClient);
++
+       const tools = await discoverTools(
+         mcpServerName,
+         mcpServerConfig,
+@@ -411,7 +437,9 @@ export async function connectAndDiscover(
+     }
+   } catch (error) {
+     console.error(
+-      `Error connecting to MCP server '${mcpServerName}': ${getErrorMessage(error)}`,
++      `Error connecting to MCP server '${mcpServerName}': ${getErrorMessage(
++        error,
++      )}`,
+     );
+     updateMCPServerStatus(mcpServerName, MCPServerStatus.DISCONNECTED);
+   }
+@@ -459,15 +487,91 @@ export async function discoverTools(
+         ),
+       );
+     }
+-    if (discoveredTools.length === 0) {
+-      throw Error('No enabled tools found');
+-    }
+     return discoveredTools;
+   } catch (error) {
+     throw new Error(`Error discovering tools: ${error}`);
+   }
+ }
+ 
++/**
++ * Discovers and logs prompts from a connected MCP client.
++ * It retrieves prompt declarations from the client and logs their names.
++ *
++ * @param mcpServerName The name of the MCP server.
++ * @param mcpClient The active MCP client instance.
++ */
++export async function discoverPrompts(
++  mcpServerName: string,
++  mcpClient: Client,
++): Promise<void> {
++  try {
++    const response = await mcpClient.request(
++      { method: 'prompts/list', params: {} },
++      ListPromptsResultSchema,
++    );
++
++    const prompts = response.prompts;
++    mcpServerPromptsInternal.set(mcpServerName, prompts);
++  } catch (error) {
++    mcpServerPromptsInternal.delete(mcpServerName);
++    // It's okay if this fails, not all servers will have prompts.
++    // Don't log an error if the method is not found, which is a common case.
++    if (
++      error instanceof Error &&
++      !error.message?.includes('Method not found')
++    ) {
++      console.error(
++        `Error discovering prompts from ${mcpServerName}: ${getErrorMessage(
++          error,
++        )}`,
++      );
++    }
++  }
++}
++
++/**
++ * Invokes a prompt on a connected MCP client.
++ *
++ * @param mcpServerName The name of the MCP server.
++ * @param mcpClient The active MCP client instance.
++ * @param promptName The name of the prompt to invoke.
++ * @param promptParams The parameters to pass to the prompt.
++ * @returns A promise that resolves to the result of the prompt invocation.
++ */
++export async function invokeMcpPrompt(
++  mcpServerName: string,
++  mcpClient: Client,
++  promptName: string,
++  promptParams: Record<string, unknown>,
++): Promise<GetPromptResult> {
++  try {
++    const response = await mcpClient.request(
++      {
++        method: 'prompts/get',
++        params: {
++          name: promptName,
++          arguments: promptParams,
++        },
++      },
++      GetPromptResultSchema,
++    );
++
++    return response;
++  } catch (error) {
++    if (
++      error instanceof Error &&
++      !error.message?.includes('Method not found')
++    ) {
++      console.error(
++        `Error invoking prompt '${promptName}' from ${mcpServerName} ${promptParams}: ${getErrorMessage(
++          error,
++        )}`,
++      );
++    }
++    throw error;
++  }
++}
++
+ /**
+  * Creates and connects an MCP client to a server based on the provided configuration.
+  * It determines the appropriate transport (Stdio, SSE, or Streamable HTTP) and
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `packages/cli/src/services/BuiltinCommandLoader.test.ts` (at 77ea28a23402)
+```
+    1 | /**
+    2 |  * @license
+    3 |  * Copyright 2025 Google LLC
+    4 |  * SPDX-License-Identifier: Apache-2.0
+    5 |  */
+    6 | 
+    7 | vi.mock('../ui/commands/aboutCommand.js', async () => {
+    8 |   const { CommandKind } = await import('../ui/commands/types.js');
+    9 |   return {
+   10 |     aboutCommand: {
+   11 |       name: 'about',
+   12 |       description: 'About the CLI',
+   13 |       kind: CommandKind.BUILT_IN,
+   14 |     },
+   15 |   };
+   16 | });
+   17 | 
+   18 | vi.mock('../ui/commands/ideCommand.js', () => ({ ideCommand: vi.fn() }));
+   19 | vi.mock('../ui/commands/restoreCommand.js', () => ({
+   20 |   restoreCommand: vi.fn(),
+   21 | }));
+   22 | vi.mock('../ui/commands/promptCommands.js', () => ({
+   23 |   createPromptCommands: vi.fn(),
+   24 | }));
+   25 | 
+   26 | import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+   27 | import { BuiltinCommandLoader } from './BuiltinCommandLoader.js';
+   28 | import { Config } from '@google/gemini-cli-core';
+   29 | import { CommandKind } from '../ui/commands/types.js';
+   30 | 
+   31 | import { ideCommand } from '../ui/commands/ideCommand.js';
+   32 | import { restoreCommand } from '../ui/commands/restoreCommand.js';
+   33 | import { createPromptCommands } from '../ui/commands/promptCommands.js';
+   34 | 
+   35 | vi.mock('../ui/commands/authCommand.js', () => ({ authCommand: {} }));
+   36 | vi.mock('../ui/commands/bugCommand.js', () => ({ bugCommand: {} }));
+   37 | vi.mock('../ui/commands/chatCommand.js', () => ({ chatCommand: {} }));
+   38 | vi.mock('../ui/commands/clearCommand.js', () => ({ clearCommand: {} }));
+   39 | vi.mock('../ui/commands/compressCommand.js', () => ({ compressCommand: {} }));
+   40 | vi.mock('../ui/commands/corgiCommand.js', () => ({ corgiCommand: {} }));
+   41 | vi.mock('../ui/commands/docsCommand.js', () => ({ docsCommand: {} }));
+   42 | vi.mock('../ui/commands/editorCommand.js', () => ({ editorCommand: {} }));
+   43 | vi.mock('../ui/commands/extensionsCommand.js', () => ({
+   44 |   extensionsCommand: {},
+   45 | }));
+   46 | vi.mock('../ui/commands/helpCommand.js', () => ({ helpCommand: {} }));
+   47 | vi.mock('../ui/commands/memoryCommand.js', () => ({ memoryCommand: {} }));
+   48 | vi.mock('../ui/commands/privacyCommand.js', () => ({ privacyCommand: {} }));
+   49 | vi.mock('../ui/commands/quitCommand.js', () => ({ quitCommand: {} }));
+   50 | vi.mock('../ui/commands/statsCommand.js', () => ({ statsCommand: {} }));
+   51 | vi.mock('../ui/commands/themeCommand.js', () => ({ themeCommand: {} }));
+   52 | vi.mock('../ui/commands/toolsCommand.js', () => ({ toolsCommand: {} }));
+   53 | vi.mock('../ui/commands/mcpCommand.js', () => ({
+   54 |   mcpCommand: {
+   55 |     name: 'mcp',
+   56 |     description: 'MCP command',
+   57 |     kind: 'BUILT_IN',
+   58 |   },
+   59 | }));
+   60 | 
+   61 | describe('BuiltinCommandLoader', () => {
+   62 |   let mockConfig: Config;
+   63 | 
+   64 |   const ideCommandMock = ideCommand as Mock;
+   65 |   const restoreCommandMock = restoreCommand as Mock;
+   66 |   const createPromptCommandsMock = createPromptCommands as Mock;
+   67 | 
+   68 |   beforeEach(() => {
+   69 |     vi.clearAllMocks();
+   70 |     mockConfig = { some: 'config' } as unknown as Config;
+   71 | 
+   72 |     ideCommandMock.mockReturnValue({
+   73 |       name: 'ide',
+   74 |       description: 'IDE command',
+   75 |       kind: CommandKind.BUILT_IN,
+   76 |     });
+   77 |     restoreCommandMock.mockReturnValue({
+   78 |       name: 'restore',
+   79 |       description: 'Restore command',
+   80 |       kind: CommandKind.BUILT_IN,
+   81 |     });
+   82 |     createPromptCommandsMock.mockReturnValue([
+   83 |       {
+   84 |         name: 'prompt',
+   85 |         description: 'prompt command',
+   86 |         kind: CommandKind.BUILT_IN,
+   87 |       },
+   88 |     ]);
+   89 |   });
+   90 | 
+   91 |   it('should correctly pass the config object to command factory functions', async () => {
+   92 |     const loader = new BuiltinCommandLoader(mockConfig);
+   93 |     await loader.loadCommands(new AbortController().signal);
+   94 | 
+   95 |     expect(ideCommandMock).toHaveBeenCalledTimes(1);
+   96 |     expect(ideCommandMock).toHaveBeenCalledWith(mockConfig);
+   97 |     expect(restoreCommandMock).toHaveBeenCalledTimes(1);
+   98 |     expect(restoreCommandMock).toHaveBeenCalledWith(mockConfig);
+   99 |     expect(createPromptCommandsMock).toHaveBeenCalledTimes(1);
+  100 |     expect(createPromptCommandsMock).toHaveBeenCalledWith(mockConfig);
+  101 |   });
+  102 | 
+  103 |   it('should filter out null command definitions returned by factories', async () => {
+  104 |     // Override the mock's behavior for this specific test.
+  105 |     ideCommandMock.mockReturnValue(null);
+  106 |     const loader = new BuiltinCommandLoader(mockConfig);
+  107 |     const commands = await loader.loadCommands(new AbortController().signal);
+  108 | 
+  109 |     // The 'ide' command should be filtered out.
+  110 |     const ideCmd = commands.find((c) => c.name === 'ide');
+  111 |     expect(ideCmd).toBeUndefined();
+  112 | 
+  113 |     // Other commands should still be present.
+  114 |     const aboutCmd = commands.find((c) => c.name === 'about');
+  115 |     expect(aboutCmd).toBeDefined();
+  116 |   });
+  117 | 
+  118 |   it('should handle a null config gracefully when calling factories', async () => {
+  119 |     const loader = new BuiltinCommandLoader(null);
+  120 |     await loader.loadCommands(new AbortController().signal);
+  121 |     expect(ideCommandMock).toHaveBeenCalledTimes(1);
+  122 |     expect(ideCommandMock).toHaveBeenCalledWith(null);
+  123 |     expect(restoreCommandMock).toHaveBeenCalledTimes(1);
+  124 |     expect(restoreCommandMock).toHaveBeenCalledWith(null);
+  125 |     expect(createPromptCommandsMock).toHaveBeenCalledTimes(1);
+  126 |     expect(createPromptCommandsMock).toHaveBeenCalledWith(null);
+  127 |   });
+  128 | 
+  129 |   it('should return a list of all loaded commands', async () => {
+  130 |     const loader = new BuiltinCommandLoader(mockConfig);
+  131 |     const commands = await loader.loadCommands(new AbortController().signal);
+  132 | 
+  133 |     const aboutCmd = commands.find((c) => c.name === 'about');
+  134 |     expect(aboutCmd).toBeDefined();
+  135 |     expect(aboutCmd?.kind).toBe(CommandKind.BUILT_IN);
+  136 | 
+  137 |     const ideCmd = commands.find((c) => c.name === 'ide');
+  138 |     expect(ideCmd).toBeDefined();
+  139 | 
+  140 |     const mcpCmd = commands.find((c) => c.name === 'mcp');
+  141 |     expect(mcpCmd).toBeDefined();
+  142 |   });
+  143 | });
+```
+
+### File: `packages/cli/src/services/BuiltinCommandLoader.ts` (at 77ea28a23402)
+```
+    1 | /**
+    2 |  * @license
+    3 |  * Copyright 2025 Google LLC
+    4 |  * SPDX-License-Identifier: Apache-2.0
+    5 |  */
+    6 | 
+    7 | import { ICommandLoader } from './types.js';
+    8 | import { SlashCommand } from '../ui/commands/types.js';
+    9 | import { Config } from '@google/gemini-cli-core';
+   10 | import { aboutCommand } from '../ui/commands/aboutCommand.js';
+   11 | import { authCommand } from '../ui/commands/authCommand.js';
+   12 | import { bugCommand } from '../ui/commands/bugCommand.js';
+   13 | import { chatCommand } from '../ui/commands/chatCommand.js';
+   14 | import { clearCommand } from '../ui/commands/clearCommand.js';
+   15 | import { compressCommand } from '../ui/commands/compressCommand.js';
+   16 | import { copyCommand } from '../ui/commands/copyCommand.js';
+   17 | import { corgiCommand } from '../ui/commands/corgiCommand.js';
+   18 | import { docsCommand } from '../ui/commands/docsCommand.js';
+   19 | import { editorCommand } from '../ui/commands/editorCommand.js';
+   20 | import { extensionsCommand } from '../ui/commands/extensionsCommand.js';
+   21 | import { helpCommand } from '../ui/commands/helpCommand.js';
+   22 | import { ideCommand } from '../ui/commands/ideCommand.js';
+   23 | import { mcpCommand } from '../ui/commands/mcpCommand.js';
+   24 | import { memoryCommand } from '../ui/commands/memoryCommand.js';
+   25 | import { privacyCommand } from '../ui/commands/privacyCommand.js';
+   26 | import { quitCommand } from '../ui/commands/quitCommand.js';
+   27 | import { restoreCommand } from '../ui/commands/restoreCommand.js';
+   28 | import { statsCommand } from '../ui/commands/statsCommand.js';
+   29 | import { themeCommand } from '../ui/commands/themeCommand.js';
+   30 | import { toolsCommand } from '../ui/commands/toolsCommand.js';
+   31 | import { createPromptCommands } from '../ui/commands/promptCommands.js';
+   32 | 
+   33 | /**
+   34 |  * Loads the core, hard-coded slash commands that are an integral part
+   35 |  * of the Gemini CLI application.
+   36 |  */
+   37 | export class BuiltinCommandLoader implements ICommandLoader {
+   38 |   constructor(private config: Config | null) {}
+   39 | 
+   40 |   /**
+   41 |    * Gathers all raw built-in command definitions, injects dependencies where
+   42 |    * needed (e.g., config) and filters out any that are not available.
+   43 |    *
+   44 |    * @param _signal An AbortSignal (unused for this synchronous loader).
+   45 |    * @returns A promise that resolves to an array of `SlashCommand` objects.
+   46 |    */
+   47 |   async loadCommands(_signal: AbortSignal): Promise<SlashCommand[]> {
+   48 |     const allDefinitions: Array<SlashCommand | null> = [
+   49 |       aboutCommand,
+   50 |       authCommand,
+   51 |       bugCommand,
+   52 |       chatCommand,
+   53 |       clearCommand,
+   54 |       compressCommand,
+   55 |       copyCommand,
+   56 |       corgiCommand,
+   57 |       docsCommand,
+   58 |       editorCommand,
+   59 |       extensionsCommand,
+   60 |       helpCommand,
+   61 |       ideCommand(this.config),
+   62 |       memoryCommand,
+   63 |       privacyCommand,
+   64 |       mcpCommand,
+   65 |       quitCommand,
+   66 |       restoreCommand(this.config),
+   67 |       statsCommand,
+   68 |       themeCommand,
+   69 |       toolsCommand,
+   70 |       ...createPromptCommands(this.config),
+   71 |     ];
+   72 | 
+   73 |     return allDefinitions.filter((cmd): cmd is SlashCommand => cmd !== null);
+   74 |   }
+   75 | }
+```
+
+### File: `packages/cli/src/ui/commands/mcpCommand.test.ts` (at 77ea28a23402)
+```
+    1 | /**
+    2 |  * @license
+    3 |  * Copyright 2025 Google LLC
+    4 |  * SPDX-License-Identifier: Apache-2.0
+    5 |  */
+    6 | 
+    7 | import { vi, describe, it, expect, beforeEach } from 'vitest';
+    8 | import { mcpCommand } from './mcpCommand.js';
+    9 | import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
+   10 | import {
+   11 |   MCPServerStatus,
+   12 |   MCPDiscoveryState,
+   13 |   getMCPServerStatus,
+   14 |   getMCPDiscoveryState,
+   15 |   DiscoveredMCPTool,
+   16 |   getMCPServerPrompts,
+   17 | } from '@google/gemini-cli-core';
+   18 | import open from 'open';
+   19 | import { MessageActionReturn } from './types.js';
+   20 | import { Type, CallableTool } from '@google/genai';
+   21 | 
+   22 | // Mock external dependencies
+   23 | vi.mock('open', () => ({
+   24 |   default: vi.fn(),
+   25 | }));
+   26 | 
+   27 | vi.mock('@google/gemini-cli-core', async (importOriginal) => {
+   28 |   const actual =
+   29 |     await importOriginal<typeof import('@google/gemini-cli-core')>();
+   30 |   return {
+   31 |     ...actual,
+   32 |     getMCPServerStatus: vi.fn(),
+   33 |     getMCPDiscoveryState: vi.fn(),
+   34 |     getMCPServerPrompts: vi.fn(),
+   35 |     MCPOAuthProvider: {
+   36 |       authenticate: vi.fn(),
+   37 |     },
+   38 |     MCPOAuthTokenStorage: {
+   39 |       getToken: vi.fn(),
+   40 |       isTokenExpired: vi.fn(),
+   41 |     },
+   42 |   };
+   43 | });
+   44 | 
+   45 | // Helper function to check if result is a message action
+   46 | const isMessageAction = (result: unknown): result is MessageActionReturn =>
+   47 |   result !== null &&
+   48 |   typeof result === 'object' &&
+   49 |   'type' in result &&
+   50 |   result.type === 'message';
+   51 | 
+   52 | // Helper function to create a mock DiscoveredMCPTool
+   53 | const createMockMCPTool = (
+   54 |   name: string,
+   55 |   serverName: string,
+   56 |   description?: string,
+   57 | ) =>
+   58 |   new DiscoveredMCPTool(
+   59 |     {
+   60 |       callTool: vi.fn(),
+   61 |       tool: vi.fn(),
+   62 |     } as unknown as CallableTool,
+   63 |     serverName,
+   64 |     name,
+   65 |     description || `Description for ${name}`,
+   66 |     { type: Type.OBJECT, properties: {} },
+   67 |     name, // serverToolName same as name for simplicity
+   68 |   );
+   69 | 
+   70 | describe('mcpCommand', () => {
+   71 |   let mockContext: ReturnType<typeof createMockCommandContext>;
+   72 |   let mockConfig: {
+   73 |     getToolRegistry: ReturnType<typeof vi.fn>;
+   74 |     getMcpServers: ReturnType<typeof vi.fn>;
+   75 |     getBlockedMcpServers: ReturnType<typeof vi.fn>;
+   76 |   };
+   77 | 
+   78 |   beforeEach(() => {
+   79 |     vi.clearAllMocks();
+   80 | 
+   81 |     // Set up default mock environment
+   82 |     delete process.env.SANDBOX;
+   83 | 
+   84 |     // Default mock implementations
+   85 |     vi.mocked(getMCPServerStatus).mockReturnValue(MCPServerStatus.CONNECTED);
+   86 |     vi.mocked(getMCPDiscoveryState).mockReturnValue(
+   87 |       MCPDiscoveryState.COMPLETED,
+   88 |     );
+   89 |     vi.mocked(getMCPServerPrompts).mockReturnValue([]);
+   90 | 
+   91 |     // Create mock config with all necessary methods
+   92 |     mockConfig = {
+   93 |       getToolRegistry: vi.fn().mockResolvedValue({
+   94 |         getAllTools: vi.fn().mockReturnValue([]),
+   95 |       }),
+   96 |       getMcpServers: vi.fn().mockReturnValue({}),
+   97 |       getBlockedMcpServers: vi.fn().mockReturnValue([]),
+   98 |     };
+   99 | 
+  100 |     mockContext = createMockCommandContext({
+  101 |       services: {
+  102 |         config: mockConfig,
+  103 |       },
+  104 |     });
+  105 |   });
+  106 | 
+  107 |   describe('basic functionality', () => {
+  108 |     it('should show an error if config is not available', async () => {
+  109 |       const contextWithoutConfig = createMockCommandContext({
+  110 |         services: {
+  111 |           config: null,
+  112 |         },
+  113 |       });
+  114 | 
+  115 |       const result = await mcpCommand.action!(contextWithoutConfig, '');
+  116 | 
+  117 |       expect(result).toEqual({
+  118 |         type: 'message',
+  119 |         messageType: 'error',
+  120 |         content: 'Config not loaded.',
+  121 |       });
+  122 |     });
+  123 | 
+  124 |     it('should show an error if tool registry is not available', async () => {
+  125 |       mockConfig.getToolRegistry = vi.fn().mockResolvedValue(undefined);
+  126 | 
+  127 |       const result = await mcpCommand.action!(mockContext, '');
+  128 | 
+  129 |       expect(result).toEqual({
+  130 |         type: 'message',
+  131 |         messageType: 'error',
+  132 |         content: 'Could not retrieve tool registry.',
+  133 |       });
+  134 |     });
+  135 |   });
+  136 | 
+  137 |   describe('no MCP servers configured', () => {
+  138 |     beforeEach(() => {
+  139 |       mockConfig.getToolRegistry = vi.fn().mockResolvedValue({
+  140 |         getAllTools: vi.fn().mockReturnValue([]),
+  141 |       });
+  142 |       mockConfig.getMcpServers = vi.fn().mockReturnValue({});
+  143 |     });
+  144 | 
+  145 |     it('should display a message with a URL when no MCP servers are configured in a sandbox', async () => {
+  146 |       process.env.SANDBOX = 'sandbox';
+  147 | 
+  148 |       const result = await mcpCommand.action!(mockContext, '');
+  149 | 
+  150 |       expect(result).toEqual({
+  151 |         type: 'message',
+  152 |         messageType: 'info',
+  153 |         content:
+  154 |           'No MCP servers configured. Please open the following URL in your browser to view documentation:\nhttps://goo.gle/gemini-cli-docs-mcp',
+  155 |       });
+  156 |       expect(open).not.toHaveBeenCalled();
+  157 |     });
+  158 | 
+  159 |     it('should display a message and open a URL when no MCP servers are configured outside a sandbox', async () => {
+  160 |       const result = await mcpCommand.action!(mockContext, '');
+  161 | 
+  162 |       expect(result).toEqual({
+  163 |         type: 'message',
+  164 |         messageType: 'info',
+  165 |         content:
+  166 |           'No MCP servers configured. Opening documentation in your browser: https://goo.gle/gemini-cli-docs-mcp',
+  167 |       });
+  168 |       expect(open).toHaveBeenCalledWith('https://goo.gle/gemini-cli-docs-mcp');
+  169 |     });
+  170 |   });
+  171 | 
+  172 |   describe('with configured MCP servers', () => {
+  173 |     beforeEach(() => {
+  174 |       const mockMcpServers = {
+  175 |         server1: { command: 'cmd1' },
+  176 |         server2: { command: 'cmd2' },
+  177 |         server3: { command: 'cmd3' },
+  178 |       };
+  179 | 
+  180 |       mockConfig.getMcpServers = vi.fn().mockReturnValue(mockMcpServers);
+  181 |     });
+  182 | 
+  183 |     it('should display configured MCP servers with status indicators and their tools', async () => {
+  184 |       // Setup getMCPServerStatus mock implementation
+  185 |       vi.mocked(getMCPServerStatus).mockImplementation((serverName) => {
+  186 |         if (serverName === 'server1') return MCPServerStatus.CONNECTED;
+  187 |         if (serverName === 'server2') return MCPServerStatus.CONNECTED;
+  188 |         return MCPServerStatus.DISCONNECTED; // server3
+  189 |       });
+  190 | 
+  191 |       // Mock tools from each server using actual DiscoveredMCPTool instances
+  192 |       const mockServer1Tools = [
+  193 |         createMockMCPTool('server1_tool1', 'server1'),
+  194 |         createMockMCPTool('server1_tool2', 'server1'),
+  195 |       ];
+  196 |       const mockServer2Tools = [createMockMCPTool('server2_tool1', 'server2')];
+  197 |       const mockServer3Tools = [createMockMCPTool('server3_tool1', 'server3')];
+  198 | 
+  199 |       const allTools = [
+  200 |         ...mockServer1Tools,
+  201 |         ...mockServer2Tools,
+  202 |         ...mockServer3Tools,
+  203 |       ];
+  204 | 
+  205 |       mockConfig.getToolRegistry = vi.fn().mockResolvedValue({
+  206 |         getAllTools: vi.fn().mockReturnValue(allTools),
+  207 |       });
+  208 | 
+  209 |       const result = await mcpCommand.action!(mockContext, '');
+  210 | 
+  211 |       expect(result).toEqual({
+  212 |         type: 'message',
+  213 |         messageType: 'info',
+  214 |         content: expect.stringContaining('Configured MCP servers:'),
+  215 |       });
+  216 | 
+  217 |       expect(isMessageAction(result)).toBe(true);
+  218 |       if (isMessageAction(result)) {
+  219 |         const message = result.content;
+  220 |         // Server 1 - Connected
+  221 |         expect(message).toContain(
+  222 |           '🟢 \u001b[1mserver1\u001b[0m - Ready (2 tools)',
+  223 |         );
+  224 |         expect(message).toContain('server1_tool1');
+  225 |         expect(message).toContain('server1_tool2');
+  226 | 
+  227 |         // Server 2 - Connected
+  228 |         expect(message).toContain(
+  229 |           '🟢 \u001b[1mserver2\u001b[0m - Ready (1 tool)',
+  230 |         );
+  231 |         expect(message).toContain('server2_tool1');
+  232 | 
+  233 |         // Server 3 - Disconnected
+  234 |         expect(message).toContain(
+  235 |           '🔴 \u001b[1mserver3\u001b[0m - Disconnected (1 tools cached)',
+  236 |         );
+  237 |         expect(message).toContain('server3_tool1');
+  238 | 
+  239 |         // Check that helpful tips are displayed when no arguments are provided
+  240 |         expect(message).toContain('💡 Tips:');
+  241 |         expect(message).toContain('/mcp desc');
+  242 |         expect(message).toContain('/mcp schema');
+  243 |         expect(message).toContain('/mcp nodesc');
+  244 |         expect(message).toContain('Ctrl+T');
+  245 |       }
+  246 |     });
+  247 | 
+  248 |     it('should display tool descriptions when desc argument is used', async () => {
+  249 |       const mockMcpServers = {
+  250 |         server1: {
+  251 |           command: 'cmd1',
+  252 |           description: 'This is a server description',
+  253 |         },
+  254 |       };
+  255 | 
+  256 |       mockConfig.getMcpServers = vi.fn().mockReturnValue(mockMcpServers);
+  257 | 
+  258 |       // Mock tools with descriptions using actual DiscoveredMCPTool instances
+  259 |       const mockServerTools = [
+  260 |         createMockMCPTool('tool1', 'server1', 'This is tool 1 description'),
+  261 |         createMockMCPTool('tool2', 'server1', 'This is tool 2 description'),
+  262 |       ];
+  263 | 
+  264 |       mockConfig.getToolRegistry = vi.fn().mockResolvedValue({
+  265 |         getAllTools: vi.fn().mockReturnValue(mockServerTools),
+  266 |       });
+  267 | 
+  268 |       const result = await mcpCommand.action!(mockContext, 'desc');
+  269 | 
+  270 |       expect(result).toEqual({
+  271 |         type: 'message',
+  272 |         messageType: 'info',
+  273 |         content: expect.stringContaining('Configured MCP servers:'),
+  274 |       });
+  275 | 
+  276 |       expect(isMessageAction(result)).toBe(true);
+  277 |       if (isMessageAction(result)) {
+  278 |         const message = result.content;
+  279 | 
+  280 |         // Check that server description is included
+  281 |         expect(message).toContain(
+  282 |           '\u001b[1mserver1\u001b[0m - Ready (2 tools)',
+  283 |         );
+  284 |         expect(message).toContain(
+  285 |           '\u001b[32mThis is a server description\u001b[0m',
+  286 |         );
+  287 | 
+  288 |         // Check that tool descriptions are included
+  289 |         expect(message).toContain('\u001b[36mtool1\u001b[0m');
+  290 |         expect(message).toContain(
+  291 |           '\u001b[32mThis is tool 1 description\u001b[0m',
+  292 |         );
+  293 |         expect(message).toContain('\u001b[36mtool2\u001b[0m');
+  294 |         expect(message).toContain(
+  295 |           '\u001b[32mThis is tool 2 description\u001b[0m',
+  296 |         );
+  297 | 
+  298 |         // Check that tips are NOT displayed when arguments are provided
+  299 |         expect(message).not.toContain('💡 Tips:');
+  300 |       }
+  301 |     });
+  302 | 
+  303 |     it('should not display descriptions when nodesc argument is used', async () => {
+  304 |       const mockMcpServers = {
+  305 |         server1: {
+  306 |           command: 'cmd1',
+  307 |           description: 'This is a server description',
+  308 |         },
+  309 |       };
+  310 | 
+  311 |       mockConfig.getMcpServers = vi.fn().mockReturnValue(mockMcpServers);
+  312 | 
+  313 |       const mockServerTools = [
+  314 |         createMockMCPTool('tool1', 'server1', 'This is tool 1 description'),
+  315 |       ];
+  316 | 
+  317 |       mockConfig.getToolRegistry = vi.fn().mockResolvedValue({
+  318 |         getAllTools: vi.fn().mockReturnValue(mockServerTools),
+  319 |       });
+  320 | 
+  321 |       const result = await mcpCommand.action!(mockContext, 'nodesc');
+  322 | 
+  323 |       expect(result).toEqual({
+  324 |         type: 'message',
+  325 |         messageType: 'info',
+  326 |         content: expect.stringContaining('Configured MCP servers:'),
+  327 |       });
+  328 | 
+  329 |       expect(isMessageAction(result)).toBe(true);
+  330 |       if (isMessageAction(result)) {
+  331 |         const message = result.content;
+  332 | 
+  333 |         // Check that descriptions are not included
+  334 |         expect(message).not.toContain('This is a server description');
+  335 |         expect(message).not.toContain('This is tool 1 description');
+  336 |         expect(message).toContain('\u001b[36mtool1\u001b[0m');
+  337 | 
+  338 |         // Check that tips are NOT displayed when arguments are provided
+  339 |         expect(message).not.toContain('💡 Tips:');
+  340 |       }
+  341 |     });
+  342 | 
+  343 |     it('should indicate when a server has no tools', async () => {
+  344 |       const mockMcpServers = {
+  345 |         server1: { command: 'cmd1' },
+  346 |         server2: { command: 'cmd2' },
+  347 |       };
+  348 | 
+  349 |       mockConfig.getMcpServers = vi.fn().mockReturnValue(mockMcpServers);
+  350 | 
+  351 |       // Setup server statuses
+  352 |       vi.mocked(getMCPServerStatus).mockImplementation((serverName) => {
+  353 |         if (serverName === 'server1') return MCPServerStatus.CONNECTED;
+  354 |         if (serverName === 'server2') return MCPServerStatus.DISCONNECTED;
+  355 |         return MCPServerStatus.DISCONNECTED;
+  356 |       });
+  357 | 
+  358 |       // Mock tools - only server1 has tools
+  359 |       const mockServerTools = [createMockMCPTool('server1_tool1', 'server1')];
+  360 | 
+  361 |       mockConfig.getToolRegistry = vi.fn().mockResolvedValue({
+  362 |         getAllTools: vi.fn().mockReturnValue(mockServerTools),
+  363 |       });
+  364 | 
+  365 |       const result = await mcpCommand.action!(mockContext, '');
+  366 | 
+  367 |       expect(isMessageAction(result)).toBe(true);
+  368 |       if (isMessageAction(result)) {
+  369 |         const message = result.content;
+  370 |         expect(message).toContain(
+  371 |           '🟢 \u001b[1mserver1\u001b[0m - Ready (1 tool)',
+  372 |         );
+  373 |         expect(message).toContain('\u001b[36mserver1_tool1\u001b[0m');
+  374 |         expect(message).toContain(
+  375 |           '🔴 \u001b[1mserver2\u001b[0m - Disconnected (0 tools cached)',
+  376 |         );
+  377 |         expect(message).toContain('No tools or prompts available');
+  378 |       }
+  379 |     });
+  380 | 
+  381 |     it('should show startup indicator when servers are connecting', async () => {
+  382 |       const mockMcpServers = {
+  383 |         server1: { command: 'cmd1' },
+  384 |         server2: { command: 'cmd2' },
+  385 |       };
+  386 | 
+  387 |       mockConfig.getMcpServers = vi.fn().mockReturnValue(mockMcpServers);
+  388 | 
+  389 |       // Setup server statuses with one connecting
+  390 |       vi.mocked(getMCPServerStatus).mockImplementation((serverName) => {
+  391 |         if (serverName === 'server1') return MCPServerStatus.CONNECTED;
+  392 |         if (serverName === 'server2') return MCPServerStatus.CONNECTING;
+  393 |         return MCPServerStatus.DISCONNECTED;
+  394 |       });
+  395 | 
+  396 |       // Setup discovery state as in progress
+  397 |       vi.mocked(getMCPDiscoveryState).mockReturnValue(
+  398 |         MCPDiscoveryState.IN_PROGRESS,
+  399 |       );
+  400 | 
+  401 |       // Mock tools
+  402 |       const mockServerTools = [
+  403 |         createMockMCPTool('server1_tool1', 'server1'),
+  404 |         createMockMCPTool('server2_tool1', 'server2'),
+  405 |       ];
+  406 | 
+  407 |       mockConfig.getToolRegistry = vi.fn().mockResolvedValue({
+  408 |         getAllTools: vi.fn().mockReturnValue(mockServerTools),
+  409 |       });
+  410 | 
+  411 |       const result = await mcpCommand.action!(mockContext, '');
+  412 | 
+  413 |       expect(isMessageAction(result)).toBe(true);
+  414 |       if (isMessageAction(result)) {
+  415 |         const message = result.content;
+  416 | 
+  417 |         // Check that startup indicator is shown
+  418 |         expect(message).toContain(
+  419 |           '⏳ MCP servers are starting up (1 initializing)...',
+  420 |         );
+  421 |         expect(message).toContain(
+  422 |           'Note: First startup may take longer. Tool availability will update automatically.',
+  423 |         );
+  424 | 
+  425 |         // Check server statuses
+  426 |         expect(message).toContain(
+  427 |           '🟢 \u001b[1mserver1\u001b[0m - Ready (1 tool)',
+  428 |         );
+  429 |         expect(message).toContain(
+  430 |           '🔄 \u001b[1mserver2\u001b[0m - Starting... (first startup may take longer) (tools and prompts will appear when ready)',
+  431 |         );
+  432 |       }
+  433 |     });
+  434 | 
+  435 |     it('should display the extension name for servers from extensions', async () => {
+  436 |       const mockMcpServers = {
+  437 |         server1: { command: 'cmd1', extensionName: 'my-extension' },
+  438 |       };
+  439 |       mockConfig.getMcpServers = vi.fn().mockReturnValue(mockMcpServers);
+  440 | 
+  441 |       const result = await mcpCommand.action!(mockContext, '');
+  442 | 
+  443 |       expect(isMessageAction(result)).toBe(true);
+  444 |       if (isMessageAction(result)) {
+  445 |         const message = result.content;
+  446 |         expect(message).toContain('server1 (from my-extension)');
+  447 |       }
+  448 |     });
+  449 | 
+  450 |     it('should display blocked MCP servers', async () => {
+  451 |       mockConfig.getMcpServers = vi.fn().mockReturnValue({});
+  452 |       const blockedServers = [
+  453 |         { name: 'blocked-server', extensionName: 'my-extension' },
+  454 |       ];
+  455 |       mockConfig.getBlockedMcpServers = vi.fn().mockReturnValue(blockedServers);
+  456 | 
+  457 |       const result = await mcpCommand.action!(mockContext, '');
+  458 | 
+  459 |       expect(isMessageAction(result)).toBe(true);
+  460 |       if (isMessageAction(result)) {
+  461 |         const message = result.content;
+  462 |         expect(message).toContain(
+  463 |           '🔴 \u001b[1mblocked-server (from my-extension)\u001b[0m - Blocked',
+  464 |         );
+  465 |       }
+  466 |     });
+  467 | 
+  468 |     it('should display both active and blocked servers correctly', async () => {
+  469 |       const mockMcpServers = {
+  470 |         server1: { command: 'cmd1', extensionName: 'my-extension' },
+  471 |       };
+  472 |       mockConfig.getMcpServers = vi.fn().mockReturnValue(mockMcpServers);
+  473 |       const blockedServers = [
+  474 |         { name: 'blocked-server', extensionName: 'another-extension' },
+  475 |       ];
+  476 |       mockConfig.getBlockedMcpServers = vi.fn().mockReturnValue(blockedServers);
+  477 | 
+  478 |       const result = await mcpCommand.action!(mockContext, '');
+  479 | 
+  480 |       expect(isMessageAction(result)).toBe(true);
+  481 |       if (isMessageAction(result)) {
+  482 |         const message = result.content;
+  483 |         expect(message).toContain('server1 (from my-extension)');
+  484 |         expect(message).toContain(
+  485 |           '🔴 \u001b[1mblocked-server (from another-extension)\u001b[0m - Blocked',
+  486 |         );
+  487 |       }
+  488 |     });
+  489 |   });
+  490 | 
+  491 |   describe('schema functionality', () => {
+  492 |     it('should display tool schemas when schema argument is used', async () => {
+  493 |       const mockMcpServers = {
+  494 |         server1: {
+  495 |           command: 'cmd1',
+  496 |           description: 'This is a server description',
+  497 |         },
+  498 |       };
+  499 | 
+  500 |       mockConfig.getMcpServers = vi.fn().mockReturnValue(mockMcpServers);
+  501 | 
+  502 |       // Create tools with parameter schemas
+  503 |       const mockCallableTool1: CallableTool = {
+  504 |         callTool: vi.fn(),
+  505 |         tool: vi.fn(),
+  506 |       } as unknown as CallableTool;
+  507 |       const mockCallableTool2: CallableTool = {
+  508 |         callTool: vi.fn(),
+  509 |         tool: vi.fn(),
+  510 |       } as unknown as CallableTool;
+  511 | 
+  512 |       const tool1 = new DiscoveredMCPTool(
+  513 |         mockCallableTool1,
+  514 |         'server1',
+  515 |         'tool1',
+  516 |         'This is tool 1 description',
+  517 |         {
+  518 |           type: Type.OBJECT,
+  519 |           properties: {
+  520 |             param1: { type: Type.STRING, description: 'First parameter' },
+  521 |           },
+  522 |           required: ['param1'],
+  523 |         },
+  524 |         'tool1',
+  525 |       );
+  526 | 
+  527 |       const tool2 = new DiscoveredMCPTool(
+  528 |         mockCallableTool2,
+  529 |         'server1',
+  530 |         'tool2',
+  531 |         'This is tool 2 description',
+  532 |         {
+  533 |           type: Type.OBJECT,
+  534 |           properties: {
+  535 |             param2: { type: Type.NUMBER, description: 'Second parameter' },
+  536 |           },
+  537 |           required: ['param2'],
+  538 |         },
+  539 |         'tool2',
+  540 |       );
+  541 | 
+  542 |       const mockServerTools = [tool1, tool2];
+  543 | 
+  544 |       mockConfig.getToolRegistry = vi.fn().mockResolvedValue({
+  545 |         getAllTools: vi.fn().mockReturnValue(mockServerTools),
+  546 |       });
+  547 | 
+  548 |       const result = await mcpCommand.action!(mockContext, 'schema');
+  549 | 
+  550 |       expect(result).toEqual({
+  551 |         type: 'message',
+  552 |         messageType: 'info',
+  553 |         content: expect.stringContaining('Configured MCP servers:'),
+  554 |       });
+  555 | 
+  556 |       expect(isMessageAction(result)).toBe(true);
+  557 |       if (isMessageAction(result)) {
+  558 |         const message = result.content;
+  559 | 
+  560 |         // Check that server description is included
+  561 |         expect(message).toContain('Ready (2 tools)');
+  562 |         expect(message).toContain('This is a server description');
+  563 | 
+  564 |         // Check that tool descriptions and schemas are included
+  565 |         expect(message).toContain('This is tool 1 description');
+  566 |         expect(message).toContain('Parameters:');
+  567 |         expect(message).toContain('param1');
+  568 |         expect(message).toContain('STRING');
+  569 |         expect(message).toContain('This is tool 2 description');
+  570 |         expect(message).toContain('param2');
+  571 |         expect(message).toContain('NUMBER');
+  572 |       }
+  573 |     });
+  574 | 
+  575 |     it('should handle tools without parameter schemas gracefully', async () => {
+  576 |       const mockMcpServers = {
+  577 |         server1: { command: 'cmd1' },
+  578 |       };
+  579 | 
+  580 |       mockConfig.getMcpServers = vi.fn().mockReturnValue(mockMcpServers);
+  581 | 
+  582 |       // Mock tools without parameter schemas
+  583 |       const mockServerTools = [
+  584 |         createMockMCPTool('tool1', 'server1', 'Tool without schema'),
+  585 |       ];
+  586 | 
+  587 |       mockConfig.getToolRegistry = vi.fn().mockResolvedValue({
+  588 |         getAllTools: vi.fn().mockReturnValue(mockServerTools),
+  589 |       });
+  590 | 
+  591 |       const result = await mcpCommand.action!(mockContext, 'schema');
+  592 | 
+  593 |       expect(result).toEqual({
+  594 |         type: 'message',
+  595 |         messageType: 'info',
+  596 |         content: expect.stringContaining('Configured MCP servers:'),
+  597 |       });
+  598 | 
+  599 |       expect(isMessageAction(result)).toBe(true);
+  600 |       if (isMessageAction(result)) {
+  601 |         const message = result.content;
+  602 |         expect(message).toContain('tool1');
+  603 |         expect(message).toContain('Tool without schema');
+  604 |         // Should not crash when parameterSchema is undefined
+  605 |       }
+  606 |     });
+  607 |   });
+  608 | 
+  609 |   describe('argument parsing', () => {
+  610 |     beforeEach(() => {
+  611 |       const mockMcpServers = {
+  612 |         server1: {
+  613 |           command: 'cmd1',
+  614 |           description: 'Server description',
+  615 |         },
+  616 |       };
+  617 | 
+  618 |       mockConfig.getMcpServers = vi.fn().mockReturnValue(mockMcpServers);
+  619 | 
+  620 |       const mockServerTools = [
+  621 |         createMockMCPTool('tool1', 'server1', 'Test tool'),
+  622 |       ];
+  623 | 
+  624 |       mockConfig.getToolRegistry = vi.fn().mockResolvedValue({
+  625 |         getAllTools: vi.fn().mockReturnValue(mockServerTools),
+  626 |       });
+  627 |     });
+  628 | 
+  629 |     it('should handle "descriptions" as alias for "desc"', async () => {
+  630 |       const result = await mcpCommand.action!(mockContext, 'descriptions');
+  631 | 
+  632 |       expect(isMessageAction(result)).toBe(true);
+  633 |       if (isMessageAction(result)) {
+  634 |         const message = result.content;
+  635 |         expect(message).toContain('Test tool');
+  636 |         expect(message).toContain('Server description');
+  637 |       }
+  638 |     });
+  639 | 
+  640 |     it('should handle "nodescriptions" as alias for "nodesc"', async () => {
+  641 |       const result = await mcpCommand.action!(mockContext, 'nodescriptions');
+  642 | 
+  643 |       expect(isMessageAction(result)).toBe(true);
+  644 |       if (isMessageAction(result)) {
+  645 |         const message = result.content;
+  646 |         expect(message).not.toContain('Test tool');
+  647 |         expect(message).not.toContain('Server description');
+  648 |         expect(message).toContain('\u001b[36mtool1\u001b[0m');
+  649 |       }
+  650 |     });
+  651 | 
+  652 |     it('should handle mixed case arguments', async () => {
+  653 |       const result = await mcpCommand.action!(mockContext, 'DESC');
+  654 | 
+  655 |       expect(isMessageAction(result)).toBe(true);
+  656 |       if (isMessageAction(result)) {
+  657 |         const message = result.content;
+  658 |         expect(message).toContain('Test tool');
+  659 |         expect(message).toContain('Server description');
+  660 |       }
+  661 |     });
+  662 | 
+  663 |     it('should handle multiple arguments - "schema desc"', async () => {
+  664 |       const result = await mcpCommand.action!(mockContext, 'schema desc');
+  665 | 
+  666 |       expect(isMessageAction(result)).toBe(true);
+  667 |       if (isMessageAction(result)) {
+  668 |         const message = result.content;
+  669 |         expect(message).toContain('Test tool');
+  670 |         expect(message).toContain('Server description');
+  671 |         expect(message).toContain('Parameters:');
+  672 |       }
+  673 |     });
+  674 | 
+  675 |     it('should handle multiple arguments - "desc schema"', async () => {
+  676 |       const result = await mcpCommand.action!(mockContext, 'desc schema');
+  677 | 
+  678 |       expect(isMessageAction(result)).toBe(true);
+  679 |       if (isMessageAction(result)) {
+  680 |         const message = result.content;
+  681 |         expect(message).toContain('Test tool');
+  682 |         expect(message).toContain('Server description');
+  683 |         expect(message).toContain('Parameters:');
+  684 |       }
+  685 |     });
+  686 | 
+  687 |     it('should handle "schema" alone showing descriptions', async () => {
+  688 |       const result = await mcpCommand.action!(mockContext, 'schema');
+  689 | 
+  690 |       expect(isMessageAction(result)).toBe(true);
+  691 |       if (isMessageAction(result)) {
+  692 |         const message = result.content;
+  693 |         expect(message).toContain('Test tool');
+  694 |         expect(message).toContain('Server description');
+  695 |         expect(message).toContain('Parameters:');
+  696 |       }
+  697 |     });
+  698 | 
+  699 |     it('should handle "nodesc" overriding "schema" - "schema nodesc"', async () => {
+  700 |       const result = await mcpCommand.action!(mockContext, 'schema nodesc');
+  701 | 
+  702 |       expect(isMessageAction(result)).toBe(true);
+  703 |       if (isMessageAction(result)) {
+  704 |         const message = result.content;
+  705 |         expect(message).not.toContain('Test tool');
+  706 |         expect(message).not.toContain('Server description');
+  707 |         expect(message).toContain('Parameters:'); // Schema should still show
+  708 |         expect(message).toContain('\u001b[36mtool1\u001b[0m');
+  709 |       }
+  710 |     });
+  711 | 
+  712 |     it('should handle "nodesc" overriding "desc" - "desc nodesc"', async () => {
+  713 |       const result = await mcpCommand.action!(mockContext, 'desc nodesc');
+  714 | 
+  715 |       expect(isMessageAction(result)).toBe(true);
+  716 |       if (isMessageAction(result)) {
+  717 |         const message = result.content;
+  718 |         expect(message).not.toContain('Test tool');
+  719 |         expect(message).not.toContain('Server description');
+  720 |         expect(message).not.toContain('Parameters:');
+  721 |         expect(message).toContain('\u001b[36mtool1\u001b[0m');
+  722 |       }
+  723 |     });
+  724 | 
+  725 |     it('should handle "nodesc" overriding both "desc" and "schema" - "desc schema nodesc"', async () => {
+  726 |       const result = await mcpCommand.action!(
+  727 |         mockContext,
+  728 |         'desc schema nodesc',
+  729 |       );
+  730 | 
+  731 |       expect(isMessageAction(result)).toBe(true);
+  732 |       if (isMessageAction(result)) {
+  733 |         const message = result.content;
+  734 |         expect(message).not.toContain('Test tool');
+  735 |         expect(message).not.toContain('Server description');
+  736 |         expect(message).toContain('Parameters:'); // Schema should still show
+  737 |         expect(message).toContain('\u001b[36mtool1\u001b[0m');
+  738 |       }
+  739 |     });
+  740 | 
+  741 |     it('should handle extra whitespace in arguments', async () => {
+  742 |       const result = await mcpCommand.action!(mockContext, '  desc   schema  ');
+  743 | 
+  744 |       expect(isMessageAction(result)).toBe(true);
+  745 |       if (isMessageAction(result)) {
+  746 |         const message = result.content;
+  747 |         expect(message).toContain('Test tool');
+  748 |         expect(message).toContain('Server description');
+  749 |         expect(message).toContain('Parameters:');
+  750 |       }
+  751 |     });
+  752 | 
+  753 |     it('should handle empty arguments gracefully', async () => {
+  754 |       const result = await mcpCommand.action!(mockContext, '');
+  755 | 
+  756 |       expect(isMessageAction(result)).toBe(true);
+  757 |       if (isMessageAction(result)) {
+  758 |         const message = result.content;
+  759 |         expect(message).not.toContain('Test tool');
+  760 |         expect(message).not.toContain('Server description');
+  761 |         expect(message).not.toContain('Parameters:');
+  762 |         expect(message).toContain('\u001b[36mtool1\u001b[0m');
+  763 |       }
+  764 |     });
+  765 | 
+  766 |     it('should handle unknown arguments gracefully', async () => {
+  767 |       const result = await mcpCommand.action!(mockContext, 'unknown arg');
+  768 | 
+  769 |       expect(isMessageAction(result)).toBe(true);
+  770 |       if (isMessageAction(result)) {
+  771 |         const message = result.content;
+  772 |         expect(message).not.toContain('Test tool');
+  773 |         expect(message).not.toContain('Server description');
+  774 |         expect(message).not.toContain('Parameters:');
+  775 |         expect(message).toContain('\u001b[36mtool1\u001b[0m');
+  776 |       }
+  777 |     });
+  778 |   });
+  779 | 
+  780 |   describe('edge cases', () => {
+  781 |     it('should handle empty server names gracefully', async () => {
+  782 |       const mockMcpServers = {
+  783 |         '': { command: 'cmd1' }, // Empty server name
+  784 |       };
+  785 | 
+  786 |       mockConfig.getMcpServers = vi.fn().mockReturnValue(mockMcpServers);
+  787 |       mockConfig.getToolRegistry = vi.fn().mockResolvedValue({
+  788 |         getAllTools: vi.fn().mockReturnValue([]),
+  789 |       });
+  790 | 
+  791 |       const result = await mcpCommand.action!(mockContext, '');
+  792 | 
+  793 |       expect(result).toEqual({
+  794 |         type: 'message',
+  795 |         messageType: 'info',
+  796 |         content: expect.stringContaining('Configured MCP servers:'),
+  797 |       });
+  798 |     });
+  799 | 
+  800 |     it('should handle servers with special characters in names', async () => {
+  801 |       const mockMcpServers = {
+  802 |         'server-with-dashes': { command: 'cmd1' },
+  803 |         server_with_underscores: { command: 'cmd2' },
+  804 |         'server.with.dots': { command: 'cmd3' },
+  805 |       };
+  806 | 
+  807 |       mockConfig.getMcpServers = vi.fn().mockReturnValue(mockMcpServers);
+  808 |       mockConfig.getToolRegistry = vi.fn().mockResolvedValue({
+  809 |         getAllTools: vi.fn().mockReturnValue([]),
+  810 |       });
+  811 | 
+  812 |       const result = await mcpCommand.action!(mockContext, '');
+  813 | 
+  814 |       expect(isMessageAction(result)).toBe(true);
+  815 |       if (isMessageAction(result)) {
+  816 |         const message = result.content;
+  817 |         expect(message).toContain('server-with-dashes');
+  818 |         expect(message).toContain('server_with_underscores');
+  819 |         expect(message).toContain('server.with.dots');
+  820 |       }
+  821 |     });
+  822 |   });
+  823 | 
+  824 |   describe('auth subcommand', () => {
+  825 |     beforeEach(() => {
+  826 |       vi.clearAllMocks();
+  827 |     });
+  828 | 
+  829 |     it('should list OAuth-enabled servers when no server name is provided', async () => {
+  830 |       const context = createMockCommandContext({
+  831 |         services: {
+  832 |           config: {
+  833 |             getMcpServers: vi.fn().mockReturnValue({
+  834 |               'oauth-server': { oauth: { enabled: true } },
+  835 |               'regular-server': {},
+  836 |               'another-oauth': { oauth: { enabled: true } },
+  837 |             }),
+  838 |           },
+  839 |         },
+  840 |       });
+  841 | 
+  842 |       const authCommand = mcpCommand.subCommands?.find(
+  843 |         (cmd) => cmd.name === 'auth',
+  844 |       );
+  845 |       expect(authCommand).toBeDefined();
+  846 | 
+  847 |       const result = await authCommand!.action!(context, '');
+  848 |       expect(isMessageAction(result)).toBe(true);
+  849 |       if (isMessageAction(result)) {
+  850 |         expect(result.messageType).toBe('info');
+  851 |         expect(result.content).toContain('oauth-server');
+  852 |         expect(result.content).toContain('another-oauth');
+  853 |         expect(result.content).not.toContain('regular-server');
+  854 |         expect(result.content).toContain('/mcp auth <server-name>');
+  855 |       }
+  856 |     });
+  857 | 
+  858 |     it('should show message when no OAuth servers are configured', async () => {
+  859 |       const context = createMockCommandContext({
+  860 |         services: {
+  861 |           config: {
+  862 |             getMcpServers: vi.fn().mockReturnValue({
+  863 |               'regular-server': {},
+  864 |             }),
+  865 |           },
+  866 |         },
+  867 |       });
+  868 | 
+  869 |       const authCommand = mcpCommand.subCommands?.find(
+  870 |         (cmd) => cmd.name === 'auth',
+  871 |       );
+  872 |       const result = await authCommand!.action!(context, '');
+  873 | 
+  874 |       expect(isMessageAction(result)).toBe(true);
+  875 |       if (isMessageAction(result)) {
+  876 |         expect(result.messageType).toBe('info');
+  877 |         expect(result.content).toBe(
+  878 |           'No MCP servers configured with OAuth authentication.',
+  879 |         );
+  880 |       }
+  881 |     });
+  882 | 
+  883 |     it('should authenticate with a specific server', async () => {
+  884 |       const mockToolRegistry = {
+  885 |         discoverToolsForServer: vi.fn(),
+  886 |       };
+  887 |       const mockGeminiClient = {
+  888 |         setTools: vi.fn(),
+  889 |       };
+  890 | 
+  891 |       const context = createMockCommandContext({
+  892 |         services: {
+  893 |           config: {
+  894 |             getMcpServers: vi.fn().mockReturnValue({
+  895 |               'test-server': {
+  896 |                 url: 'http://localhost:3000',
+  897 |                 oauth: { enabled: true },
+  898 |               },
+  899 |             }),
+  900 |             getToolRegistry: vi.fn().mockResolvedValue(mockToolRegistry),
+  901 |             getGeminiClient: vi.fn().mockReturnValue(mockGeminiClient),
+  902 |           },
+  903 |         },
+  904 |       });
+  905 | 
+  906 |       const { MCPOAuthProvider } = await import('@google/gemini-cli-core');
+  907 | 
+  908 |       const authCommand = mcpCommand.subCommands?.find(
+  909 |         (cmd) => cmd.name === 'auth',
+  910 |       );
+  911 |       const result = await authCommand!.action!(context, 'test-server');
+  912 | 
+  913 |       expect(MCPOAuthProvider.authenticate).toHaveBeenCalledWith(
+  914 |         'test-server',
+  915 |         { enabled: true },
+  916 |         'http://localhost:3000',
+  917 |       );
+  918 |       expect(mockToolRegistry.discoverToolsForServer).toHaveBeenCalledWith(
+  919 |         'test-server',
+  920 |       );
+  921 |       expect(mockGeminiClient.setTools).toHaveBeenCalled();
+  922 | 
+  923 |       expect(isMessageAction(result)).toBe(true);
+  924 |       if (isMessageAction(result)) {
+  925 |         expect(result.messageType).toBe('info');
+  926 |         expect(result.content).toContain('Successfully authenticated');
+  927 |       }
+  928 |     });
+  929 | 
+  930 |     it('should handle authentication errors', async () => {
+  931 |       const context = createMockCommandContext({
+  932 |         services: {
+  933 |           config: {
+  934 |             getMcpServers: vi.fn().mockReturnValue({
+  935 |               'test-server': { oauth: { enabled: true } },
+  936 |             }),
+  937 |           },
+  938 |         },
+  939 |       });
+  940 | 
+  941 |       const { MCPOAuthProvider } = await import('@google/gemini-cli-core');
+  942 |       (
+  943 |         MCPOAuthProvider.authenticate as ReturnType<typeof vi.fn>
+  944 |       ).mockRejectedValue(new Error('Auth failed'));
+  945 | 
+  946 |       const authCommand = mcpCommand.subCommands?.find(
+  947 |         (cmd) => cmd.name === 'auth',
+  948 |       );
+  949 |       const result = await authCommand!.action!(context, 'test-server');
+  950 | 
+  951 |       expect(isMessageAction(result)).toBe(true);
+  952 |       if (isMessageAction(result)) {
+  953 |         expect(result.messageType).toBe('error');
+  954 |         expect(result.content).toContain('Failed to authenticate');
+  955 |         expect(result.content).toContain('Auth failed');
+  956 |       }
+  957 |     });
+  958 | 
+  959 |     it('should handle non-existent server', async () => {
+  960 |       const context = createMockCommandContext({
+  961 |         services: {
+  962 |           config: {
+  963 |             getMcpServers: vi.fn().mockReturnValue({
+  964 |               'existing-server': {},
+  965 |             }),
+  966 |           },
+  967 |         },
+  968 |       });
+  969 | 
+  970 |       const authCommand = mcpCommand.subCommands?.find(
+  971 |         (cmd) => cmd.name === 'auth',
+  972 |       );
+  973 |       const result = await authCommand!.action!(context, 'non-existent');
+  974 | 
+  975 |       expect(isMessageAction(result)).toBe(true);
+  976 |       if (isMessageAction(result)) {
+  977 |         expect(result.messageType).toBe('error');
+  978 |         expect(result.content).toContain("MCP server 'non-existent' not found");
+  979 |       }
+  980 |     });
+  981 |   });
+  982 | 
+  983 |   describe('refresh subcommand', () => {
+  984 |     it('should refresh the list of tools and display the status', async () => {
+  985 |       const mockToolRegistry = {
+  986 |         discoverMcpTools: vi.fn(),
+  987 |         getAllTools: vi.fn().mockReturnValue([]),
+  988 |       };
+  989 |       const mockGeminiClient = {
+  990 |         setTools: vi.fn(),
+  991 |       };
+  992 | 
+  993 |       const context = createMockCommandContext({
+  994 |         services: {
+  995 |           config: {
+  996 |             getMcpServers: vi.fn().mockReturnValue({ server1: {} }),
+  997 |             getBlockedMcpServers: vi.fn().mockReturnValue([]),
+  998 |             getToolRegistry: vi.fn().mockResolvedValue(mockToolRegistry),
+  999 |             getGeminiClient: vi.fn().mockReturnValue(mockGeminiClient),
+ 1000 |           },
+ 1001 |         },
+ 1002 |       });
+ 1003 | 
+ 1004 |       const refreshCommand = mcpCommand.subCommands?.find(
+ 1005 |         (cmd) => cmd.name === 'refresh',
+ 1006 |       );
+ 1007 |       expect(refreshCommand).toBeDefined();
+ 1008 | 
+ 1009 |       const result = await refreshCommand!.action!(context, '');
+ 1010 | 
+ 1011 |       expect(context.ui.addItem).toHaveBeenCalledWith(
+ 1012 |         {
+ 1013 |           type: 'info',
+ 1014 |           text: 'Refreshing MCP servers and tools...',
+ 1015 |         },
+ 1016 |         expect.any(Number),
+ 1017 |       );
+ 1018 |       expect(mockToolRegistry.discoverMcpTools).toHaveBeenCalled();
+ 1019 |       expect(mockGeminiClient.setTools).toHaveBeenCalled();
+ 1020 | 
+ 1021 |       expect(isMessageAction(result)).toBe(true);
+ 1022 |       if (isMessageAction(result)) {
+ 1023 |         expect(result.messageType).toBe('info');
+ 1024 |         expect(result.content).toContain('Configured MCP servers:');
+ 1025 |       }
+ 1026 |     });
+ 1027 | 
+ 1028 |     it('should show an error if config is not available', async () => {
+ 1029 |       const contextWithoutConfig = createMockCommandContext({
+ 1030 |         services: {
+ 1031 |           config: null,
+ 1032 |         },
+ 1033 |       });
+ 1034 | 
+ 1035 |       const refreshCommand = mcpCommand.subCommands?.find(
+ 1036 |         (cmd) => cmd.name === 'refresh',
+ 1037 |       );
+ 1038 |       const result = await refreshCommand!.action!(contextWithoutConfig, '');
+ 1039 | 
+ 1040 |       expect(result).toEqual({
+ 1041 |         type: 'message',
+ 1042 |         messageType: 'error',
+ 1043 |         content: 'Config not loaded.',
+ 1044 |       });
+ 1045 |     });
+ 1046 | 
+ 1047 |     it('should show an error if tool registry is not available', async () => {
+ 1048 |       mockConfig.getToolRegistry = vi.fn().mockResolvedValue(undefined);
+ 1049 | 
+ 1050 |       const refreshCommand = mcpCommand.subCommands?.find(
+ 1051 |         (cmd) => cmd.name === 'refresh',
+ 1052 |       );
+ 1053 |       const result = await refreshCommand!.action!(mockContext, '');
+ 1054 | 
+ 1055 |       expect(result).toEqual({
+ 1056 |         type: 'message',
+ 1057 |         messageType: 'error',
+ 1058 |         content: 'Could not retrieve tool registry.',
+ 1059 |       });
+ 1060 |     });
+ 1061 |   });
+ 1062 | });
+```
+
+### File: `packages/cli/src/ui/commands/mcpCommand.ts` (at 77ea28a23402)
+```
+    1 | /**
+    2 |  * @license
+    3 |  * Copyright 2025 Google LLC
+    4 |  * SPDX-License-Identifier: Apache-2.0
+    5 |  */
+    6 | 
+    7 | import {
+    8 |   SlashCommand,
+    9 |   SlashCommandActionReturn,
+   10 |   CommandContext,
+   11 |   CommandKind,
+   12 |   MessageActionReturn,
+   13 | } from './types.js';
+   14 | import {
+   15 |   DiscoveredMCPPrompt,
+   16 |   DiscoveredMCPTool,
+   17 |   getMCPDiscoveryState,
+   18 |   getMCPServerPrompts,
+   19 |   getMCPServerStatus,
+   20 |   MCPDiscoveryState,
+   21 |   MCPServerStatus,
+   22 |   mcpServerRequiresOAuth,
+   23 |   getErrorMessage,
+   24 | } from '@google/gemini-cli-core';
+   25 | import open from 'open';
+   26 | 
+   27 | const COLOR_GREEN = '\u001b[32m';
+   28 | const COLOR_YELLOW = '\u001b[33m';
+   29 | const COLOR_RED = '\u001b[31m';
+   30 | const COLOR_CYAN = '\u001b[36m';
+   31 | const COLOR_GREY = '\u001b[90m';
+   32 | const RESET_COLOR = '\u001b[0m';
+   33 | 
+   34 | const getMcpStatus = async (
+   35 |   context: CommandContext,
+   36 |   showDescriptions: boolean,
+   37 |   showSchema: boolean,
+   38 |   showTips: boolean = false,
+   39 | ): Promise<SlashCommandActionReturn> => {
+   40 |   const { config } = context.services;
+   41 |   if (!config) {
+   42 |     return {
+   43 |       type: 'message',
+   44 |       messageType: 'error',
+   45 |       content: 'Config not loaded.',
+   46 |     };
+   47 |   }
+   48 | 
+   49 |   const toolRegistry = await config.getToolRegistry();
+   50 |   if (!toolRegistry) {
+   51 |     return {
+   52 |       type: 'message',
+   53 |       messageType: 'error',
+   54 |       content: 'Could not retrieve tool registry.',
+   55 |     };
+   56 |   }
+   57 | 
+   58 |   const mcpServers = config.getMcpServers() || {};
+   59 |   const serverNames = Object.keys(mcpServers);
+   60 |   const blockedMcpServers = config.getBlockedMcpServers() || [];
+   61 | 
+   62 |   if (serverNames.length === 0 && blockedMcpServers.length === 0) {
+   63 |     const docsUrl = 'https://goo.gle/gemini-cli-docs-mcp';
+   64 |     if (process.env.SANDBOX && process.env.SANDBOX !== 'sandbox-exec') {
+   65 |       return {
+   66 |         type: 'message',
+   67 |         messageType: 'info',
+   68 |         content: `No MCP servers configured. Please open the following URL in your browser to view documentation:\n${docsUrl}`,
+   69 |       };
+   70 |     } else {
+   71 |       // Open the URL in the browser
+   72 |       await open(docsUrl);
+   73 |       return {
+   74 |         type: 'message',
+   75 |         messageType: 'info',
+   76 |         content: `No MCP servers configured. Opening documentation in your browser: ${docsUrl}`,
+   77 |       };
+   78 |     }
+   79 |   }
+   80 | 
+   81 |   // Check if any servers are still connecting
+   82 |   const connectingServers = serverNames.filter(
+   83 |     (name) => getMCPServerStatus(name) === MCPServerStatus.CONNECTING,
+   84 |   );
+   85 |   const discoveryState = getMCPDiscoveryState();
+   86 | 
+   87 |   let message = '';
+   88 | 
+   89 |   // Add overall discovery status message if needed
+   90 |   if (
+   91 |     discoveryState === MCPDiscoveryState.IN_PROGRESS ||
+   92 |     connectingServers.length > 0
+   93 |   ) {
+   94 |     message += `${COLOR_YELLOW}⏳ MCP servers are starting up (${connectingServers.length} initializing)...${RESET_COLOR}\n`;
+   95 |     message += `${COLOR_CYAN}Note: First startup may take longer. Tool availability will update automatically.${RESET_COLOR}\n\n`;
+   96 |   }
+   97 | 
+   98 |   message += 'Configured MCP servers:\n\n';
+   99 | 
+  100 |   const allTools = toolRegistry.getAllTools();
+  101 |   for (const serverName of serverNames) {
+  102 |     const serverTools = allTools.filter(
+  103 |       (tool) =>
+  104 |         tool instanceof DiscoveredMCPTool && tool.serverName === serverName,
+  105 |     ) as DiscoveredMCPTool[];
+  106 |     const serverPrompts = getMCPServerPrompts(serverName) || [];
+  107 | 
+  108 |     const status = getMCPServerStatus(serverName);
+  109 | 
+  110 |     // Add status indicator with descriptive text
+  111 |     let statusIndicator = '';
+  112 |     let statusText = '';
+  113 |     switch (status) {
+  114 |       case MCPServerStatus.CONNECTED:
+  115 |         statusIndicator = '🟢';
+  116 |         statusText = 'Ready';
+  117 |         break;
+  118 |       case MCPServerStatus.CONNECTING:
+  119 |         statusIndicator = '🔄';
+  120 |         statusText = 'Starting... (first startup may take longer)';
+  121 |         break;
+  122 |       case MCPServerStatus.DISCONNECTED:
+  123 |       default:
+  124 |         statusIndicator = '🔴';
+  125 |         statusText = 'Disconnected';
+  126 |         break;
+  127 |     }
+  128 | 
+  129 |     // Get server description if available
+  130 |     const server = mcpServers[serverName];
+  131 |     let serverDisplayName = serverName;
+  132 |     if (server.extensionName) {
+  133 |       serverDisplayName += ` (from ${server.extensionName})`;
+  134 |     }
+  135 | 
+  136 |     // Format server header with bold formatting and status
+  137 |     message += `${statusIndicator} \u001b[1m${serverDisplayName}\u001b[0m - ${statusText}`;
+  138 | 
+  139 |     let needsAuthHint = mcpServerRequiresOAuth.get(serverName) || false;
+  140 |     // Add OAuth status if applicable
+  141 |     if (server?.oauth?.enabled) {
+  142 |       needsAuthHint = true;
+  143 |       try {
+  144 |         const { MCPOAuthTokenStorage } = await import(
+  145 |           '@google/gemini-cli-core'
+  146 |         );
+  147 |         const hasToken = await MCPOAuthTokenStorage.getToken(serverName);
+  148 |         if (hasToken) {
+  149 |           const isExpired = MCPOAuthTokenStorage.isTokenExpired(hasToken.token);
+  150 |           if (isExpired) {
+  151 |             message += ` ${COLOR_YELLOW}(OAuth token expired)${RESET_COLOR}`;
+  152 |           } else {
+  153 |             message += ` ${COLOR_GREEN}(OAuth authenticated)${RESET_COLOR}`;
+  154 |             needsAuthHint = false;
+  155 |           }
+  156 |         } else {
+  157 |           message += ` ${COLOR_RED}(OAuth not authenticated)${RESET_COLOR}`;
+  158 |         }
+  159 |       } catch (_err) {
+  160 |         // If we can't check OAuth status, just continue
+  161 |       }
+  162 |     }
+  163 | 
+  164 |     // Add tool count with conditional messaging
+  165 |     if (status === MCPServerStatus.CONNECTED) {
+  166 |       const parts = [];
+  167 |       if (serverTools.length > 0) {
+  168 |         parts.push(
+  169 |           `${serverTools.length} ${serverTools.length === 1 ? 'tool' : 'tools'}`,
+  170 |         );
+  171 |       }
+  172 |       if (serverPrompts.length > 0) {
+  173 |         parts.push(
+  174 |           `${serverPrompts.length} ${
+  175 |             serverPrompts.length === 1 ? 'prompt' : 'prompts'
+  176 |           }`,
+  177 |         );
+  178 |       }
+  179 |       if (parts.length > 0) {
+  180 |         message += ` (${parts.join(', ')})`;
+  181 |       } else {
+  182 |         message += ` (0 tools)`;
+  183 |       }
+  184 |     } else if (status === MCPServerStatus.CONNECTING) {
+  185 |       message += ` (tools and prompts will appear when ready)`;
+  186 |     } else {
+  187 |       message += ` (${serverTools.length} tools cached)`;
+  188 |     }
+  189 | 
+  190 |     // Add server description with proper handling of multi-line descriptions
+  191 |     if (showDescriptions && server?.description) {
+  192 |       const descLines = server.description.trim().split('\n');
+  193 |       if (descLines) {
+  194 |         message += ':\n';
+  195 |         for (const descLine of descLines) {
+  196 |           message += `    ${COLOR_GREEN}${descLine}${RESET_COLOR}\n`;
+  197 |         }
+  198 |       } else {
+  199 |         message += '\n';
+  200 |       }
+  201 |     } else {
+  202 |       message += '\n';
+  203 |     }
+  204 | 
+  205 |     // Reset formatting after server entry
+  206 |     message += RESET_COLOR;
+  207 | 
+  208 |     if (serverTools.length > 0) {
+  209 |       message += `  ${COLOR_CYAN}Tools:${RESET_COLOR}\n`;
+  210 |       serverTools.forEach((tool) => {
+  211 |         if (showDescriptions && tool.description) {
+  212 |           // Format tool name in cyan using simple ANSI cyan color
+  213 |           message += `  - ${COLOR_CYAN}${tool.name}${RESET_COLOR}`;
+  214 | 
+  215 |           // Handle multi-line descriptions by properly indenting and preserving formatting
+  216 |           const descLines = tool.description.trim().split('\n');
+  217 |           if (descLines) {
+  218 |             message += ':\n';
+  219 |             for (const descLine of descLines) {
+  220 |               message += `      ${COLOR_GREEN}${descLine}${RESET_COLOR}\n`;
+  221 |             }
+  222 |           } else {
+  223 |             message += '\n';
+  224 |           }
+  225 |           // Reset is handled inline with each line now
+  226 |         } else {
+  227 |           // Use cyan color for the tool name even when not showing descriptions
+  228 |           message += `  - ${COLOR_CYAN}${tool.name}${RESET_COLOR}\n`;
+  229 |         }
+  230 |         const parameters =
+  231 |           tool.schema.parametersJsonSchema ?? tool.schema.parameters;
+  232 |         if (showSchema && parameters) {
+  233 |           // Prefix the parameters in cyan
+  234 |           message += `    ${COLOR_CYAN}Parameters:${RESET_COLOR}\n`;
+  235 | 
+  236 |           const paramsLines = JSON.stringify(parameters, null, 2)
+  237 |             .trim()
+  238 |             .split('\n');
+  239 |           if (paramsLines) {
+  240 |             for (const paramsLine of paramsLines) {
+  241 |               message += `      ${COLOR_GREEN}${paramsLine}${RESET_COLOR}\n`;
+  242 |             }
+  243 |           }
+  244 |         }
+  245 |       });
+  246 |     }
+  247 |     if (serverPrompts.length > 0) {
+  248 |       if (serverTools.length > 0) {
+  249 |         message += '\n';
+  250 |       }
+  251 |       message += `  ${COLOR_CYAN}Prompts:${RESET_COLOR}\n`;
+  252 |       serverPrompts.forEach((prompt: DiscoveredMCPPrompt) => {
+  253 |         if (showDescriptions && prompt.description) {
+  254 |           message += `  - ${COLOR_CYAN}${prompt.name}${RESET_COLOR}`;
+  255 |           const descLines = prompt.description.trim().split('\n');
+  256 |           if (descLines) {
+  257 |             message += ':\n';
+  258 |             for (const descLine of descLines) {
+  259 |               message += `      ${COLOR_GREEN}${descLine}${RESET_COLOR}\n`;
+  260 |             }
+  261 |           } else {
+  262 |             message += '\n';
+  263 |           }
+  264 |         } else {
+  265 |           message += `  - ${COLOR_CYAN}${prompt.name}${RESET_COLOR}\n`;
+  266 |         }
+  267 |       });
+  268 |     }
+  269 | 
+  270 |     if (serverTools.length === 0 && serverPrompts.length === 0) {
+  271 |       message += '  No tools or prompts available\n';
+  272 |     } else if (serverTools.length === 0) {
+  273 |       message += '  No tools available';
+  274 |       if (status === MCPServerStatus.DISCONNECTED && needsAuthHint) {
+  275 |         message += ` ${COLOR_GREY}(type: "/mcp auth ${serverName}" to authenticate this server)${RESET_COLOR}`;
+  276 |       }
+  277 |       message += '\n';
+  278 |     } else if (status === MCPServerStatus.DISCONNECTED && needsAuthHint) {
+  279 |       // This case is for when serverTools.length > 0
+  280 |       message += `  ${COLOR_GREY}(type: "/mcp auth ${serverName}" to authenticate this server)${RESET_COLOR}\n`;
+  281 |     }
+  282 |     message += '\n';
+  283 |   }
+  284 | 
+  285 |   for (const server of blockedMcpServers) {
+  286 |     let serverDisplayName = server.name;
+  287 |     if (server.extensionName) {
+  288 |       serverDisplayName += ` (from ${server.extensionName})`;
+  289 |     }
+  290 |     message += `🔴 \u001b[1m${serverDisplayName}\u001b[0m - Blocked\n\n`;
+  291 |   }
+  292 | 
+  293 |   // Add helpful tips when no arguments are provided
+  294 |   if (showTips) {
+  295 |     message += '\n';
+  296 |     message += `${COLOR_CYAN}💡 Tips:${RESET_COLOR}\n`;
+  297 |     message += `  • Use ${COLOR_CYAN}/mcp desc${RESET_COLOR} to show server and tool descriptions\n`;
+  298 |     message += `  • Use ${COLOR_CYAN}/mcp schema${RESET_COLOR} to show tool parameter schemas\n`;
+  299 |     message += `  • Use ${COLOR_CYAN}/mcp nodesc${RESET_COLOR} to hide descriptions\n`;
+  300 |     message += `  • Use ${COLOR_CYAN}/mcp auth <server-name>${RESET_COLOR} to authenticate with OAuth-enabled servers\n`;
+  301 |     message += `  • Press ${COLOR_CYAN}Ctrl+T${RESET_COLOR} to toggle tool descriptions on/off\n`;
+  302 |     message += '\n';
+  303 |   }
+  304 | 
+  305 |   // Make sure to reset any ANSI formatting at the end to prevent it from affecting the terminal
+  306 |   message += RESET_COLOR;
+  307 | 
+  308 |   return {
+  309 |     type: 'message',
+  310 |     messageType: 'info',
+  311 |     content: message,
+  312 |   };
+  313 | };
+  314 | 
+  315 | const authCommand: SlashCommand = {
+  316 |   name: 'auth',
+  317 |   description: 'Authenticate with an OAuth-enabled MCP server',
+  318 |   kind: CommandKind.BUILT_IN,
+  319 |   action: async (
+  320 |     context: CommandContext,
+  321 |     args: string,
+  322 |   ): Promise<MessageActionReturn> => {
+  323 |     const serverName = args.trim();
+  324 |     const { config } = context.services;
+  325 | 
+  326 |     if (!config) {
+  327 |       return {
+  328 |         type: 'message',
+  329 |         messageType: 'error',
+  330 |         content: 'Config not loaded.',
+  331 |       };
+  332 |     }
+  333 | 
+  334 |     const mcpServers = config.getMcpServers() || {};
+  335 | 
+  336 |     if (!serverName) {
+  337 |       // List servers that support OAuth
+  338 |       const oauthServers = Object.entries(mcpServers)
+  339 |         .filter(([_, server]) => server.oauth?.enabled)
+  340 |         .map(([name, _]) => name);
+  341 | 
+  342 |       if (oauthServers.length === 0) {
+  343 |         return {
+  344 |           type: 'message',
+  345 |           messageType: 'info',
+  346 |           content: 'No MCP servers configured with OAuth authentication.',
+  347 |         };
+  348 |       }
+  349 | 
+  350 |       return {
+  351 |         type: 'message',
+  352 |         messageType: 'info',
+  353 |         content: `MCP servers with OAuth authentication:\n${oauthServers.map((s) => `  - ${s}`).join('\n')}\n\nUse /mcp auth <server-name> to authenticate.`,
+  354 |       };
+  355 |     }
+  356 | 
+  357 |     const server = mcpServers[serverName];
+  358 |     if (!server) {
+  359 |       return {
+  360 |         type: 'message',
+  361 |         messageType: 'error',
+  362 |         content: `MCP server '${serverName}' not found.`,
+  363 |       };
+  364 |     }
+  365 | 
+  366 |     // Always attempt OAuth authentication, even if not explicitly configured
+  367 |     // The authentication process will discover OAuth requirements automatically
+  368 | 
+  369 |     try {
+  370 |       context.ui.addItem(
+  371 |         {
+  372 |           type: 'info',
+  373 |           text: `Starting OAuth authentication for MCP server '${serverName}'...`,
+  374 |         },
+  375 |         Date.now(),
+  376 |       );
+  377 | 
+  378 |       // Import dynamically to avoid circular dependencies
+  379 |       const { MCPOAuthProvider } = await import('@google/gemini-cli-core');
+  380 | 
+  381 |       // Create OAuth config for authentication (will be discovered automatically)
+  382 |       const oauthConfig = server.oauth || {
+  383 |         authorizationUrl: '', // Will be discovered automatically
+  384 |         tokenUrl: '', // Will be discovered automatically
+  385 |       };
+  386 | 
+  387 |       // Pass the MCP server URL for OAuth discovery
+  388 |       const mcpServerUrl = server.httpUrl || server.url;
+  389 |       await MCPOAuthProvider.authenticate(
+  390 |         serverName,
+  391 |         oauthConfig,
+  392 |         mcpServerUrl,
+  393 |       );
+  394 | 
+  395 |       context.ui.addItem(
+  396 |         {
+  397 |           type: 'info',
+  398 |           text: `✅ Successfully authenticated with MCP server '${serverName}'!`,
+  399 |         },
+  400 |         Date.now(),
+  401 |       );
+  402 | 
+  403 |       // Trigger tool re-discovery to pick up authenticated server
+  404 |       const toolRegistry = await config.getToolRegistry();
+  405 |       if (toolRegistry) {
+  406 |         context.ui.addItem(
+  407 |           {
+  408 |             type: 'info',
+  409 |             text: `Re-discovering tools from '${serverName}'...`,
+  410 |           },
+  411 |           Date.now(),
+  412 |         );
+  413 |         await toolRegistry.discoverToolsForServer(serverName);
+  414 |       }
+  415 |       // Update the client with the new tools
+  416 |       const geminiClient = config.getGeminiClient();
+  417 |       if (geminiClient) {
+  418 |         await geminiClient.setTools();
+  419 |       }
+  420 | 
+  421 |       return {
+  422 |         type: 'message',
+  423 |         messageType: 'info',
+  424 |         content: `Successfully authenticated and refreshed tools for '${serverName}'.`,
+  425 |       };
+  426 |     } catch (error) {
+  427 |       return {
+  428 |         type: 'message',
+  429 |         messageType: 'error',
+  430 |         content: `Failed to authenticate with MCP server '${serverName}': ${getErrorMessage(error)}`,
+  431 |       };
+  432 |     }
+  433 |   },
+  434 |   completion: async (context: CommandContext, partialArg: string) => {
+  435 |     const { config } = context.services;
+  436 |     if (!config) return [];
+  437 | 
+  438 |     const mcpServers = config.getMcpServers() || {};
+  439 |     return Object.keys(mcpServers).filter((name) =>
+  440 |       name.startsWith(partialArg),
+  441 |     );
+  442 |   },
+  443 | };
+  444 | 
+  445 | const listCommand: SlashCommand = {
+  446 |   name: 'list',
+  447 |   description: 'List configured MCP servers and tools',
+  448 |   kind: CommandKind.BUILT_IN,
+  449 |   action: async (context: CommandContext, args: string) => {
+  450 |     const lowerCaseArgs = args.toLowerCase().split(/\s+/).filter(Boolean);
+  451 | 
+  452 |     const hasDesc =
+  453 |       lowerCaseArgs.includes('desc') || lowerCaseArgs.includes('descriptions');
+  454 |     const hasNodesc =
+  455 |       lowerCaseArgs.includes('nodesc') ||
+  456 |       lowerCaseArgs.includes('nodescriptions');
+  457 |     const showSchema = lowerCaseArgs.includes('schema');
+  458 | 
+  459 |     // Show descriptions if `desc` or `schema` is present,
+  460 |     // but `nodesc` takes precedence and disables them.
+  461 |     const showDescriptions = !hasNodesc && (hasDesc || showSchema);
+  462 | 
+  463 |     // Show tips only when no arguments are provided
+  464 |     const showTips = lowerCaseArgs.length === 0;
+  465 | 
+  466 |     return getMcpStatus(context, showDescriptions, showSchema, showTips);
+  467 |   },
+  468 | };
+  469 | 
+  470 | const refreshCommand: SlashCommand = {
+  471 |   name: 'refresh',
+  472 |   description: 'Refresh the list of MCP servers and tools',
+  473 |   kind: CommandKind.BUILT_IN,
+  474 |   action: async (
+  475 |     context: CommandContext,
+  476 |   ): Promise<SlashCommandActionReturn> => {
+  477 |     const { config } = context.services;
+  478 |     if (!config) {
+  479 |       return {
+  480 |         type: 'message',
+  481 |         messageType: 'error',
+  482 |         content: 'Config not loaded.',
+  483 |       };
+  484 |     }
+  485 | 
+  486 |     const toolRegistry = await config.getToolRegistry();
+  487 |     if (!toolRegistry) {
+  488 |       return {
+  489 |         type: 'message',
+  490 |         messageType: 'error',
+  491 |         content: 'Could not retrieve tool registry.',
+  492 |       };
+  493 |     }
+  494 | 
+  495 |     context.ui.addItem(
+  496 |       {
+  497 |         type: 'info',
+  498 |         text: 'Refreshing MCP servers and tools...',
+  499 |       },
+  500 |       Date.now(),
+  501 |     );
+  502 | 
+  503 |     await toolRegistry.discoverMcpTools();
+  504 | 
+  505 |     // Update the client with the new tools
+  506 |     const geminiClient = config.getGeminiClient();
+  507 |     if (geminiClient) {
+  508 |       await geminiClient.setTools();
+  509 |     }
+  510 | 
+  511 |     return getMcpStatus(context, false, false, false);
+  512 |   },
+  513 | };
+  514 | 
+  515 | export const mcpCommand: SlashCommand = {
+  516 |   name: 'mcp',
+  517 |   description:
+  518 |     'list configured MCP servers and tools, or authenticate with OAuth-enabled servers',
+  519 |   kind: CommandKind.BUILT_IN,
+  520 |   subCommands: [listCommand, authCommand, refreshCommand],
+  521 |   // Default action when no subcommand is provided
+  522 |   action: async (context: CommandContext, args: string) =>
+  523 |     // If no subcommand, run the list command
+  524 |     listCommand.action!(context, args),
+  525 | };
+```
+
+### File: `packages/cli/src/ui/commands/promptCommands.ts` (at 77ea28a23402)
+```
+    1 | /**
+    2 |  * @license
+    3 |  * Copyright 2025 Google LLC
+    4 |  * SPDX-License-Identifier: Apache-2.0
+    5 |  */
+    6 | 
+    7 | import {
+    8 |   SlashCommand,
+    9 |   SlashCommandActionReturn,
+   10 |   CommandContext,
+   11 |   CommandKind,
+   12 | } from './types.js';
+   13 | import {
+   14 |   Config,
+   15 |   getMCPServerPrompts,
+   16 |   getErrorMessage,
+   17 |   invokeMcpPrompt,
+   18 |   connectToMcpServer,
+   19 | } from '@google/gemini-cli-core';
+   20 | 
+   21 | export function createPromptCommands(config: Config | null): SlashCommand[] {
+   22 |   const promptCommands: SlashCommand[] = [];
+   23 |   if (config) {
+   24 |     const mcpServers = config.getMcpServers() || {};
+   25 |     for (const serverName in mcpServers) {
+   26 |       const prompts = getMCPServerPrompts(serverName) || [];
+   27 |       for (const prompt of prompts) {
+   28 |         const commandName = `${prompt.name}`;
+   29 |         const newPromptCommand: SlashCommand = {
+   30 |           name: commandName,
+   31 |           description: prompt.description || `Invoke prompt ${prompt.name}`,
+   32 |           kind: CommandKind.BUILT_IN,
+   33 |           subCommands: [
+   34 |             {
+   35 |               name: 'help',
+   36 |               description: 'Show help for this prompt',
+   37 |               kind: CommandKind.BUILT_IN,
+   38 |               action: async (): Promise<SlashCommandActionReturn> => {
+   39 |                 if (!prompt.arguments || prompt.arguments.length === 0) {
+   40 |                   return {
+   41 |                     type: 'message',
+   42 |                     messageType: 'info',
+   43 |                     content: `Prompt "${prompt.name}" has no arguments.`,
+   44 |                   };
+   45 |                 }
+   46 | 
+   47 |                 let helpMessage = `Arguments for "${prompt.name}":\n\n`;
+   48 |                 for (const arg of prompt.arguments) {
+   49 |                   helpMessage += `  --${arg.name}\n`;
+   50 |                   if (arg.description) {
+   51 |                     helpMessage += `    ${arg.description}\n`;
+   52 |                   }
+   53 |                   helpMessage += `    (required: ${arg.required ? 'yes' : 'no'})\n\n`;
+   54 |                 }
+   55 |                 return {
+   56 |                   type: 'message',
+   57 |                   messageType: 'info',
+   58 |                   content: helpMessage,
+   59 |                 };
+   60 |               },
+   61 |             },
+   62 |           ],
+   63 |           action: async (
+   64 |             context: CommandContext,
+   65 |             args: string,
+   66 |           ): Promise<SlashCommandActionReturn> => {
+   67 |             const { config } = context.services;
+   68 |             if (!config) {
+   69 |               return {
+   70 |                 type: 'message',
+   71 |                 messageType: 'error',
+   72 |                 content: 'Config not loaded.',
+   73 |               };
+   74 |             }
+   75 | 
+   76 |             const promptArgs = args.trim();
+   77 | 
+   78 |             const argValues: { [key: string]: string } = {};
+   79 |             // arg parsing: --key="value" or --key=value
+   80 |             const argRegex = /--([^=]+)=(?:"((?:\\.|[^"\\])*)"|([^ ]*))/g;
+   81 |             let match;
+   82 |             while ((match = argRegex.exec(promptArgs)) !== null) {
+   83 |               const key = match[1];
+   84 |               const value = match[2] ?? match[3]; // Quoted or unquoted value
+   85 |               argValues[key] = value;
+   86 |             }
+   87 | 
+   88 |             const promptInputs: Record<string, unknown> = {};
+   89 |             if (prompt.arguments) {
+   90 |               for (const arg of prompt.arguments) {
+   91 |                 const value = argValues[arg.name];
+   92 |                 if (value) {
+   93 |                   promptInputs[arg.name] = value;
+   94 |                 } else if (arg.required) {
+   95 |                   return {
+   96 |                     type: 'message',
+   97 |                     messageType: 'error',
+   98 |                     content: `Missing required argument: --${arg.name}`,
+   99 |                   };
+  100 |                 }
+  101 |               }
+  102 |             }
+  103 | 
+  104 |             const mcpServer = config.getMcpServers()?.[serverName];
+  105 |             if (!mcpServer) {
+  106 |               return {
+  107 |                 type: 'message',
+  108 |                 messageType: 'error',
+  109 |                 content: `MCP server not found: ${serverName}`,
+  110 |               };
+  111 |             }
+  112 | 
+  113 |             let mcpClient;
+  114 |             try {
+  115 |               mcpClient = await connectToMcpServer(
+  116 |                 serverName,
+  117 |                 mcpServer,
+  118 |                 false,
+  119 |               );
+  120 |               const result = await invokeMcpPrompt(
+  121 |                 serverName,
+  122 |                 mcpClient,
+  123 |                 prompt.name,
+  124 |                 promptInputs,
+  125 |               );
+  126 | 
+  127 |               if (result.error) {
+  128 |                 return {
+  129 |                   type: 'message',
+  130 |                   messageType: 'error',
+  131 |                   content: `Error invoking prompt: ${result.error}`,
+  132 |                 };
+  133 |               }
+  134 | 
+  135 |               if (!result.messages?.[0]?.content?.text) {
+  136 |                 return {
+  137 |                   type: 'message',
+  138 |                   messageType: 'error',
+  139 |                   content:
+  140 |                     'Received an empty or invalid prompt response from the server.',
+  141 |                 };
+  142 |               }
+  143 | 
+  144 |               return {
+  145 |                 type: 'submit_prompt',
+  146 |                 content: JSON.stringify(result.messages[0].content.text),
+  147 |               };
+  148 |             } catch (error) {
+  149 |               return {
+  150 |                 type: 'message',
+  151 |                 messageType: 'error',
+  152 |                 content: `Error: ${getErrorMessage(error)}`,
+  153 |               };
+  154 |             } finally {
+  155 |               mcpClient?.close();
+  156 |             }
+  157 |           },
+  158 |           completion: async (_: CommandContext, partialArg: string) => {
+  159 |             if (!prompt || !prompt.arguments) {
+  160 |               return [];
+  161 |             }
+  162 | 
+  163 |             const suggestions: string[] = [];
+  164 |             const usedArgNames = new Set(
+  165 |               (partialArg.match(/--([^=]+)/g) || []).map((s) => s.substring(2)),
+  166 |             );
+  167 | 
+  168 |             for (const arg of prompt.arguments) {
+  169 |               if (!usedArgNames.has(arg.name)) {
+  170 |                 suggestions.push(`${partialArg}--${arg.name}=""`);
+  171 |               }
+  172 |             }
+  173 | 
+  174 |             return suggestions;
+  175 |           },
+  176 |         };
+  177 |         promptCommands.push(newPromptCommand);
+  178 |       }
+  179 |     }
+  180 |   }
+  181 | 
+  182 |   return promptCommands;
+  183 | }
+```
+
+### File: `packages/core/src/tools/mcp-client.test.ts` (at 77ea28a23402)
+```
+    1 | /**
+    2 |  * @license
+    3 |  * Copyright 2025 Google LLC
+    4 |  * SPDX-License-Identifier: Apache-2.0
+    5 |  */
+    6 | 
+    7 | import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
+    8 | import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+    9 | import {
+   10 |   populateMcpServerCommand,
+   11 |   createTransport,
+   12 |   isEnabled,
+   13 |   discoverTools,
+   14 |   discoverPrompts,
+   15 | } from './mcp-client.js';
+   16 | import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+   17 | import * as SdkClientStdioLib from '@modelcontextprotocol/sdk/client/stdio.js';
+   18 | import * as ClientLib from '@modelcontextprotocol/sdk/client/index.js';
+   19 | import * as GenAiLib from '@google/genai';
+   20 | import { GoogleCredentialProvider } from '../mcp/google-auth-provider.js';
+   21 | import { AuthProviderType } from '../config/config.js';
+   22 | 
+   23 | vi.mock('@modelcontextprotocol/sdk/client/stdio.js');
+   24 | vi.mock('@modelcontextprotocol/sdk/client/index.js');
+   25 | vi.mock('@google/genai');
+   26 | vi.mock('../mcp/oauth-provider.js');
+   27 | vi.mock('../mcp/oauth-token-storage.js');
+   28 | 
+   29 | describe('mcp-client', () => {
+   30 |   afterEach(() => {
+   31 |     vi.restoreAllMocks();
+   32 |   });
+   33 | 
+   34 |   describe('discoverTools', () => {
+   35 |     it('should discover tools', async () => {
+   36 |       const mockedClient = {} as unknown as ClientLib.Client;
+   37 |       const mockedMcpToTool = vi.mocked(GenAiLib.mcpToTool).mockReturnValue({
+   38 |         tool: () => ({
+   39 |           functionDeclarations: [
+   40 |             {
+   41 |               name: 'testFunction',
+   42 |             },
+   43 |           ],
+   44 |         }),
+   45 |       } as unknown as GenAiLib.CallableTool);
+   46 | 
+   47 |       const tools = await discoverTools('test-server', {}, mockedClient);
+   48 | 
+   49 |       expect(tools.length).toBe(1);
+   50 |       expect(mockedMcpToTool).toHaveBeenCalledOnce();
+   51 |     });
+   52 |   });
+   53 | 
+   54 |   describe('discoverPrompts', () => {
+   55 |     it('should discover and log prompts', async () => {
+   56 |       const mockRequest = vi.fn().mockResolvedValue({
+   57 |         prompts: [
+   58 |           { name: 'prompt1', description: 'desc1' },
+   59 |           { name: 'prompt2' },
+   60 |         ],
+   61 |       });
+   62 |       const mockedClient = {
+   63 |         request: mockRequest,
+   64 |       } as unknown as ClientLib.Client;
+   65 | 
+   66 |       await discoverPrompts('test-server', mockedClient);
+   67 | 
+   68 |       expect(mockRequest).toHaveBeenCalledWith(
+   69 |         { method: 'prompts/list', params: {} },
+   70 |         expect.anything(),
+   71 |       );
+   72 |     });
+   73 | 
+   74 |     it('should do nothing if no prompts are discovered', async () => {
+   75 |       const mockRequest = vi.fn().mockResolvedValue({
+   76 |         prompts: [],
+   77 |       });
+   78 |       const mockedClient = {
+   79 |         request: mockRequest,
+   80 |       } as unknown as ClientLib.Client;
+   81 | 
+   82 |       const consoleLogSpy = vi
+   83 |         .spyOn(console, 'debug')
+   84 |         .mockImplementation(() => {
+   85 |           // no-op
+   86 |         });
+   87 | 
+   88 |       await discoverPrompts('test-server', mockedClient);
+   89 | 
+   90 |       expect(mockRequest).toHaveBeenCalledOnce();
+   91 |       expect(consoleLogSpy).not.toHaveBeenCalled();
+   92 | 
+   93 |       consoleLogSpy.mockRestore();
+   94 |     });
+   95 | 
+   96 |     it('should log an error if discovery fails', async () => {
+   97 |       const testError = new Error('test error');
+   98 |       testError.message = 'test error';
+   99 |       const mockRequest = vi.fn().mockRejectedValue(testError);
+  100 |       const mockedClient = {
+  101 |         request: mockRequest,
+  102 |       } as unknown as ClientLib.Client;
+  103 | 
+  104 |       const consoleErrorSpy = vi
+  105 |         .spyOn(console, 'error')
+  106 |         .mockImplementation(() => {
+  107 |           // no-op
+  108 |         });
+  109 | 
+  110 |       await discoverPrompts('test-server', mockedClient);
+  111 | 
+  112 |       expect(mockRequest).toHaveBeenCalledOnce();
+  113 |       expect(consoleErrorSpy).toHaveBeenCalledWith(
+  114 |         `Error discovering prompts from test-server: ${testError.message}`,
+  115 |       );
+  116 | 
+  117 |       consoleErrorSpy.mockRestore();
+  118 |     });
+  119 |   });
+  120 | 
+  121 |   describe('appendMcpServerCommand', () => {
+  122 |     it('should do nothing if no MCP servers or command are configured', () => {
+  123 |       const out = populateMcpServerCommand({}, undefined);
+  124 |       expect(out).toEqual({});
+  125 |     });
+  126 | 
+  127 |     it('should discover tools via mcpServerCommand', () => {
+  128 |       const commandString = 'command --arg1 value1';
+  129 |       const out = populateMcpServerCommand({}, commandString);
+  130 |       expect(out).toEqual({
+  131 |         mcp: {
+  132 |           command: 'command',
+  133 |           args: ['--arg1', 'value1'],
+  134 |         },
+  135 |       });
+  136 |     });
+  137 | 
+  138 |     it('should handle error if mcpServerCommand parsing fails', () => {
+  139 |       expect(() => populateMcpServerCommand({}, 'derp && herp')).toThrowError();
+  140 |     });
+  141 |   });
+  142 | 
+  143 |   describe('createTransport', () => {
+  144 |     const originalEnv = process.env;
+  145 | 
+  146 |     beforeEach(() => {
+  147 |       vi.resetModules();
+  148 |       process.env = {};
+  149 |     });
+  150 | 
+  151 |     afterEach(() => {
+  152 |       process.env = originalEnv;
+  153 |     });
+  154 | 
+  155 |     describe('should connect via httpUrl', () => {
+  156 |       it('without headers', async () => {
+  157 |         const transport = await createTransport(
+  158 |           'test-server',
+  159 |           {
+  160 |             httpUrl: 'http://test-server',
+  161 |           },
+  162 |           false,
+  163 |         );
+  164 | 
+  165 |         expect(transport).toEqual(
+  166 |           new StreamableHTTPClientTransport(new URL('http://test-server'), {}),
+  167 |         );
+  168 |       });
+  169 | 
+  170 |       it('with headers', async () => {
+  171 |         const transport = await createTransport(
+  172 |           'test-server',
+  173 |           {
+  174 |             httpUrl: 'http://test-server',
+  175 |             headers: { Authorization: 'derp' },
+  176 |           },
+  177 |           false,
+  178 |         );
+  179 | 
+  180 |         expect(transport).toEqual(
+  181 |           new StreamableHTTPClientTransport(new URL('http://test-server'), {
+  182 |             requestInit: {
+  183 |               headers: { Authorization: 'derp' },
+  184 |             },
+  185 |           }),
+  186 |         );
+  187 |       });
+  188 |     });
+  189 | 
+  190 |     describe('should connect via url', () => {
+  191 |       it('without headers', async () => {
+  192 |         const transport = await createTransport(
+  193 |           'test-server',
+  194 |           {
+  195 |             url: 'http://test-server',
+  196 |           },
+  197 |           false,
+  198 |         );
+  199 |         expect(transport).toEqual(
+  200 |           new SSEClientTransport(new URL('http://test-server'), {}),
+  201 |         );
+  202 |       });
+  203 | 
+  204 |       it('with headers', async () => {
+  205 |         const transport = await createTransport(
+  206 |           'test-server',
+  207 |           {
+  208 |             url: 'http://test-server',
+  209 |             headers: { Authorization: 'derp' },
+  210 |           },
+  211 |           false,
+  212 |         );
+  213 | 
+  214 |         expect(transport).toEqual(
+  215 |           new SSEClientTransport(new URL('http://test-server'), {
+  216 |             requestInit: {
+  217 |               headers: { Authorization: 'derp' },
+  218 |             },
+  219 |           }),
+  220 |         );
+  221 |       });
+  222 |     });
+  223 | 
+  224 |     it('should connect via command', async () => {
+  225 |       const mockedTransport = vi.mocked(SdkClientStdioLib.StdioClientTransport);
+  226 | 
+  227 |       await createTransport(
+  228 |         'test-server',
+  229 |         {
+  230 |           command: 'test-command',
+  231 |           args: ['--foo', 'bar'],
+  232 |           env: { FOO: 'bar' },
+  233 |           cwd: 'test/cwd',
+  234 |         },
+  235 |         false,
+  236 |       );
+  237 | 
+  238 |       expect(mockedTransport).toHaveBeenCalledWith({
+  239 |         command: 'test-command',
+  240 |         args: ['--foo', 'bar'],
+  241 |         cwd: 'test/cwd',
+  242 |         env: { FOO: 'bar' },
+  243 |         stderr: 'pipe',
+  244 |       });
+  245 |     });
+  246 | 
+  247 |     describe('useGoogleCredentialProvider', () => {
+  248 |       it('should use GoogleCredentialProvider when specified', async () => {
+  249 |         const transport = await createTransport(
+  250 |           'test-server',
+  251 |           {
+  252 |             httpUrl: 'http://test-server',
+  253 |             authProviderType: AuthProviderType.GOOGLE_CREDENTIALS,
+  254 |             oauth: {
+  255 |               scopes: ['scope1'],
+  256 |             },
+  257 |           },
+  258 |           false,
+  259 |         );
+  260 | 
+  261 |         expect(transport).toBeInstanceOf(StreamableHTTPClientTransport);
+  262 |         // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  263 |         const authProvider = (transport as any)._authProvider;
+  264 |         expect(authProvider).toBeInstanceOf(GoogleCredentialProvider);
+  265 |       });
+  266 | 
+  267 |       it('should use GoogleCredentialProvider with SSE transport', async () => {
+  268 |         const transport = await createTransport(
+  269 |           'test-server',
+  270 |           {
+  271 |             url: 'http://test-server',
+  272 |             authProviderType: AuthProviderType.GOOGLE_CREDENTIALS,
+  273 |             oauth: {
+  274 |               scopes: ['scope1'],
+  275 |             },
+  276 |           },
+  277 |           false,
+  278 |         );
+  279 | 
+  280 |         expect(transport).toBeInstanceOf(SSEClientTransport);
+  281 |         // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  282 |         const authProvider = (transport as any)._authProvider;
+  283 |         expect(authProvider).toBeInstanceOf(GoogleCredentialProvider);
+  284 |       });
+  285 | 
+  286 |       it('should throw an error if no URL is provided with GoogleCredentialProvider', async () => {
+  287 |         await expect(
+  288 |           createTransport(
+  289 |             'test-server',
+  290 |             {
+  291 |               authProviderType: AuthProviderType.GOOGLE_CREDENTIALS,
+  292 |               oauth: {
+  293 |                 scopes: ['scope1'],
+  294 |               },
+  295 |             },
+  296 |             false,
+  297 |           ),
+  298 |         ).rejects.toThrow(
+  299 |           'No URL configured for Google Credentials MCP server',
+  300 |         );
+  301 |       });
+  302 |     });
+  303 |   });
+  304 |   describe('isEnabled', () => {
+  305 |     const funcDecl = { name: 'myTool' };
+  306 |     const serverName = 'myServer';
+  307 | 
+  308 |     it('should return true if no include or exclude lists are provided', () => {
+  309 |       const mcpServerConfig = {};
+  310 |       expect(isEnabled(funcDecl, serverName, mcpServerConfig)).toBe(true);
+  311 |     });
+  312 | 
+  313 |     it('should return false if the tool is in the exclude list', () => {
+  314 |       const mcpServerConfig = { excludeTools: ['myTool'] };
+  315 |       expect(isEnabled(funcDecl, serverName, mcpServerConfig)).toBe(false);
+  316 |     });
+  317 | 
+  318 |     it('should return true if the tool is in the include list', () => {
+  319 |       const mcpServerConfig = { includeTools: ['myTool'] };
+  320 |       expect(isEnabled(funcDecl, serverName, mcpServerConfig)).toBe(true);
+  321 |     });
+  322 | 
+  323 |     it('should return true if the tool is in the include list with parentheses', () => {
+  324 |       const mcpServerConfig = { includeTools: ['myTool()'] };
+  325 |       expect(isEnabled(funcDecl, serverName, mcpServerConfig)).toBe(true);
+  326 |     });
+  327 | 
+  328 |     it('should return false if the include list exists but does not contain the tool', () => {
+  329 |       const mcpServerConfig = { includeTools: ['anotherTool'] };
+  330 |       expect(isEnabled(funcDecl, serverName, mcpServerConfig)).toBe(false);
+  331 |     });
+  332 | 
+  333 |     it('should return false if the tool is in both the include and exclude lists', () => {
+  334 |       const mcpServerConfig = {
+  335 |         includeTools: ['myTool'],
+  336 |         excludeTools: ['myTool'],
+  337 |       };
+  338 |       expect(isEnabled(funcDecl, serverName, mcpServerConfig)).toBe(false);
+  339 |     });
+  340 | 
+  341 |     it('should return false if the function declaration has no name', () => {
+  342 |       const namelessFuncDecl = {};
+  343 |       const mcpServerConfig = {};
+  344 |       expect(isEnabled(namelessFuncDecl, serverName, mcpServerConfig)).toBe(
+  345 |         false,
+  346 |       );
+  347 |     });
+  348 |   });
+  349 | });
+```
+
+## 1-Hop Related Repository Files (at Review Commit)
+(No 1-hop local imports/siblings resolved.)
+
+
+Review the Pull Request above and return ONLY the JSON object with your findings.

@@ -1,0 +1,486 @@
+diff --git a/enterprise/frontend/src/embedding/data-picker/saved-entity-picker/SavedEntityList.tsx b/enterprise/frontend/src/embedding/data-picker/saved-entity-picker/SavedEntityList.tsx
+index 4e0b727dcfa0..e768b3c0a87e 100644
+--- a/enterprise/frontend/src/embedding/data-picker/saved-entity-picker/SavedEntityList.tsx
++++ b/enterprise/frontend/src/embedding/data-picker/saved-entity-picker/SavedEntityList.tsx
+@@ -9,6 +9,8 @@ import { SelectList } from "metabase/common/components/SelectList";
+ import { getVisibleStatusIcon } from "metabase/common/moderation/utils";
+ import { useTranslateContent } from "metabase/content-translation/hooks";
+ import type { DataSource } from "metabase/embedding-sdk/types/components/data-picker";
++import { useSelector } from "metabase/redux";
++import { getIsSyncedContentOfficial } from "metabase/settings";
+ import { Box } from "metabase/ui";
+ import type { CollectionId, DatabaseId } from "metabase-types/api";
+ 
+@@ -33,6 +35,7 @@ export const SavedEntityList = ({
+   onSelect,
+ }: SavedEntityListProps): JSX.Element => {
+   const tc = useTranslateContent();
++  const isSyncedContentOfficial = useSelector(getIsSyncedContentOfficial);
+   const emptyState = (
+     <Box m="7.5rem 0">
+       <EmptyState message={t`Nothing here`} />
+@@ -92,6 +95,7 @@ export const SavedEntityList = ({
+                   onSelect={() => onSelect(source)}
+                   rightIcon={getVisibleStatusIcon(
+                     moderated_status ?? undefined,
++                    { isSyncedContentOfficial },
+                   )}
+                 />
+               );
+diff --git a/enterprise/frontend/src/embedding/data-picker/saved-entity-picker/SavedEntityPicker.tsx b/enterprise/frontend/src/embedding/data-picker/saved-entity-picker/SavedEntityPicker.tsx
+index 9a93d9067476..5fdff32c7aaa 100644
+--- a/enterprise/frontend/src/embedding/data-picker/saved-entity-picker/SavedEntityPicker.tsx
++++ b/enterprise/frontend/src/embedding/data-picker/saved-entity-picker/SavedEntityPicker.tsx
+@@ -19,7 +19,10 @@ import CS from "metabase/css/core/index.css";
+ import { getUser } from "metabase/current-user";
+ import type { DataSource } from "metabase/embedding-sdk/types/components/data-picker";
+ import { useSelector } from "metabase/redux";
+-import { getIsRemoteSyncEnabled } from "metabase/settings";
++import {
++  getIsRemoteSyncEnabled,
++  getIsRemoteSyncMarkOfficial,
++} from "metabase/settings";
+ import { Box, Icon, UnstyledButton } from "metabase/ui";
+ import { mergeLazily } from "metabase/utils/merge-lazily";
+ import type {
+@@ -108,6 +111,7 @@ function InnerSavedEntityPicker({
+   currentUser,
+ }: InnerSavedEntityPickerProps) {
+   const isRemoteSyncEnabled = useSelector(getIsRemoteSyncEnabled);
++  const isRemoteSyncMarkOfficial = useSelector(getIsRemoteSyncMarkOfficial);
+   const collectionTree = useMemo<CollectionTreeItem[]>(() => {
+     const modelFilter = (model: string) => CARD_INFO[type].model === model;
+ 
+@@ -115,6 +119,7 @@ function InnerSavedEntityPicker({
+       return buildCollectionTree(libraryCollections, {
+         modelFilter,
+         isRemoteSyncEnabled,
++        isRemoteSyncMarkOfficial,
+       });
+     }
+ 
+@@ -151,6 +156,7 @@ function InnerSavedEntityPicker({
+         buildCollectionTree(preparedCollections, {
+           modelFilter,
+           isRemoteSyncEnabled,
++          isRemoteSyncMarkOfficial,
+         }),
+       ),
+     ];
+@@ -161,6 +167,7 @@ function InnerSavedEntityPicker({
+     type,
+     libraryCollections,
+     isRemoteSyncEnabled,
++    isRemoteSyncMarkOfficial,
+   ]);
+ 
+   const [selectedCollectionId, setSelectedCollectionId] = useState<
+diff --git a/enterprise/frontend/src/metabase-enterprise/content-verification/components/EntityModerationIcon/EntityModerationIcon.tsx b/enterprise/frontend/src/metabase-enterprise/content-verification/components/EntityModerationIcon/EntityModerationIcon.tsx
+index 78e796b89204..435d00aa22e0 100644
+--- a/enterprise/frontend/src/metabase-enterprise/content-verification/components/EntityModerationIcon/EntityModerationIcon.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/content-verification/components/EntityModerationIcon/EntityModerationIcon.tsx
+@@ -4,16 +4,18 @@ import { getLatestModerationReview } from "metabase/common/moderation/utils";
+ import { getUser } from "metabase/current-user";
+ import type { EntityModerationIconProps } from "metabase/plugins";
+ import { useSelector } from "metabase/redux";
++import { getIsSyncedContentOfficial } from "metabase/settings";
+ 
+ import ModerationReviewIcon from "../ModerationReviewIcon";
+ 
+ export const EntityModerationIcon = ({
+   moderationReviews = [],
+ }: EntityModerationIconProps): JSX.Element | null => {
++  const isSyncedContentOfficial = useSelector(getIsSyncedContentOfficial);
+   const currentUser = useSelector(getUser);
+   const review = getLatestModerationReview(moderationReviews);
+ 
+-  if (review) {
++  if (review && !isSyncedContentOfficial) {
+     return <ModerationReviewIcon review={review} currentUser={currentUser} />;
+   } else {
+     return null;
+diff --git a/enterprise/frontend/src/metabase-enterprise/content-verification/components/EntityModerationIcon/EntityModerationIcon.unit.spec.tsx b/enterprise/frontend/src/metabase-enterprise/content-verification/components/EntityModerationIcon/EntityModerationIcon.unit.spec.tsx
+index 712a42295484..c8ecad2dc7e2 100644
+--- a/enterprise/frontend/src/metabase-enterprise/content-verification/components/EntityModerationIcon/EntityModerationIcon.unit.spec.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/content-verification/components/EntityModerationIcon/EntityModerationIcon.unit.spec.tsx
+@@ -27,6 +27,30 @@ const setup = (props: EntityModerationIconProps) => {
+ };
+ 
+ describe("EntityModerationIcon", () => {
++  it("hides verified icon when synced content is official", () => {
++    setupEnterprisePlugins();
++    renderWithProviders(
++      <EntityModerationIcon
++        moderationReviews={[createMockModerationReview()]}
++      />,
++      {
++        storeInitialState: createMockState({
++          settings: mockSettings({
++            "token-features": createMockTokenFeatures({
++              content_verification: true,
++            }),
++            "git-sync-enabled": true,
++            "git-sync-mark-official": true,
++          }),
++        }),
++      },
++    );
++
++    expect(
++      screen.queryByRole("img", { name: /verified/ }),
++    ).not.toBeInTheDocument();
++  });
++
+   describe("questions", () => {
+     it("verified question", () => {
+       setup({
+diff --git a/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationReviewText/ModerationReviewText.tsx b/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationReviewText/ModerationReviewText.tsx
+index 4bcf500a1c9b..b38e48a58b8c 100644
+--- a/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationReviewText/ModerationReviewText.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationReviewText/ModerationReviewText.tsx
+@@ -10,6 +10,7 @@ import type {
+   ModerationReviewTextForQuestionProps,
+ } from "metabase/plugins";
+ import { useSelector } from "metabase/redux";
++import { getIsSyncedContentOfficial } from "metabase/settings";
+ import { FixedSizeIcon, Flex, Text } from "metabase/ui";
+ import { getRelativeTime } from "metabase/utils/time-dayjs";
+ import type { ModerationReview } from "metabase-types/api";
+@@ -49,8 +50,9 @@ const ModerationReviewText = ({
+     latestModerationReview?.moderator_id ?? skipToken,
+   );
+   const currentUser = useSelector(getUser);
++  const isSyncedContentOfficial = useSelector(getIsSyncedContentOfficial);
+ 
+-  if (!latestModerationReview) {
++  if (!latestModerationReview || isSyncedContentOfficial) {
+     return null;
+   }
+ 
+diff --git a/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationReviewText/ModerationReviewText.unit.spec.tsx b/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationReviewText/ModerationReviewText.unit.spec.tsx
+index f40c0cbc3b34..6546015e753b 100644
+--- a/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationReviewText/ModerationReviewText.unit.spec.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationReviewText/ModerationReviewText.unit.spec.tsx
+@@ -1,5 +1,7 @@
+ import { createMockMetadata } from "__support__/metadata";
+ import { setupUserEndpoints } from "__support__/server-mocks";
++import { mockSettings } from "__support__/settings";
++import { createMockState } from "__support__/state";
+ import { renderWithProviders, screen } from "__support__/ui";
+ import Question from "metabase-lib/v1/Question";
+ import type { ModerationReview, User } from "metabase-types/api";
+@@ -46,4 +48,31 @@ describe("ModerationReviewText", () => {
+     expect(await screen.findByText(/Foo verified this/)).toBeInTheDocument();
+     expect(await screen.findByText(/years ago/)).toBeInTheDocument();
+   });
++
++  it("should not show text when synced content is official", async () => {
++    setupUserEndpoints(moderator);
++
++    renderWithProviders(
++      <ModerationReviewTextForQuestion
++        question={
++          new Question(
++            {
++              moderation_reviews: [moderationReview],
++            },
++            createMockMetadata(),
++          )
++        }
++      />,
++      {
++        storeInitialState: createMockState({
++          currentUser,
++          settings: mockSettings({
++            "git-sync-enabled": true,
++            "git-sync-mark-official": true,
++          }),
++        }),
++      },
++    );
++    expect(screen.queryByText(/verified this/)).not.toBeInTheDocument();
++  });
+ });
+diff --git a/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationStatusIcon/ModerationStatusIcon.tsx b/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationStatusIcon/ModerationStatusIcon.tsx
+index 5aafa87d7945..acf0059a1038 100644
+--- a/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationStatusIcon/ModerationStatusIcon.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationStatusIcon/ModerationStatusIcon.tsx
+@@ -1,5 +1,7 @@
+ import { getStatusIcon } from "metabase/common/moderation/utils";
+ import type { ModerationStatusIconProps } from "metabase/plugins";
++import { useSelector } from "metabase/redux";
++import { getIsSyncedContentOfficial } from "metabase/settings";
+ import { FixedSizeIcon } from "metabase/ui";
+ 
+ export const ModerationStatusIcon = ({
+@@ -7,11 +9,12 @@ export const ModerationStatusIcon = ({
+   filled = false,
+   ...iconProps
+ }: ModerationStatusIconProps) => {
++  const isSyncedContentOfficial = useSelector(getIsSyncedContentOfficial);
+   const { name: iconName, color: iconColor } = getStatusIcon(
+     status ?? null,
+     filled,
+   );
+-  if (!iconName) {
++  if (!iconName || isSyncedContentOfficial) {
+     return null;
+   }
+   const reformattedIconProps = {
+diff --git a/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationStatusIcon/ModerationStatusIcon.unit.spec.tsx b/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationStatusIcon/ModerationStatusIcon.unit.spec.tsx
+index 930647e78238..21c5108c08c8 100644
+--- a/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationStatusIcon/ModerationStatusIcon.unit.spec.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/content-verification/components/ModerationStatusIcon/ModerationStatusIcon.unit.spec.tsx
+@@ -20,12 +20,27 @@ describe("ModerationStatusIcon", () => {
+     expect(queryIcon("verified")).not.toBeInTheDocument();
+   });
+ 
+-  it("should show an icon when remote sync is enabled", () => {
++  it("should not show icon when synced content is official", () => {
+     renderWithProviders(<ModerationStatusIcon status="verified" />, {
+       storeInitialState: createMockState({
+-        settings: mockSettings({ "git-sync-enabled": true }),
++        settings: mockSettings({
++          "git-sync-enabled": true,
++          "git-sync-mark-official": true,
++        }),
+       }),
+     });
+-    expect(getIcon("verified")).toBeInTheDocument();
++    expect(queryIcon("verified")).not.toBeInTheDocument();
++  });
++
++  it("should show icon when remote sync is enabled and synced content is not official", () => {
++    renderWithProviders(<ModerationStatusIcon status="verified" />, {
++      storeInitialState: createMockState({
++        settings: mockSettings({
++          "git-sync-enabled": true,
++          "git-sync-mark-official": false,
++        }),
++      }),
++    });
++    expect(queryIcon("verified")).toBeInTheDocument();
+   });
+ });
+diff --git a/enterprise/frontend/src/metabase-enterprise/content-verification/hooks.tsx b/enterprise/frontend/src/metabase-enterprise/content-verification/hooks.tsx
+index 298a5a5de6a8..2e1ca989d94a 100644
+--- a/enterprise/frontend/src/metabase-enterprise/content-verification/hooks.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/content-verification/hooks.tsx
+@@ -8,6 +8,7 @@ import {
+ } from "metabase/common/moderation/utils";
+ import { getUserIsAdmin } from "metabase/current-user";
+ import { useSelector } from "metabase/redux";
++import { getIsSyncedContentOfficial } from "metabase/settings";
+ import { Icon, Menu } from "metabase/ui";
+ import type { Card, Dashboard, ModerationReview } from "metabase-types/api";
+ 
+@@ -60,13 +61,14 @@ const useMenuItems = ({
+   latestModerationReview?: ModerationReview;
+ }) => {
+   const isModerator = useSelector(getUserIsAdmin);
++  const isSyncedContentOfficial = useSelector(getIsSyncedContentOfficial);
+   const [editItemVerification] = useEditItemVerificationMutation();
+ 
+   const { name: verifiedIconName } = getStatusIcon(MODERATION_STATUS.verified);
+ 
+   const isVerified = isItemVerified(latestModerationReview);
+ 
+-  if (isModerator) {
++  if (isModerator && !isSyncedContentOfficial) {
+     const testId = isVerified
+       ? "moderation-remove-verification-action"
+       : "moderation-verify-action";
+diff --git a/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelDisplay.tsx b/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelDisplay.tsx
+index 09edb3f70580..4eb8bbe5c7f2 100644
+--- a/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelDisplay.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelDisplay.tsx
+@@ -3,6 +3,8 @@ import { t } from "ttag";
+ 
+ import type { ObjectWithModel } from "metabase/common/utils/icon";
+ import { useGetIcon } from "metabase/hooks/use-icon";
++import { useSelector } from "metabase/redux";
++import { getIsSyncedContentOfficial } from "metabase/settings";
+ import { Group, Icon, Text } from "metabase/ui";
+ import type { Collection } from "metabase-types/api";
+ 
+@@ -12,6 +14,7 @@ export const CollectionAuthorityLevelDisplay = ({
+   collection: Collection;
+ }) => {
+   const getIcon = useGetIcon();
++  const isSyncedContentOfficial = useSelector(getIsSyncedContentOfficial);
+   const iconProps = useMemo(
+     () =>
+       // Unjustified type cast. FIXME
+@@ -22,7 +25,7 @@ export const CollectionAuthorityLevelDisplay = ({
+     [collection, getIcon],
+   );
+ 
+-  if (collection.authority_level !== "official") {
++  if (isSyncedContentOfficial || collection.authority_level !== "official") {
+     return null;
+   }
+ 
+diff --git a/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelIcon.tsx b/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelIcon.tsx
+index d321b3803c5c..038238bf0228 100644
+--- a/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelIcon.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelIcon.tsx
+@@ -1,6 +1,8 @@
+ import { OFFICIAL_COLLECTION } from "metabase/common/collections/constants";
+ import { isOfficialCollection } from "metabase/common/collections/utils";
+ import type { CollectionAuthorityLevelIconProps } from "metabase/plugins";
++import { useSelector } from "metabase/redux";
++import { getIsSyncedContentOfficial } from "metabase/settings";
+ import { Icon } from "metabase/ui";
+ import { color } from "metabase/ui/utils/colors";
+ 
+@@ -10,7 +12,8 @@ export const CollectionAuthorityLevelIcon = ({
+   archived,
+   ...iconProps
+ }: CollectionAuthorityLevelIconProps) => {
+-  if (!isOfficialCollection(collection)) {
++  const isSyncedContentOfficial = useSelector(getIsSyncedContentOfficial);
++  if (!isOfficialCollection(collection, { isSyncedContentOfficial })) {
+     return null;
+   }
+   const levelColor = OFFICIAL_COLLECTION.color
+diff --git a/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelIcon.unit.spec.tsx b/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelIcon.unit.spec.tsx
+index 9f6ff934ad90..9c420215b014 100644
+--- a/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelIcon.unit.spec.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/official-collections/components/CollectionAuthorityLevelIcon.unit.spec.tsx
+@@ -64,18 +64,51 @@ describe("CollectionAuthorityLevelIcon", () => {
+       expect(queryOfficialIcon()).toBeInTheDocument();
+     });
+ 
+-    it("renders when remote sync is enabled", () => {
++    it("doesn't render when synced content is official", () => {
+       renderWithProviders(
+         <CollectionAuthorityLevelIcon collection={OFFICIAL_COLLECTION} />,
+         {
+           storeInitialState: createMockState({
+-            settings: mockSettings({ "git-sync-enabled": true }),
++            settings: mockSettings({
++              "git-sync-enabled": true,
++              "git-sync-mark-official": true,
++            }),
+           }),
+         },
+       );
+       expect(
+-        screen.getByLabelText("official_collection icon"),
+-      ).toBeInTheDocument();
++        screen.queryByLabelText("official_collection icon"),
++      ).not.toBeInTheDocument();
++    });
++
++    it("renders when remote sync is disabled and git-sync-mark-official is on", () => {
++      renderWithProviders(
++        <CollectionAuthorityLevelIcon collection={OFFICIAL_COLLECTION} />,
++        {
++          storeInitialState: createMockState({
++            settings: mockSettings({
++              "git-sync-enabled": false,
++              "git-sync-mark-official": true,
++            }),
++          }),
++        },
++      );
++      expect(queryOfficialIcon()).toBeInTheDocument();
++    });
++
++    it("renders when remote sync is enabled and synced content is not official", () => {
++      renderWithProviders(
++        <CollectionAuthorityLevelIcon collection={OFFICIAL_COLLECTION} />,
++        {
++          storeInitialState: createMockState({
++            settings: mockSettings({
++              "git-sync-enabled": true,
++              "git-sync-mark-official": false,
++            }),
++          }),
++        },
++      );
++      expect(queryOfficialIcon()).toBeInTheDocument();
+     });
+ 
+     it(`displays a tooltip by default`, async () => {
+diff --git a/enterprise/frontend/src/metabase-enterprise/official-collections/components/FormCollectionAuthorityLevel.tsx b/enterprise/frontend/src/metabase-enterprise/official-collections/components/FormCollectionAuthorityLevel.tsx
+index 6d111fa9c7da..0165c71a6709 100644
+--- a/enterprise/frontend/src/metabase-enterprise/official-collections/components/FormCollectionAuthorityLevel.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/official-collections/components/FormCollectionAuthorityLevel.tsx
+@@ -9,6 +9,8 @@ import {
+ } from "metabase/common/collections/constants";
+ import { useUniqueId } from "metabase/common/hooks/use-unique-id";
+ import { FormField } from "metabase/forms";
++import { useSelector } from "metabase/redux";
++import { getIsSyncedContentOfficial } from "metabase/settings";
+ import { SegmentedControl } from "metabase/ui";
+ 
+ interface Props extends HTMLAttributes<HTMLDivElement> {
+@@ -37,6 +39,12 @@ export function FormCollectionAuthorityLevel({
+ }: Props) {
+   const id = useUniqueId();
+   const [{ value }, { error, touched }, { setValue }] = useField(name);
++  const isSyncedContentOfficial = useSelector(getIsSyncedContentOfficial);
++
++  if (isSyncedContentOfficial) {
++    return null;
++  }
++
+   const handleChange = (val: string) => {
+     setValue(val === "null" ? null : val);
+   };
+diff --git a/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/MarkOfficialSwitch/MarkOfficialSwitch.tsx b/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/MarkOfficialSwitch/MarkOfficialSwitch.tsx
+new file mode 100644
+index 000000000000..d843e840d474
+--- /dev/null
++++ b/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/MarkOfficialSwitch/MarkOfficialSwitch.tsx
+@@ -0,0 +1,25 @@
++import { useField } from "formik";
++import { useId } from "react";
++import { t } from "ttag";
++
++import { FormSwitch } from "metabase/forms";
++import { Input } from "metabase/ui";
++
++export function MarkOfficialSwitch() {
++  const id = useId();
++  const [{ value: isMarkOfficial }] = useField<boolean>("markOfficial");
++
++  return (
++    <Input.Wrapper
++      id={id}
++      label={t`Mark synced content as official`}
++      description={t`Synced collections become the Official collections. While this is on, other Official collections look like regular collections, and content moderation is hidden: verified items don't show as verified, and the Verify action isn't offered.`}
++    >
++      <FormSwitch
++        id={id}
++        name="markOfficial"
++        label={isMarkOfficial ? t`Enabled` : t`Disabled`}
++      />
++    </Input.Wrapper>
++  );
++}
+diff --git a/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/MarkOfficialSwitch/index.ts b/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/MarkOfficialSwitch/index.ts
+new file mode 100644
+index 000000000000..4955772d9fc4
+--- /dev/null
++++ b/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/MarkOfficialSwitch/index.ts
+@@ -0,0 +1 @@
++export { MarkOfficialSwitch } from "./MarkOfficialSwitch";
+diff --git a/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/SettingsForm.tsx b/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/SettingsForm.tsx
+index 53e4e0ee4852..a6134f0424bd 100644
+--- a/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/SettingsForm.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/SettingsForm.tsx
+@@ -53,6 +53,7 @@ import { SyncTaskModal } from "../SyncTaskModal";
+ import { AutoImportSwitch } from "./AutoImportSwitch";
+ import { BranchInput } from "./BranchInput";
+ import { MainCollectionList } from "./MainCollectionList";
++import { MarkOfficialSwitch } from "./MarkOfficialSwitch";
+ import { ProtectMainBranchSwitch } from "./ProtectMainBranchSwitch";
+ import { PullChangesButton } from "./PullChangesButton";
+ import { SyncTypeRadioGroup } from "./SyncTypeRadioGroup";
+@@ -331,6 +332,7 @@ function PageFormBody({
+
+[... file diff clipped ...]
+
+[Bounded packet: showing portions of 16 of 64 changed files.]

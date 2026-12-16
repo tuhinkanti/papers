@@ -1,0 +1,805 @@
+# Pull Request Under Review
+- Repository: opencv/opencv
+- Language: C++
+- PR Number: #27284
+- Title: (unavailable)
+- Base Commit: 868fc5c581228f8f47bf4bc3ee84427acc99226a
+- Review Commit: 79afad939ecfaa332af0541db473fa94f8f425b6
+
+## Unified Diff
+```diff
+diff --git a/modules/java/generator/gen_java.py b/modules/java/generator/gen_java.py
+index 670d36c9..a77ca199 100755
+--- a/modules/java/generator/gen_java.py
++++ b/modules/java/generator/gen_java.py
+@@ -65,6 +65,7 @@ type_dict = {
+     "char"    : { "j_type" : "char", "jn_type" : "char", "jni_type" : "jchar", "suffix" : "C" },
+     "int"     : { "j_type" : "int", "jn_type" : "int", "jni_type" : "jint", "suffix" : "I" },
+     "long"    : { "j_type" : "int", "jn_type" : "int", "jni_type" : "jint", "suffix" : "I" },
++    "long long" : { "j_type" : "long", "jn_type" : "long", "jni_type" : "jlong", "suffix" : "J" },
+     "float"   : { "j_type" : "float", "jn_type" : "float", "jni_type" : "jfloat", "suffix" : "F" },
+     "double"  : { "j_type" : "double", "jn_type" : "double", "jni_type" : "jdouble", "suffix" : "D" },
+     "size_t"  : { "j_type" : "long", "jn_type" : "long", "jni_type" : "jlong", "suffix" : "J" },
+@@ -89,6 +90,13 @@ type_dict = {
+         'v_type': 'string',
+         'j_import': 'java.lang.String'
+     },
++    "byte[]": {
++        "j_type" : "byte[]",
++        "jn_type": "byte[]",
++        "jni_type": "jbyteArray",
++        "jni_name": "n_%(n)s",
++        "jni_var": "char* n_%(n)s = reinterpret_cast<char*>(env->GetByteArrayElements(%(n)s, NULL))",
++    },
+ }
+ 
+ # Defines a rule to add extra prefixes for names from specific namespaces.
+@@ -511,14 +519,14 @@ class JavaWrapperGenerator(object):
+ 
+         if classinfo.base:
+             classinfo.addImports(classinfo.base)
+-        type_dict.setdefault("Ptr_"+name, {}).update(
+-            { "j_type" : classinfo.jname,
+-              "jn_type" : "long", "jn_args" : (("__int64", ".getNativeObjAddr()"),),
+-              "jni_name" : "*((Ptr<"+classinfo.fullNameCPP()+">*)%(n)s_nativeObj)", "jni_type" : "jlong",
+-              "suffix" : "J",
+-              "j_import" : "org.opencv.%s.%s" % (self.module, classinfo.jname)
++        if ("Ptr_"+name) not in type_dict:
++            type_dict["Ptr_"+name] = {
++                "j_type" : classinfo.jname,
++                "jn_type" : "long", "jn_args" : (("__int64", ".getNativeObjAddr()"),),
++                "jni_name" : "*((Ptr<"+classinfo.fullNameCPP()+">*)%(n)s_nativeObj)", "jni_type" : "jlong",
++                "suffix" : "J",
++                "j_import" : "org.opencv.%s.%s" % (self.module, classinfo.jname)
+             }
+-        )
+         logging.info('ok: class %s, name: %s, base: %s', classinfo, name, classinfo.base)
+ 
+     def add_const(self, decl, enumType=None): # [ "const cname", val, [], [] ]
+diff --git a/modules/python/src2/cv2_convert.hpp b/modules/python/src2/cv2_convert.hpp
+index 979425c3..5ef81855 100644
+--- a/modules/python/src2/cv2_convert.hpp
++++ b/modules/python/src2/cv2_convert.hpp
+@@ -182,6 +182,29 @@ struct PyOpenCV_Converter
+     }
+ };
+ 
++// There is conflict between "long long" and "int64".
++// They are the same type on some 32-bit platforms.
++template<typename T>
++struct PyOpenCV_Converter
++    < T, typename std::enable_if< std::is_same<long long, T>::value && !std::is_same<long long, int64>::value >::type >
++{
++    static inline PyObject* from(const long long& value)
++    {
++        return PyLong_FromLongLong(value);
++    }
++
++    static inline bool to(PyObject* obj, long long& value, const ArgInfo& info)
++    {
++        CV_UNUSED(info);
++        if(!obj || obj == Py_None)
++            return true;
++        else if(PyLong_Check(obj))
++            value = PyLong_AsLongLong(obj);
++        else
++            return false;
++        return value != (long long)-1 || !PyErr_Occurred();
++    }
++};
+ 
+ // --- uchar
+ template<> bool pyopencv_to(PyObject* obj, uchar& value, const ArgInfo& info);
+diff --git a/modules/python/src2/hdr_parser.py b/modules/python/src2/hdr_parser.py
+index 27f0fe09..afcc390d 100755
+--- a/modules/python/src2/hdr_parser.py
++++ b/modules/python/src2/hdr_parser.py
+@@ -190,6 +190,8 @@ class CppHeaderParser(object):
+                 angle_stack[-1] += 1
+             elif arg_type == "struct":
+                 arg_type += " " + w
++            elif prev_w in ["signed", "unsigned", "short", "long"] and w in ["char", "short", "int", "long"]:
++                arg_type += " " + w
+             elif arg_type and arg_type != "~":
+                 arg_name = " ".join(word_list[wi:])
+                 break
+diff --git a/modules/python/src2/typing_stubs_generation/predefined_types.py b/modules/python/src2/typing_stubs_generation/predefined_types.py
+index df2fd3cc..6879d1a1 100644
+--- a/modules/python/src2/typing_stubs_generation/predefined_types.py
++++ b/modules/python/src2/typing_stubs_generation/predefined_types.py
+@@ -28,6 +28,7 @@ _PREDEFINED_TYPES = (
+     PrimitiveTypeNode.int_("uint32_t"),
+     PrimitiveTypeNode.int_("size_t"),
+     PrimitiveTypeNode.int_("int64_t"),
++    PrimitiveTypeNode.int_("long long"),
+     PrimitiveTypeNode.float_("float"),
+     PrimitiveTypeNode.float_("double"),
+     PrimitiveTypeNode.bool_("bool"),
+diff --git a/modules/videoio/include/opencv2/videoio.hpp b/modules/videoio/include/opencv2/videoio.hpp
+index 6b5c1b6c..21f1c079 100644
+--- a/modules/videoio/include/opencv2/videoio.hpp
++++ b/modules/videoio/include/opencv2/videoio.hpp
+@@ -727,7 +727,7 @@ public:
+     virtual ~IStreamReader();
+ 
+     /** @brief Read bytes from stream */
+-    virtual long long read(char* buffer, long long size) = 0;
++    CV_WRAP virtual long long read(char* buffer, long long size) = 0;
+ 
+     /** @brief Sets the stream position
+      *
+@@ -736,7 +736,7 @@ public:
+      *
+      * @see fseek
+      */
+-    virtual long long seek(long long offset, int origin) = 0;
++    CV_WRAP virtual long long seek(long long offset, int origin) = 0;
+ };
+ 
+ class IVideoCapture;
+diff --git a/modules/videoio/misc/java/filelist_common b/modules/videoio/misc/java/filelist_common
+new file mode 100644
+index 00000000..c19b6f83
+--- /dev/null
++++ b/modules/videoio/misc/java/filelist_common
+@@ -0,0 +1 @@
++misc/java/src/cpp/videoio_converters.hpp
+diff --git a/modules/videoio/misc/java/gen_dict.json b/modules/videoio/misc/java/gen_dict.json
+new file mode 100644
+index 00000000..37208928
+--- /dev/null
++++ b/modules/videoio/misc/java/gen_dict.json
+@@ -0,0 +1,23 @@
++{
++    "func_arg_fix" : {
++        "read": { "buffer": {"ctype" : "byte[]"} }
++    },
++    "type_dict": {
++        "Ptr_IStreamReader": {
++            "j_type": "IStreamReader",
++            "jn_type": "IStreamReader",
++            "jni_name": "n_%(n)s",
++            "jni_type": "jobject",
++            "jni_var": "auto n_%(n)s = makePtr<JavaStreamReader>(env, source)",
++            "j_import": "org.opencv.videoio.IStreamReader"
++        },
++        "vector_VideoCaptureAPIs": {
++            "j_type": "List<Integer>",
++            "jn_type": "List<Integer>",
++            "jni_type": "jobject",
++            "jni_var": "std::vector< cv::VideoCaptureAPIs > %(n)s",
++            "suffix": "Ljava_util_List",
++            "v_type": "vector_VideoCaptureAPIs"
++        }
++    }
++}
+diff --git a/modules/videoio/misc/java/src/cpp/videoio_converters.cpp b/modules/videoio/misc/java/src/cpp/videoio_converters.cpp
+new file mode 100644
+index 00000000..6761effb
+--- /dev/null
++++ b/modules/videoio/misc/java/src/cpp/videoio_converters.cpp
+@@ -0,0 +1,54 @@
++#include "videoio_converters.hpp"
++
++JavaStreamReader::JavaStreamReader(JNIEnv* _env, jobject _obj) : env(_env)
++{
++    obj = env->NewGlobalRef(_obj);
++    jclass cls = env->GetObjectClass(obj);
++    m_read = env->GetMethodID(cls, "read", "([BJ)J");
++    m_seek = env->GetMethodID(cls, "seek", "(JI)J");
++}
++
++JavaStreamReader::~JavaStreamReader()
++{
++    env->DeleteGlobalRef(obj);
++}
++
++long long JavaStreamReader::read(char* buffer, long long size)
++{
++    if (!m_read)
++        return 0;
++    jbyteArray jBuffer = env->NewByteArray(static_cast<jsize>(size));
++    if (!jBuffer)
++        return 0;
++    jlong res = env->CallLongMethod(obj, m_read, jBuffer, size);
++    env->GetByteArrayRegion(jBuffer, 0, static_cast<jsize>(size), reinterpret_cast<jbyte*>(buffer));
++    env->DeleteLocalRef(jBuffer);
++    return res;
++}
++
++long long JavaStreamReader::seek(long long offset, int way)
++{
++    if (!m_seek)
++        return 0;
++    return env->CallLongMethod(obj, m_seek, offset, way);
++}
++
++// Same as dnn::vector_Target_to_List
++jobject vector_VideoCaptureAPIs_to_List(JNIEnv* env, std::vector<cv::VideoCaptureAPIs>& vs)
++{
++    static jclass juArrayList   = ARRAYLIST(env);
++    static jmethodID m_create   = CONSTRUCTOR(env, juArrayList);
++    jmethodID m_add       = LIST_ADD(env, juArrayList);
++
++    static jclass jInteger = env->FindClass("java/lang/Integer");
++    static jmethodID m_create_Integer = env->GetMethodID(jInteger, "<init>", "(I)V");
++
++    jobject result = env->NewObject(juArrayList, m_create, vs.size());
++    for (size_t i = 0; i < vs.size(); ++i)
++    {
++        jobject element = env->NewObject(jInteger, m_create_Integer, vs[i]);
++        env->CallBooleanMethod(result, m_add, element);
++        env->DeleteLocalRef(element);
++    }
++    return result;
++}
+diff --git a/modules/videoio/misc/java/src/cpp/videoio_converters.hpp b/modules/videoio/misc/java/src/cpp/videoio_converters.hpp
+new file mode 100644
+index 00000000..70027df0
+--- /dev/null
++++ b/modules/videoio/misc/java/src/cpp/videoio_converters.hpp
+@@ -0,0 +1,25 @@
++#ifndef VIDEOIO_CONVERTERS_HPP
++#define VIDEOIO_CONVERTERS_HPP
++
++#include <jni.h>
++#include "opencv_java.hpp"
++#include "opencv2/core.hpp"
++#include "opencv2/videoio/videoio.hpp"
++
++class JavaStreamReader : public cv::IStreamReader
++{
++public:
++    JavaStreamReader(JNIEnv* env, jobject obj);
++    ~JavaStreamReader();
++    long long read(char* buffer, long long size) CV_OVERRIDE;
++    long long seek(long long offset, int way) CV_OVERRIDE;
++
++private:
++    JNIEnv* env;
++    jobject obj;
++    jmethodID m_read, m_seek;
++};
++
++jobject vector_VideoCaptureAPIs_to_List(JNIEnv* env, std::vector<cv::VideoCaptureAPIs>& vs);
++
++#endif
+diff --git a/modules/videoio/misc/java/test/VideoCaptureTest.java b/modules/videoio/misc/java/test/VideoCaptureTest.java
+index 9609a556..02d8ba55 100644
+--- a/modules/videoio/misc/java/test/VideoCaptureTest.java
++++ b/modules/videoio/misc/java/test/VideoCaptureTest.java
+@@ -1,27 +1,41 @@
+ package org.opencv.test.videoio;
+ 
+ import java.util.List;
++import java.io.File;
++import java.io.RandomAccessFile;
++import java.io.IOException;
++import java.io.FileNotFoundException;
+ 
++import org.opencv.core.Mat;
+ import org.opencv.core.Size;
++import org.opencv.core.MatOfInt;
+ import org.opencv.videoio.Videoio;
+ import org.opencv.videoio.VideoCapture;
++import org.opencv.videoio.IStreamReader;
+ 
+ import org.opencv.test.OpenCVTestCase;
+ 
+ public class VideoCaptureTest extends OpenCVTestCase {
++    private final static String ENV_OPENCV_TEST_DATA_PATH = "OPENCV_TEST_DATA_PATH";
+ 
+     private VideoCapture capture;
+     private boolean isOpened;
+     private boolean isSucceed;
++    private File testDataPath;
+ 
+     @Override
+     protected void setUp() throws Exception {
+         super.setUp();
+ 
+         capture = null;
+-        isTestCaseEnabled = false;
+         isSucceed = false;
+         isOpened = false;
++
++        String envTestDataPath = System.getenv(ENV_OPENCV_TEST_DATA_PATH);
++
++        if(envTestDataPath == null) throw new Exception(ENV_OPENCV_TEST_DATA_PATH + " has to be defined!");
++
++        testDataPath = new File(envTestDataPath);
+     }
+ 
+     public void testGrab() {
+@@ -61,4 +75,69 @@ public class VideoCaptureTest extends OpenCVTestCase {
+         assertNotNull(capture);
+     }
+ 
++    public void testConstructorStream() throws FileNotFoundException {
++        // Check backend is available
++        Integer apiPref = Videoio.CAP_ANY;
++        for (Integer backend : Videoio.getStreamBufferedBackends())
++        {
++            if (!Videoio.hasBackend(backend))
++                continue;
++            if (!Videoio.isBackendBuiltIn(backend))
++            {
++                int[] abi = new int[1], api = new int[1];
++                Videoio.getStreamBufferedBackendPluginVersion(backend, abi, api);
++                if (abi[0] < 1 || (abi[0] == 1 && api[0] < 2))
++                    continue;
++            }
++            apiPref = backend;
++            break;
++        }
++        if (apiPref == Videoio.CAP_ANY)
++        {
++            throw new TestSkipException();
++        }
++
++        RandomAccessFile f = new RandomAccessFile(new File(testDataPath, "cv/video/768x576.avi"), "r");
++
++        IStreamReader stream = new IStreamReader(0)
++        {
++            @Override
++            public long read(byte[] buffer, long size)
++            {
++                try
++                {
++                    return Math.max(f.read(buffer), 0);
++                }
++                catch (IOException e)
++                {
++                    System.out.println(e.getMessage());
++                    return 0;
++                }
++            }
++
++            @Override
++            public long seek(long offset, int origin)
++            {
++                try
++                {
++                    if (origin == 0)
++                        f.seek(offset);
++                    return f.getFilePointer();
++                }
++                catch (IOException e)
++                {
++                    System.out.println(e.getMessage());
++                    return 0;
++                }
++            }
++        };
++        capture = new VideoCapture(stream, apiPref, new MatOfInt());
++        assertNotNull(capture);
++        assertTrue(capture.isOpened());
++
++        Mat frame = new Mat();
++        assertTrue(capture.read(frame));
++        assertEquals(frame.rows(), 576);
++        assertEquals(frame.cols(), 768);
++    }
+ }
+
+```
+
+## Source excerpt: modules/python/src2/cv2_convert.hpp (line 152)
+            value = (unsigned int)PyLong_AsLong(obj);
+        else
+            return false;
+        return value != (unsigned int)-1 || !PyErr_Occurred();
+    }
+};
+
+// There is conflict between "uint64_t" and "size_t".
+// They are the same type on some 32-bit platforms.
+template<typename T>
+struct PyOpenCV_Converter
+    < T, typename std::enable_if< std::is_same<uint64_t, T>::value && !std::is_same<uint64_t, size_t>::value >::type >
+{
+    static inline PyObject* from(const uint64_t& value)
+    {
+        return PyLong_FromUnsignedLongLong(value);
+    }
+
+    static inline bool to(PyObject* obj, uint64_t& value, const ArgInfo& info)
+    {
+        CV_UNUSED(info);
+        if(!obj || obj == Py_None)
+            return true;
+        if(PyInt_Check(obj))
+            value = (uint64_t)PyInt_AsUnsignedLongLongMask(obj);
+        else if(PyLong_Check(obj))
+            value = (uint64_t)PyLong_AsUnsignedLongLong(obj);
+        else
+            return false;
+        return value != (uint64_t)-1 || !PyErr_Occurred();
+    }
+};
+
+// There is conflict between "long long" and "int64".
+// They are the same type on some 32-bit platforms.
+template<typename T>
+struct PyOpenCV_Converter
+    < T, typename std::enable_if< std::is_same<long long, T>::value && !std::is_same<long long, int64>::value >::type >
+{
+    static inline PyObject* from(const long long& value)
+    {
+        return PyLong_FromLongLong(value);
+    }
+
+    static inline bool to(PyObject* obj, long long& value, const ArgInfo& info)
+    {
+        CV_UNUSED(info);
+        if(!obj || obj == Py_None)
+            return true;
+        else if(PyLong_Check(obj))
+            value = PyLong_AsLongLong(obj);
+        else
+            return false;
+        return value != (long long)-1 || !PyErr_Occurred();
+    }
+};
+
+// --- uchar
+template<> bool pyopencv_to(PyObject* obj, uchar& value, const ArgInfo& info);
+template<> PyObject* pyopencv_from(const uchar& value);
+
+// --- char
+template<> bool pyopencv_to(PyObject* obj, char& value, const ArgInfo& info);
+
+// --- double
+template<> bool pyopencv_to(PyObject* obj, double& value, const ArgInfo& info);
+template<> PyObject* pyopencv_from(const double& value);
+
+// --- float
+template<> bool pyopencv_to(PyObject* obj, float& value, const ArgInfo& info);
+template<> PyObject* pyopencv_from(const float& value);
+
+// --- string
+template<> bool pyopencv_to(PyObject* obj, cv::String &value, const ArgInfo& info);
+template<> PyObject* pyopencv_from(const cv::String& value);
+#if CV_VERSION_MAJOR == 3
+template<> PyObject* pyopencv_from(const std::string& value);
+#endif
+
+// --- Size
+template<> bool pyopencv_to(PyObject* obj, cv::Size& sz, const ArgInfo& info);
+template<> PyObject* pyopencv_from(const cv::Size& sz);
+template<> bool pyopencv_to(PyObject* obj, cv::Size_<float>& sz, const ArgInfo& info);
+template<> PyObject* pyopencv_from(const cv::Size_<float>& sz);
+
+// --- Rect
+template<> bool pyopencv_to(PyObject* obj, cv::Rect& r, const ArgInfo& info);
+template<> PyObject* pyopencv_from(const cv::Rect& r);
+template<> bool pyopencv_to(PyObject* obj, cv::Rect2f& r, const ArgInfo& info);
+template<> PyObject* pyopencv_from(const cv::Rect2f& r);
+template<> bool pyopencv_to(PyObject* obj, cv::Rect2d& r, const ArgInfo& info);
+template<> PyObject* pyopencv_from(const cv::Rect2d& r);
+
+// --- RotatedRect
+template<> bool pyopencv_to(PyObject* obj, cv::RotatedRect& dst, const ArgInfo& info);
+template<> PyObject* pyopencv_from(const cv::RotatedRect& src);
+
+// --- Range
+template<> bool pyopencv_to(PyObject* obj, cv::Range& r, const ArgInfo& info);
+template<> PyObject* pyopencv_from(const cv::Range& r);
+
+// --- Point
+template<> bool pyopencv_to(PyObject* obj, cv::Point& p, const ArgInfo& info);
+template<> PyObject* pyopencv_from(const cv::Point& p);
+template<> bool pyopencv_to(PyObject* obj, cv::Point2f& p, const ArgInfo& info);
+template<> PyObject* pyopencv_from(const cv::Point2f& p);
+template<> bool pyopencv_to(PyObject* obj, cv::Point2d& p, const ArgInfo& info);
+template<> PyObject* pyopencv_from(const cv::Point2d& p);
+template<> bool pyopencv_to(PyObject* obj, cv::Point3i& p, const ArgInfo& info);
+template<> PyObject* pyopencv_from(const cv::Point3i& p);
+template<> bool pyopencv_to(PyObject* obj, cv::Point3f& p, const ArgInfo& info);
+template<> PyObject* pyopencv_from(const cv::Point3f& p);
+template<> bool pyopencv_to(PyObject* obj, cv::Point3d& p, const ArgInfo& info);
+template<> PyObject* pyopencv_from(const cv::Point3d& p);
+
+// --- Vec
+template<typename _Tp, int cn>
+bool pyopencv_to(PyObject* o, cv::Vec<_Tp, cn>& vec, const ArgInfo& info)
+{
+    return pyopencv_to(o, (cv::Matx<_Tp, cn, 1>&)vec, info);
+}
+bool pyopencv_to(PyObject* obj, cv::Vec4d& v, ArgInfo& info);
+PyObject* pyopencv_from(const cv::Vec4d& v);
+bool pyopencv_to(PyObject* obj, cv::Vec4f& v, ArgInfo& info);
+PyObject* pyopencv_from(const cv::Vec4f& v);
+bool pyopencv_to(PyObject* obj, cv::Vec4i& v, ArgInfo& info);
+PyObject* pyopencv_from(const cv::Vec4i& v);
+bool pyopencv_to(PyObject* obj, cv::Vec3d& v, ArgInfo& info);
+PyObject* pyopencv_from(const cv::Vec3d& v);
+bool pyopencv_to(PyObject* obj, cv::Vec3f& v, ArgInfo& info);
+PyObject* pyopencv_from(const cv::Vec3f& v);
+bool pyopencv_to(PyObject* obj, cv::Vec3i& v, ArgInfo& info);
+PyObject* pyopencv_from(const cv::Vec3i& v);
+bool pyopencv_to(PyObject* obj, cv::Vec2d& v, ArgInfo& info);
+PyObject* pyopencv_from(const cv::Vec2d& v);
+bool pyopencv_to(PyObject* obj, cv::Vec2f& v, ArgInfo& info);
+PyObject* pyopencv_from(const cv::Vec2f& v);
+bool pyopencv_to(PyObject* obj, cv::Vec2i& v, ArgInfo& info);
+PyObject* pyopencv_from(const cv::Vec2i& v);
+
+// --- TermCriteria
+template<> bool pyopencv_to(PyObject* obj, cv::TermCriteria& dst, const ArgInfo& info);
+template<> PyObject* pyopencv_from(const cv::TermCriteria& src);
+
+// --- Moments
+template<> PyObject* pyopencv_from(const cv::Moments& m);
+
+// --- pair
+template<> PyObject* pyopencv_from(const std::pair<int, double>& src);
+
+// --- vector
+template <typename Tp>
+struct pyopencvVecConverter;
+
+t
+## Source excerpt: modules/python/src2/cv2_convert.cpp (line 1)
+// must be defined before importing numpy headers
+// https://numpy.org/doc/1.17/reference/c-api.array.html#importing-the-api
+#define NO_IMPORT_ARRAY
+#define PY_ARRAY_UNIQUE_SYMBOL opencv_ARRAY_API
+
+#include "cv2_convert.hpp"
+#include "cv2_numpy.hpp"
+#include "cv2_util.hpp"
+#include "opencv2/core/utils/logger.hpp"
+
+PyTypeObject* pyopencv_Mat_TypePtr = nullptr;
+
+//======================================================================================================================
+
+using namespace cv;
+
+template <typename T>
+static std::string pycv_dumpArray(const T* arr, int n)
+{
+    std::ostringstream out;
+    out << "[";
+    for (int i = 0; i < n; ++i)
+        out << " " << arr[i];
+    out << " ]";
+    return out.str();
+}
+
+static inline std::string getArrayTypeName(PyArrayObject* arr)
+{
+    PyArray_Descr* dtype = PyArray_DESCR(arr);
+    PySafeObject dtype_str(PyObject_Str(reinterpret_cast<PyObject*>(dtype)));
+    if (!dtype_str)
+    {
+        // Fallback to typenum value
+        return cv::format("%d", PyArray_TYPE(arr));
+    }
+    std::string type_name;
+    if (!getUnicodeString(dtype_str, type_name))
+    {
+        // Failed to get string from bytes object - clear set TypeError and
+        // fallback to typenum value
+        PyErr_Clear();
+        return cv::format("%d", PyArray_TYPE(arr));
+    }
+    return type_name;
+}
+
+//======================================================================================================================
+
+// --- Mat
+
+// special case, when the converter needs full ArgInfo structure
+template<>
+bool pyopencv_to(PyObject* o, Mat& m, const ArgInfo& info)
+{
+    if(!o || o == Py_None)
+    {
+        if( !m.data )
+            m.allocator = &GetNumpyAllocator();
+        return true;
+    }
+
+    if( PyInt_Check(o) )
+    {
+        double v[] = {static_cast<double>(PyInt_AsLong((PyObject*)o)), 0., 0., 0.};
+        if ( info.arithm_op_src )
+        {
+            // Normally cv.XXX(x) means cv.XXX( (x, 0., 0., 0.) );
+            // However  cv.add(mat,x) means cv::add(mat, (x,x,x,x) ).
+            v[1] = v[0];
+            v[2] = v[0];
+            v[3] = v[0];
+        }
+        m = Mat(4, 1, CV_64F, v).clone();
+        return true;
+    }
+    if( PyFloat_Check(o) )
+    {
+        double v[] = {PyFloat_AsDouble((PyObject*)o), 0., 0., 0.};
+
+       if ( info.arithm_op_src )
+        {
+            // Normally cv.XXX(x) means cv.XXX( (x, 0., 0., 0.) );
+            // However  cv.add(mat,x) means cv::add(mat, (x,x,x,x) ).
+            v[1] = v[0];
+            v[2] = v[0];
+            v[3] = v[0];
+        }
+        m = Mat(4, 1, CV_64F, v).clone();
+        return true;
+    }
+    if( PyTuple_Check(o) )
+    {
+        // see https://github.com/opencv/opencv/issues/24057
+        const int sz  = (int)PyTuple_Size((PyObject*)o);
+        const int sz2 = info.arithm_op_src ? std::max(4, sz) : sz; // Scalar has 4 elements.
+        m = Mat::zeros(sz2, 1, CV_64F);
+        for( int i = 0; i < sz; i++ )
+        {
+            PyObject* oi = PyTuple_GetItem(o, i);
+            if( PyInt_Check(oi) )
+                m.at<double>(i) = (double)PyInt_AsLong(oi);
+            else if( PyFloat_Check(oi) )
+                m.at<double>(i) = (double)PyFloat_AsDouble(oi);
+            else
+            {
+                failmsg("%s is not a numerical tuple", info.name);
+                m.release();
+                return false;
+            }
+        }
+        return true;
+    }
+
+    if( !PyArray_Check(o) )
+    {
+        failmsg("%s is not a numpy array, neither a scalar", info.name);
+        return false;
+    }
+
+    PyArrayObject* oarr = (PyArrayObject*) o;
+
+    if (info.outputarg && !PyArray_ISWRITEABLE(oarr))
+    {
+        failmsg("%s marked as output argument, but provided NumPy array "
+                "marked as readonly", info.name);
+        return false;
+    }
+
+    bool needcopy = false, needcast = false;
+    int typenum = PyArray_TYPE(oarr), new_typenum = typenum;
+    int type = typenum == NPY_UBYTE ? CV_8U :
+               typenum == NPY_BYTE ? CV_8S :
+               typenum == NPY_USHORT ? CV_16U :
+               typenum == NPY_SHORT ? CV_16S :
+               typenum == NPY_INT ? CV_32S :
+               typenum == NPY_INT32 ? CV_32S :
+               typenum == NPY_HALF ? CV_16F :
+               typenum == NPY_FLOAT ? CV_32F :
+               typenum == NPY_DOUBLE ? CV_64F : -1;
+
+    if( type < 0 )
+    {
+        if( typenum == NPY_INT64 || typenum == NPY_UINT64 || typenum == NPY_LONG )
+        {
+            needcopy = needcast = true;
+            new_typenum = NPY_INT;
+            type = CV_32S;
+        }
+        else
+        {
+            const std::string dtype_name = getArrayTypeName(oarr);
+            failmsg("%s data type = %s is not supported", info.name,
+                    dtype_name.c_str());
+            return false;
+        }
+    }
+
+#ifndef CV_MAX_DIM
+    const int CV_MAX_DIM = 32;
+#endif
+
+    int ndims = PyArray_NDIM(oarr);
+    if(ndims >= CV_MAX_DIM)
+    {
+        failmsg("%s dimensionality (=%d) is too high", info.name, ndims);
+        return false;
+    }
+
+    size_t elemsize = CV_ELEM_SIZE1(type);
+    const npy_intp* _sizes = PyArray_DIMS(oarr);
+    const npy_intp* _strides = PyArray_STRIDES(oarr);
+
+    CV_LOG_DEBUG(NULL, "Incoming ndarray '" << info.name << "': ndims=" << ndims << "  _sizes=" << pycv_dumpArray(_sizes, ndims) << "  _strides=" << pycv_dumpArray(_strides, ndims));
+
+    bool ismultichannel = ndims == 3 && _sizes[2] <= CV_CN_MAX && !info.nd_mat;
+    if (pyopencv_Mat_TypePtr && PyObject_TypeCheck(o, pyopencv_Mat_TypePtr))
+    {
+        bool wrapChannels = false;
+        PyObject* pyobj_wrap_channels = PyObject_GetAttrString(o, "wrap_channels");
+        if (pyobj_wrap_channels)
+        {
+            if (!pyopencv_to_safe(pyobj_wrap_channels, wrapChannels, ArgInfo("cv.Mat.wrap_channels", 0)))
+            {
+                // TODO extra message
+                Py_DECREF(pyobj_wrap_channels);
+                return false;
+            }
+            Py_DECREF(pyobj_wrap_channels)
+## Source excerpt: modules/python/src2/cv2.hpp (line 1)
+#ifndef CV2_HPP
+#define CV2_HPP
+
+//warning number '5033' not a valid compiler warning in vc12
+#if defined(_MSC_VER) && (_MSC_VER > 1800)
+// eliminating duplicated round() declaration
+#define HAVE_ROUND 1
+#pragma warning(push)
+#pragma warning(disable:5033)  // 'register' is no longer a supported storage class
+#endif
+
+// #define CVPY_DYNAMIC_INIT
+// #define Py_DEBUG
+
+#if defined(CVPY_DYNAMIC_INIT) && !defined(Py_DEBUG)
+#   ifndef PYTHON3_LIMITED_API_VERSION
+#       define PYTHON3_LIMITED_API_VERSION 0x03060000
+#   endif
+#   define Py_LIMITED_API PYTHON3_LIMITED_API_VERSION
+#endif
+
+#include <cmath>
+#include <Python.h>
+#include <limits>
+
+#if PY_MAJOR_VERSION < 3
+#undef CVPY_DYNAMIC_INIT
+#else
+#define CV_PYTHON_3 1
+#endif
+
+#if defined(_MSC_VER) && (_MSC_VER > 1800)
+#pragma warning(pop)
+#endif
+
+#define MODULESTR "cv2"
+#define NPY_NO_DEPRECATED_API NPY_1_7_API_VERSION
+
+#include <numpy/ndarrayobject.h>
+
+#include "pycompat.hpp"
+
+class ArgInfo
+{
+private:
+    static const uint32_t arg_outputarg_flag     = 0x1;
+    static const uint32_t arg_arithm_op_src_flag = 0x2;
+    static const uint32_t arg_pathlike_flag      = 0x4;
+    static const uint32_t arg_nd_mat_flag        = 0x8;
+
+public:
+    const char* name;
+    bool outputarg;
+    bool arithm_op_src;
+    bool pathlike;
+    bool nd_mat;
+    // more fields may be added if necessary
+
+    ArgInfo(const char* name_, uint32_t arg_) :
+        name(name_),
+        outputarg((arg_ & arg_outputarg_flag) != 0),
+        arithm_op_src((arg_ & arg_arithm_op_src_flag) != 0),
+        pathlike((arg_ & arg_pathlike_flag) != 0),
+        nd_mat((arg_ & arg_nd_mat_flag) != 0) {}
+
+private:
+    ArgInfo(const ArgInfo&) = delete;
+    ArgInfo& operator=(const ArgInfo&) = delete;
+};
+
+
+#endif // CV2_HPP

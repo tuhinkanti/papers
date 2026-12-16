@@ -1,0 +1,28 @@
+{
+ "status": "DELIVERED",
+ "findings": [
+  {
+   "path": "enterprise/backend/src/metabase_enterprise/workspaces/core.clj",
+   "start_line": 250,
+   "end_line": 256,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The two entry points disagree on when checkpoints are forgotten. `set-instance-workspace!` (around line 231) calls `forget-checkpoints!` for every database in `changed`, and its docstring includes a schema that is newly set after being empty. `delete-stale-table-remappings!` only forgets when the previous row had a schema, as its docstring says: \"changed from one it had\". So a PUT to `/api/database/:id` that moves a database from no workspace schema to `ws_x` keeps the checkpoints of incremental transforms that previously wrote to the real schema. The next run then reads from the checkpoint and writes only the newer rows into the empty workspace target, which silently leaves that target incomplete. The filter is truncated in the packet, so confirm its exact condition, but the checkpoint call inherits the remap-row rule instead of the one used at boot."
+  },
+  {
+   "path": "src/metabase/transforms/db.clj",
+   "start_line": 630,
+   "end_line": 638,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`forget-checkpoints-of-target-databases!` selects transforms only by the denormalized `target_db_id` column. The packet's own test has to set `target_db_id` by hand, with a comment that a plain insert derives no `target_db_id`. Any incremental transform whose checkpoint is set but whose `target_db_id` is NULL or stale will silently keep its checkpoint when its database's workspace schema changes. The packet doesn't show how `target_db_id` is kept in sync when a transform's target is edited, so this invariant is unverified. Deriving the database from the target definition, or adding a check that the column is maintained, would remove the dependency."
+  }
+ ],
+ "attempts": 1,
+ "in": 5539,
+ "out": 9001,
+ "usd": 0.0050544,
+ "reported_usd": 0.00462903
+}

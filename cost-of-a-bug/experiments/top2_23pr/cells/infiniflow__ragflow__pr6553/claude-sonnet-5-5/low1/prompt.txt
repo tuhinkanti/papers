@@ -1,0 +1,466 @@
+# Pull Request Under Review
+- Repository: infiniflow/ragflow
+- Language: Python
+- PR Number: #6553
+- Title: (unavailable)
+- Base Commit: b1c874698469ac999d210cd8cde59425781e4da2
+- Review Commit: 705123406ec7cd5eb1f9be26f6c5c31357aeffc9
+
+## Unified Diff
+```diff
+diff --git a/api/apps/api_app.py b/api/apps/api_app.py
+index 1de94be..9fc7c75 100644
+--- a/api/apps/api_app.py
++++ b/api/apps/api_app.py
+@@ -615,7 +615,7 @@ def document_rm():
+     tenant_id = objs[0].tenant_id
+     req = request.json
+     try:
+-        doc_ids = [DocumentService.get_doc_id_by_doc_name(doc_name) for doc_name in req.get("doc_names", [])]
++        doc_ids = DocumentService.get_doc_ids_by_doc_names(req.get("doc_names", []))
+         for doc_id in req.get("doc_ids", []):
+             if doc_id not in doc_ids:
+                 doc_ids.append(doc_id)
+@@ -633,11 +633,16 @@ def document_rm():
+     FileService.init_knowledgebase_docs(pf_id, tenant_id)
+ 
+     errors = ""
++    docs = DocumentService.get_by_ids(doc_ids)
++    doc_dic = {}
++    for doc in docs:
++        doc_dic[doc.id] = doc
++
+     for doc_id in doc_ids:
+         try:
+-            e, doc = DocumentService.get_by_id(doc_id)
+-            if not e:
++            if doc_id not in doc_dic:
+                 return get_data_error_result(message="Document not found!")
++            doc = doc_dic[doc_id]
+             tenant_id = DocumentService.get_tenant_id(doc_id)
+             if not tenant_id:
+                 return get_data_error_result(message="Tenant not found!")
+diff --git a/api/db/services/common_service.py b/api/db/services/common_service.py
+index 3af19ce..05eb3d5 100644
+--- a/api/db/services/common_service.py
++++ b/api/db/services/common_service.py
+@@ -263,6 +263,16 @@ class CommonService:
+         # Returns:
+         #     Number of records deleted
+         return cls.model.delete().where(cls.model.id == pid).execute()
++    
++    @classmethod
++    @DB.connection_context()
++    def delete_by_ids(cls, pids):
++        # Delete multiple records by their IDs
++        # Args:
++        #     pids: List of record IDs
++        # Returns:
++        #     Number of records deleted
++        return cls.model.delete().where(cls.model.id.in_(pids)).execute()
+ 
+     @classmethod
+     @DB.connection_context()
+diff --git a/api/db/services/document_service.py b/api/db/services/document_service.py
+index 292f8c5..2a84956 100644
+--- a/api/db/services/document_service.py
++++ b/api/db/services/document_service.py
+@@ -327,6 +327,17 @@ class DocumentService(CommonService):
+         if not doc_id:
+             return
+         return doc_id[0]["id"]
++    
++    @classmethod
++    @DB.connection_context()
++    def get_doc_ids_by_doc_names(cls, doc_names):
++        fields = [cls.model.id]
++        doc_ids = cls.model.select(*fields) \
++            .where(cls.model.name.in_(doc_names))
++        doc_ids = doc_ids.dicts()
++        if not doc_ids:
++            return
++        return [doc["id"] for doc in doc_ids]
+ 
+     @classmethod
+     @DB.connection_context()
+diff --git a/api/db/services/user_canvas_version.py b/api/db/services/user_canvas_version.py
+index 414a1a8..d4a1b07 100644
+--- a/api/db/services/user_canvas_version.py
++++ b/api/db/services/user_canvas_version.py
+@@ -31,8 +31,11 @@ class UserCanvasVersionService(CommonService):
+         try:
+             user_canvas_version = cls.model.select().where(cls.model.user_canvas_id == user_canvas_id).order_by(cls.model.create_time.desc())
+             if user_canvas_version.count() > 20:
++                delete_ids = []
+                 for i in range(20, user_canvas_version.count()):
+-                    cls.delete(user_canvas_version[i].id)
++                    delete_ids.append(user_canvas_version[i].id)
++                
++                UserCanvasVersionService.delete_by_ids(delete_ids)
+             return True
+         except DoesNotExist:
+             return None
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `api/apps/api_app.py` (at 705123406ec7)
+```
+    1 | #
+    2 | #  Copyright 2024 The InfiniFlow Authors. All Rights Reserved.
+    3 | #
+    4 | #  Licensed under the Apache License, Version 2.0 (the "License");
+    5 | #  you may not use this file except in compliance with the License.
+    6 | #  You may obtain a copy of the License at
+    7 | #
+    8 | #      http://www.apache.org/licenses/LICENSE-2.0
+    9 | #
+   10 | #  Unless required by applicable law or agreed to in writing, software
+   11 | #  distributed under the License is distributed on an "AS IS" BASIS,
+   12 | #  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   13 | #  See the License for the specific language governing permissions and
+   14 | #  limitations under the License.
+   15 | #
+   16 | import json
+   17 | import os
+   18 | import re
+   19 | from datetime import datetime, timedelta
+   20 | from flask import request, Response
+   21 | from api.db.services.llm_service import TenantLLMService
+   22 | from flask_login import login_required, current_user
+   23 | 
+   24 | from api.db import FileType, LLMType, ParserType, FileSource
+   25 | from api.db.db_models import APIToken, Task, File
+   26 | from api.db.services import duplicate_name
+   27 | from api.db.services.api_service import APITokenService, API4ConversationService
+   28 | from api.db.services.dialog_service import DialogService, chat
+   29 | from api.db.services.document_service import DocumentService, doc_upload_and_parse
+   30 | from api.db.services.file2document_service import File2DocumentService
+   31 | from api.db.services.file_service import FileService
+   32 | from api.db.services.knowledgebase_service import KnowledgebaseService
+   33 | from api.db.services.task_service import queue_tasks, TaskService
+   34 | from api.db.services.user_service import UserTenantService
+   35 | from api import settings
+   36 | from api.utils import get_uuid, current_timestamp, datetime_format
+   37 | from api.utils.api_utils import server_error_response, get_data_error_result, get_json_result, validate_request, \
+   38 |     generate_confirmation_token
+   39 | 
+   40 | from api.utils.file_utils import filename_type, thumbnail
+   41 | from rag.app.tag import label_question
+   42 | from rag.prompts import keyword_extraction
+   43 | from rag.utils.storage_factory import STORAGE_IMPL
+   44 | 
+   45 | from api.db.services.canvas_service import UserCanvasService
+   46 | from agent.canvas import Canvas
+   47 | from functools import partial
+   48 | 
+   49 | 
+   50 | @manager.route('/new_token', methods=['POST'])  # noqa: F821
+   51 | @login_required
+   52 | def new_token():
+   53 |     req = request.json
+   54 |     try:
+   55 |         tenants = UserTenantService.query(user_id=current_user.id)
+   56 |         if not tenants:
+   57 |             return get_data_error_result(message="Tenant not found!")
+   58 | 
+   59 |         tenant_id = tenants[0].tenant_id
+   60 |         obj = {"tenant_id": tenant_id, "token": generate_confirmation_token(tenant_id),
+   61 |                "create_time": current_timestamp(),
+   62 |                "create_date": datetime_format(datetime.now()),
+   63 |                "update_time": None,
+   64 |                "update_date": None
+   65 |                }
+   66 |         if req.get("canvas_id"):
+   67 |             obj["dialog_id"] = req["canvas_id"]
+   68 |             obj["source"] = "agent"
+   69 |         else:
+   70 |             obj["dialog_id"] = req["dialog_id"]
+   71 | 
+   72 |         if not APITokenService.save(**obj):
+   73 |             return get_data_error_result(message="Fail to new a dialog!")
+   74 | 
+   75 |         return get_json_result(data=obj)
+   76 |     except Exception as e:
+   77 |         return server_error_response(e)
+   78 | 
+   79 | 
+   80 | @manager.route('/token_list', methods=['GET'])  # noqa: F821
+   81 | @login_required
+   82 | def token_list():
+   83 |     try:
+   84 |         tenants = UserTenantService.query(user_id=current_user.id)
+   85 |         if not tenants:
+   86 |             return get_data_error_result(message="Tenant not found!")
+   87 | 
+   88 |         id = request.args["dialog_id"] if "dialog_id" in request.args else request.args["canvas_id"]
+   89 |         objs = APITokenService.query(tenant_id=tenants[0].tenant_id, dialog_id=id)
+   90 |         return get_json_result(data=[o.to_dict() for o in objs])
+   91 |     except Exception as e:
+   92 |         return server_error_response(e)
+   93 | 
+   94 | 
+   95 | @manager.route('/rm', methods=['POST'])  # noqa: F821
+   96 | @validate_request("tokens", "tenant_id")
+   97 | @login_required
+   98 | def rm():
+   99 |     req = request.json
+  100 |     try:
+  101 |         for token in req["tokens"]:
+  102 |             APITokenService.filter_delete(
+  103 |                 [APIToken.tenant_id == req["tenant_id"], APIToken.token == token])
+  104 |         return get_json_result(data=True)
+  105 |     except Exception as e:
+  106 |         return server_error_response(e)
+  107 | 
+  108 | 
+  109 | @manager.route('/stats', methods=['GET'])  # noqa: F821
+  110 | @login_required
+  111 | def stats():
+  112 |     try:
+  113 |         tenants = UserTenantService.query(user_id=current_user.id)
+  114 |         if not tenants:
+  115 |             return get_data_error_result(message="Tenant not found!")
+  116 |         objs = API4ConversationService.stats(
+  117 |             tenants[0].tenant_id,
+  118 |             request.args.get(
+  119 |                 "from_date",
+  120 |                 (datetime.now() -
+  121 |                  timedelta(
+  122 |                      days=7)).strftime("%Y-%m-%d 00:00:00")),
+  123 |             request.args.get(
+  124 |                 "to_date",
+  125 |                 datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+  126 |             "agent" if "canvas_id" in request.args else None)
+  127 |         res = {
+  128 |             "pv": [(o["dt"], o["pv"]) for o in objs],
+  129 |             "uv": [(o["dt"], o["uv"]) for o in objs],
+  130 |             "speed": [(o["dt"], float(o["tokens"]) / (float(o["duration"] + 0.1))) for o in objs],
+  131 |             "tokens": [(o["dt"], float(o["tokens"]) / 1000.) for o in objs],
+  132 |             "round": [(o["dt"], o["round"]) for o in objs],
+  133 |             "thumb_up": [(o["dt"], o["thumb_up"]) for o in objs]
+  134 |         }
+  135 |         return get_json_result(data=res)
+  136 |     except Exception as e:
+  137 |         return server_error_response(e)
+  138 | 
+  139 | 
+  140 | @manager.route('/new_conversation', methods=['GET'])  # noqa: F821
+  141 | def set_conversation():
+  142 |     token = request.headers.get('Authorization').split()[1]
+  143 |     objs = APIToken.query(token=token)
+  144 |     if not objs:
+  145 |         return get_json_result(
+  146 |             data=False, message='Authentication error: API key is invalid!"', code=settings.RetCode.AUTHENTICATION_ERROR)
+  147 |     try:
+  148 |         if objs[0].source == "agent":
+  149 |             e, cvs = UserCanvasService.get_by_id(objs[0].dialog_id)
+  150 |             if not e:
+  151 |                 return server_error_response("canvas not found.")
+  152 |             if not isinstance(cvs.dsl, str):
+  153 |                 cvs.dsl = json.dumps(cvs.dsl, ensure_ascii=False)
+  154 |             canvas = Canvas(cvs.dsl, objs[0].tenant_id)
+  155 |             conv = {
+  156 |                 "id": get_uuid(),
+  157 |                 "dialog_id": cvs.id,
+  158 |                 "user_id": request.args.get("user_id", ""),
+  159 |                 "message": [{"role": "assistant", "content": canvas.get_prologue()}],
+  160 |                 "source": "agent"
+  161 |             }
+  162 |             API4ConversationService.save(**conv)
+  163 |             return get_json_result(data=conv)
+  164 |         else:
+  165 |             e, dia = DialogService.get_by_id(objs[0].dialog_id)
+  166 |             if not e:
+  167 |                 return get_data_error_result(message="Dialog not found")
+  168 |             conv = {
+  169 |                 "id": get_uuid(),
+  170 |                 "dialog_id": dia.id,
+  171 |                 "user_id": request.args.get("user_id", ""),
+  172 |                 "message": [{"role": "assistant", "content": dia.prompt_config["prologue"]}]
+  173 |             }
+  174 |             API4ConversationService.save(**conv)
+  175 |             return get_json_result(data=conv)
+  176 |     except Exception as e:
+  177 |         return server_error_response(e)
+  178 | 
+  179 | 
+  180 | @manager.route('/completion', methods=['POST'])  # noqa: F821
+  181 | @validate_request("conversation_id", "messages")
+  182 | def completion():
+  183 |     token = request.headers.get('Authorization').split()[1]
+  184 |     objs = APIToken.query(token=token)
+  185 |     if not objs:
+  186 |         return get_json_result(
+  187 |             data=False, message='Authentication error: API key is invalid!"', code=settings.RetCode.AUTHENTICATION_ERROR)
+  188 |     req = request.json
+  189 |     e, conv = API4ConversationService.get_by_id(req["conversation_id"])
+  190 |     if not e:
+  191 |         return get_data_error_result(message="Conversation not found!")
+  192 |     if "quote" not in req:
+  193 |         req["quote"] = False
+  194 | 
+  195 |     msg = []
+  196 |     for m in req["messages"]:
+  197 |         if m["role"] == "system":
+  198 |             continue
+  199 |         if m["role"] == "assistant" and not msg:
+  200 |             continue
+  201 |         msg.append(m)
+  202 |     if not msg[-1].get("id"):
+  203 |         msg[-1]["id"] = get_uuid()
+  204 |     message_id = msg[-1]["id"]
+  205 | 
+  206 |     def fillin_conv(ans):
+  207 |         nonlocal conv, message_id
+  208 |         if not conv.reference:
+  209 |             conv.reference.append(ans["reference"])
+  210 |         else:
+  211 |             conv.reference[-1] = ans["reference"]
+  212 |         conv.message[-1] = {"role": "assistant", "content": ans["answer"], "id": message_id}
+  213 |         ans["id"] = message_id
+  214 | 
+  215 |     def rename_field(ans):
+  216 |         reference = ans['reference']
+  217 |         if not isinstance(reference, dict):
+  218 |             return
+  219 |         for chunk_i in reference.get('chunks', []):
+  220 |             if 'docnm_kwd' in chunk_i:
+  221 |                 chunk_i['doc_name'] = chunk_i['docnm_kwd']
+  222 |                 chunk_i.pop('docnm_kwd')
+  223 | 
+  224 |     try:
+  225 |         if conv.source == "agent":
+  226 |             stream = req.get("stream", True)
+  227 |             conv.message.append(msg[-1])
+  228 |             e, cvs = UserCanvasService.get_by_id(conv.dialog_id)
+  229 |             if not e:
+  230 |                 return server_error_response("canvas not found.")
+  231 |             del req["conversation_id"]
+  232 |             del req["messages"]
+  233 | 
+  234 |             if not isinstance(cvs.dsl, str):
+  235 |                 cvs.dsl = json.dumps(cvs.dsl, ensure_ascii=False)
+  236 | 
+  237 |             if not conv.reference:
+  238 |                 conv.reference = []
+  239 |             conv.message.append({"role": "assistant", "content": "", "id": message_id})
+  240 |             conv.reference.append({"chunks": [], "doc_aggs": []})
+  241 | 
+  242 |             final_ans = {"reference": [], "content": ""}
+  243 |             canvas = Canvas(cvs.dsl, objs[0].tenant_id)
+  244 | 
+  245 |             canvas.messages.append(msg[-1])
+  246 |             canvas.add_user_input(msg[-1]["content"])
+  247 |             answer = canvas.run(stream=stream)
+  248 | 
+  249 |             assert answer is not None, "Nothing. Is it over?"
+  250 | 
+  251 |             if stream:
+  252 |                 assert isinstance(answer, partial), "Nothing. Is it over?"
+  253 | 
+  254 |                 def sse():
+  255 |                     nonlocal answer, cvs, conv
+  256 |                     try:
+  257 |                         for ans in answer():
+  258 |                             for k in ans.keys():
+  259 |                                 final_ans[k] = ans[k]
+  260 |                             ans = {"answer": ans["content"], "reference": ans.get("reference", [])}
+  261 |                             fillin_conv(ans)
+  262 |                             rename_field(ans)
+  263 |                             yield "data:" + json.dumps({"code": 0, "message": "", "data": ans},
+  264 |                                                        ensure_ascii=False) + "\n\n"
+  265 | 
+  266 |                         canvas.messages.append({"role": "assistant", "content": final_ans["content"], "id": message_id})
+  267 |                         canvas.history.append(("assistant", final_ans["content"]))
+  268 |                         if final_ans.get("reference"):
+  269 |                             canvas.reference.append(final_ans["reference"])
+  270 |                         cvs.dsl = json.loads(str(canvas))
+  271 |                         API4ConversationService.append_message(conv.id, conv.to_dict())
+  272 |                     except Exception as e:
+  273 |                         yield "data:" + json.dumps({"code": 500, "message": str(e),
+  274 |                                                     "data": {"answer": "**ERROR**: " + str(e), "reference": []}},
+  275 |                                                    ensure_ascii=False) + "\n\n"
+  276 |                     yield "data:" + json.dumps({"code": 0, "message": "", "data": True}, ensure_ascii=False) + "\n\n"
+  277 | 
+  278 |                 resp = Response(sse(), mimetype="text/event-stream")
+  279 |                 resp.headers.add_header("Cache-control", "no-cache")
+  280 |                 resp.headers.add_header("Connection", "keep-alive")
+  281 |                 resp.headers.add_header("X-Accel-Buffering", "no")
+  282 |                 resp.headers.add_header("Content-Type", "text/event-stream; charset=utf-8")
+  283 |                 return resp
+  284 | 
+  285 |             final_ans["content"] = "\n".join(answer["content"]) if "content" in answer else ""
+  286 |             canvas.messages.append({"role": "assistant", "content": final_ans["content"], "id": message_id})
+  287 |             if final_ans.get("reference"):
+  288 |                 canvas.reference.append(final_ans["reference"])
+  289 |             cvs.dsl = json.loads(str(canvas))
+  290 | 
+  291 |             result = {"answer": final_ans["content"], "reference": final_ans.get("reference", [])}
+  292 |             fillin_conv(result)
+  293 |             API4ConversationService.append_message(conv.id, conv.to_dict())
+  294 |             rename_field(result)
+  295 |             return get_json_result(data=result)
+  296 | 
+  297 |         # ******************For dialog******************
+  298 |         conv.message.append(msg[-1])
+  299 |         e, dia = DialogService.get_by_id(conv.dialog_id)
+  300 |         if not e:
+  301 |             return get_data_error_result(message="Dialog not found!")
+  302 |         del req["conversation_id"]
+  303 |         del req["messages"]
+  304 | 
+  305 |         if not conv.reference:
+  306 |             conv.reference = []
+  307 |         conv.message.append({"role": "assistant", "content": "", "id": message_id})
+  308 |         conv.reference.append({"chunks": [], "doc_aggs": []})
+  309 | 
+  310 |         def stream():
+  311 |             nonlocal dia, msg, req, conv
+  312 |             try:
+  313 |                 for ans in chat(dia, msg, True, **req):
+  314 |                     fillin_conv(ans)
+  315 |                     rename_field(ans)
+  316 |                     yield "data:" + json.dumps({"code": 0, "message": "", "data": ans},
+  317 |                                                ensure_ascii=False) + "\n\n"
+  318 |                 API4ConversationService.append_message(conv.id, conv.to_dict())
+  319 |             except Exception as e:
+  320 |                 yield "data:" + json.dumps({"code": 500, "message": str(e),
+  321 |                                             "data": {"answer": "**ERROR**: " + str(e), "reference": []}},
+  322 |                                            ensure_ascii=False) + "\n\n"
+  323 |             yield "data:" + json.dumps({"code": 0, "message": "", "data": True}, ensure_ascii=False) + "\n\n"
+  324 | 
+  325 |         if req.get("stream", True):
+  326 |             resp = Response(stream(), mimetype="text/event-stream")
+  327 |             resp.headers.add_header("Cache-control", "no-cache")
+  328 |             resp.headers.add_header("Connection", "keep-alive")
+  329 |             resp.headers.add_header("X-Accel-Buffering", "no")
+  330 |             resp.headers.add_header("Content-Type", "text/event-stream; charset=utf-8")
+  331 |             return resp
+  332 | 
+  333 |         answer = None
+  334 |         for ans in chat(dia, msg, **req):
+  335 |             answer = ans
+  336 |             fillin_conv(ans)
+  337 |             API4ConversationService.append_message(conv.id, conv.to_dict())
+  338 |             break
+  339 |         rename_field(answer)
+  340 |         return get_json_result(data=answer)
+  341 | 
+  342 |     except Exception as e:
+  343 |         return server_error_response(e)
+  344 | 
+  345 | 
+  346 | @manager.route('/conversation/<conversation_id>', methods=['GET'])  # noqa: F821
+  347 | # @login_required
+  348 | def get(conversation_id):
+  349 |     token = request.headers.get('Authorization').split()[1]
+  350 |     objs = APIToken.query(token=token)
+  351 |     if not objs:
+  352 |         return get_json_result(
+  353 |             data=False, message='Authentication error: API key is invalid!"', code=settings.RetCode.AUTHENTICATION_ERROR)
+  354 | 
+  355 |     try:
+  356 |         e, conv = API4ConversationService.get_by_id(conversation_id)
+  357 |         if not e:
+  358 |             return get_data_error_result(message="Con

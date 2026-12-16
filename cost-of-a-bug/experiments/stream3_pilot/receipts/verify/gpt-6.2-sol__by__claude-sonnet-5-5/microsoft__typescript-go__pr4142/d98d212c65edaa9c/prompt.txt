@@ -1,0 +1,211 @@
+=== CANDIDATE FINDING ===
+path: internal/transformers/estransforms/using.go
+lines: 646-649
+category: Code Defect
+severity: medium
+comment: The ordered list preserves the existing collision on local identifier text. In `using x = null; export default 1; export class _default {}`, the generated binding for `default` and the user-declared class both have the raw text `_default`, even though the printer can give them distinct emitted names. The class overwrites the default export specifier, so the emitted module loses its default export. Keying by `exportName.Text()` would keep the two public exports distinct while preserving insertion order.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: microsoft/typescript-go
+- Language: Go
+- PR Number: #4142
+- Title: Stabilize hoisted export specifier order after top-level using
+- Base Commit: 73868c8588924d4d972782c9ea102b322d7f3212
+- Review Commit: 5b653702d0bec0bebdadabfcaa6028d068490b6e
+
+
+=== TARGET FILE DIFF (internal/transformers/estransforms/using.go) ===
+diff --git a/internal/transformers/estransforms/using.go b/internal/transformers/estransforms/using.go
+index 1b364609e..8b7d769c4 100644
+--- a/internal/transformers/estransforms/using.go
++++ b/internal/transformers/estransforms/using.go
+@@ -1,11 +1,9 @@
+ package estransforms
+ 
+ import (
+-	"maps"
+-	"slices"
+-
+ 	"github.com/microsoft/typescript-go/internal/ast"
+ 	"github.com/microsoft/typescript-go/internal/core"
++	"github.com/microsoft/typescript-go/internal/debug"
+ 	"github.com/microsoft/typescript-go/internal/printer"
+ 	"github.com/microsoft/typescript-go/internal/transformers"
+ )
+@@ -14,6 +12,7 @@ type usingDeclarationTransformer struct {
+ 	transformers.Transformer
+ 
+ 	exportBindings       map[string]*ast.ExportSpecifierNode
++	exportBindingNames   []string
+ 	exportVars           []*ast.VariableDeclarationNode
+ 	defaultExportBinding *ast.IdentifierNode
+ 	exportEqualsBinding  *ast.IdentifierNode
+@@ -132,6 +131,12 @@ func (tx *usingDeclarationTransformer) visitSourceFile(node *ast.SourceFile) *as
+ 
+ 		// add `export {}` declarations for any hoisted bindings.
+ 		if len(tx.exportBindings) > 0 {
++			exportSpecifiers := make([]*ast.ExportSpecifierNode, 0, len(tx.exportBindingNames))
++			for _, name := range tx.exportBindingNames {
++				specifier := tx.exportBindings[name]
++				debug.Assert(specifier != nil, "Missing export binding for hoisted export name")
++				exportSpecifiers = append(exportSpecifiers, specifier)
++			}
+ 			topLevelStatements = append(
+ 				topLevelStatements,
+ 				tx.Factory().NewExportDeclaration(
+@@ -139,7 +144,7 @@ func (tx *usingDeclarationTransformer) visitSourceFile(node *ast.SourceFile) *as
+ 					false, /*isTypeOnly*/
+ 					tx.Factory().NewNamedExports(
+ 						tx.Factory().NewNodeList(
+-							slices.Collect(maps.Values(tx.exportBindings)),
++							exportSpecifiers,
+ 						),
+ 					),
+ 					nil, /*moduleSpecifier*/
+@@ -178,6 +183,7 @@ func (tx *usingDeclarationTransformer) visitSourceFile(node *ast.SourceFile) *as
+ 	tx.EmitContext().AddEmitHelper(visited, tx.EmitContext().ReadEmitHelpers()...)
+ 	tx.exportVars = nil
+ 	tx.exportBindings = nil
++	tx.exportBindingNames = nil
+ 	tx.defaultExportBinding = nil
+ 	tx.exportEqualsBinding = nil
+ 	return visited
+@@ -637,6 +643,9 @@ func (tx *usingDeclarationTransformer) hoistBindingIdentifier(node *ast.Identifi
+ 		if tx.exportBindings == nil {
+ 			tx.exportBindings = make(map[string]*ast.ExportSpecifierNode)
+ 		}
++		if _, ok := tx.exportBindings[name.Text()]; !ok {
++			tx.exportBindingNames = append(tx.exportBindingNames, name.Text())
++		}
+ 		tx.exportBindings[name.Text()] = specifier
+ 	}
+ 	tx.EmitContext().AddVariableDeclaration(name)
+
+=== SURROUNDING CODE WINDOW (internal/transformers/estransforms/using.go, lines 586-709) ===
+  586 |   586 | 	}
+  587 |   587 | 	var target *ast.Expression
+  588 |   588 | 	if ast.IsIdentifier(node.Name()) {
+  589 |   589 | 		target = node.Name().Clone(tx.Factory())
+  590 |   590 | 		tx.EmitContext().SetEmitFlags(target, tx.EmitContext().EmitFlags(target) & ^(printer.EFLocalName|printer.EFExportName))
+  591 |   591 | 	} else {
+  592 |   592 | 		target = transformers.ConvertBindingPatternToAssignmentPattern(tx.EmitContext(), node.Name().AsBindingPattern())
+  593 |   593 | 	}
+  594 |   594 | 
+  595 |   595 | 	assignment := tx.Factory().NewAssignmentExpression(target, node.Initializer)
+  596 |   596 | 	tx.EmitContext().SetOriginal(assignment, node.AsNode())
+  597 |   597 | 	tx.EmitContext().SetCommentRange(assignment, node.Loc)
+  598 |   598 | 	tx.EmitContext().SetSourceMapRange(assignment, node.Loc)
+  599 |   599 | 	return assignment
+  600 |   600 | }
+  601 |   601 | 
+  602 |   602 | func (tx *usingDeclarationTransformer) hoistBindingElement(node *ast.Node /*VariableDeclaration|BindingElement*/, isExportedDeclaration bool, original *ast.Node) {
+  603 |   603 | 	// NOTE: `node` has already been visited
+  604 |   604 | 	if ast.IsBindingPattern(node.Name()) {
+  605 |   605 | 		for _, element := range node.Name().Elements() {
+  606 |   606 | 			if element.Name() != nil {
+  607 |   607 | 				tx.hoistBindingElement(element, isExportedDeclaration, original)
+  608 |   608 | 			}
+  609 |   609 | 		}
+  610 |   610 | 	} else {
+  611 |   611 | 		tx.hoistBindingIdentifier(node.Name(), isExportedDeclaration, nil /*exportAlias*/, original)
+  612 |   612 | 	}
+  613 |   613 | }
+  614 |   614 | 
+  615 |   615 | func (tx *usingDeclarationTransformer) hoistBindingIdentifier(node *ast.IdentifierNode, isExport bool, exportAlias *ast.IdentifierNode, original *ast.Node) {
+  616 |   616 | 	// NOTE: `node` has already been visited
+  617 |   617 | 	name := node
+  618 |   618 | 	if !transformers.IsGeneratedIdentifier(tx.EmitContext(), node) {
+  619 |   619 | 		name = name.Clone(tx.Factory())
+  620 |   620 | 	}
+  621 |   621 | 	if isExport {
+  622 |   622 | 		if exportAlias == nil && !transformers.IsLocalName(tx.EmitContext(), name) {
+  623 |   623 | 			varDecl := tx.Factory().NewVariableDeclaration(name, nil /*exclamationToken*/, nil /*type*/, nil /*initializer*/)
+  624 |   624 | 			if original != nil {
+  625 |   625 | 				tx.EmitContext().SetOriginal(varDecl, original)
+  626 |   626 | 			}
+  627 |   627 | 			tx.exportVars = append(tx.exportVars, varDecl)
+  628 |   628 | 			return
+  629 |   629 | 		}
+  630 |   630 | 
+  631 |   631 | 		var localName *ast.ModuleExportName
+  632 |   632 | 		var exportName *ast.ModuleExportName
+  633 |   633 | 		if exportAlias != nil {
+  634 |   634 | 			localName = name
+  635 |   635 | 			exportName = exportAlias
+  636 |   636 | 		} else {
+  637 |   637 | 			exportName = name
+  638 |   638 | 		}
+  639 |   639 | 		specifier := tx.Factory().NewExportSpecifier( /*isTypeOnly*/ false, localName, exportName)
+  640 |   640 | 		if original != nil {
+  641 |   641 | 			tx.EmitContext().SetOriginal(specifier, original)
+  642 |   642 | 		}
+  643 |   643 | 		if tx.exportBindings == nil {
+  644 |   644 | 			tx.exportBindings = make(map[string]*ast.ExportSpecifierNode)
+  645 |   645 | 		}
+  646 |   646 | 		if _, ok := tx.exportBindings[name.Text()]; !ok {
+  647 |   647 | 			tx.exportBindingNames = append(tx.exportBindingNames, name.Text())
+  648 |   648 | 		}
+  649 |   649 | 		tx.exportBindings[name.Text()] = specifier
+  650 |   650 | 	}
+  651 |   651 | 	tx.EmitContext().AddVariableDeclaration(name)
+  652 |   652 | }
+  653 |   653 | 
+  654 |   654 | func (tx *usingDeclarationTransformer) createEnvBinding() *ast.IdentifierNode {
+  655 |   655 | 	return tx.Factory().NewUniqueName("env")
+  656 |   656 | }
+  657 |   657 | 
+  658 |   658 | func (tx *usingDeclarationTransformer) createDownlevelUsingStatements(bodyStatements []*ast.Node, envBinding *ast.IdentifierNode, async bool) []*ast.Statement {
+  659 |   659 | 	statements := make([]*ast.Statement, 0, 2)
+  660 |   660 | 
+  661 |   661 | 	// produces:
+  662 |   662 | 	//
+  663 |   663 | 	//  const env_1 = { stack: [], error: void 0, hasError: false };
+  664 |   664 | 	//
+  665 |   665 | 	envObject := tx.Factory().NewObjectLiteralExpression(tx.Factory().NewNodeList([]*ast.Expression{
+  666 |   666 | 		tx.Factory().NewPropertyAssignment(nil /*modifiers*/, tx.Factory().NewIdentifier("stack"), nil /*postfixToken*/, nil /*typeNode*/, tx.Factory().NewArrayLiteralExpression(nil, false /*multiLine*/)),
+  667 |   667 | 		tx.Factory().NewPropertyAssignment(nil /*modifiers*/, tx.Factory().NewIdentifier("error"), nil /*postfixToken*/, nil /*typeNode*/, tx.Factory().NewVoidZeroExpression()),
+  668 |   668 | 		tx.Factory().NewPropertyAssignment(nil /*modifiers*/, tx.Factory().NewIdentifier("hasError"), nil /*postfixToken*/, nil /*typeNode*/, tx.Factory().NewFalseExpression()),
+  669 |   669 | 	}), false /*multiLine*/)
+  670 |   670 | 	envVar := tx.Factory().NewVariableDeclaration(envBinding, nil /*exclamationToken*/, nil /*typeNode*/, envObject)
+  671 |   671 | 	envVarList := tx.Factory().NewVariableDeclarationList(tx.Factory().NewNodeList([]*ast.VariableDeclarationNode{envVar}), ast.NodeFlagsConst)
+  672 |   672 | 	envVarStatement := tx.Factory().NewVariableStatement(nil /*modifiers*/, envVarList)
+  673 |   673 | 	statements = append(statements, envVarStatement)
+  674 |   674 | 
+  675 |   675 | 	// when `async` is `false`, produces:
+  676 |   676 | 	//
+  677 |   677 | 	//  try {
+  678 |   678 | 	//    <bodyStatements>
+  679 |   679 | 	//  }
+  680 |   680 | 	//  catch (e_1) {
+  681 |   681 | 	//      env_1.error = e_1;
+  682 |   682 | 	//      env_1.hasError = true;
+  683 |   683 | 	//  }
+  684 |   684 | 	//  finally {
+  685 |   685 | 	//    __disposeResources(env_1);
+  686 |   686 | 	//  }
+  687 |   687 | 
+  688 |   688 | 	// when `async` is `true`, produces:
+  689 |   689 | 	//
+  690 |   690 | 	//  try {
+  691 |   691 | 	//    <bodyStatements>
+  692 |   692 | 	//  }
+  693 |   693 | 	//  catch (e_1) {
+  694 |   694 | 	//      env_1.error = e_1;
+  695 |   695 | 	//      env_1.hasError = true;
+  696 |   696 | 	//  }
+  697 |   697 | 	//  finally {
+  698 |   698 | 	//    const result_1 = __disposeResources(env_1);
+  699 |   699 | 	//    if (result_1) {
+  700 |   700 | 	//      await result_1;
+  701 |   701 | 	//    }
+  702 |   702 | 	//  }
+  703 |   703 | 
+  704 |   704 | 	// Unfortunately, it is necessary to use two properties to indicate an error because `throw undefined` is legal
+  705 |   705 | 	// JavaScript.
+  706 |   706 | 	tryBlock := tx.Factory().NewBlock(tx.Factory().NewNodeList(bodyStatements), true /*multiLine*/)
+  707 |   707 | 	bodyCatchBinding := tx.Factory().NewUniqueName("e")
+  708 |   708 | 	catchClause := tx.Factory().NewCatchClause(
+  709 |   709 | 		tx.Factory().NewVariableDeclaration(
+
+Return ONLY the JSON verdict object (KEEP or DROP).

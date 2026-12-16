@@ -1,0 +1,246 @@
+# Pull Request Under Review
+- Repository: lvgl/lvgl
+- Language: C
+- PR Number: #8164
+- Title: (unavailable)
+- Base Commit: 344ba9fe99b487f7f5164900679d56acf2d8bff2
+- Review Commit: 9cce37c219f95701fecc44f74595aa9c6effbdba
+
+## Unified Diff
+```diff
+diff --git a/docs/src/details/widgets/animimg.rst b/docs/src/details/widgets/animimg.rst
+index be6f303..40229eb 100644
+--- a/docs/src/details/widgets/animimg.rst
++++ b/docs/src/details/widgets/animimg.rst
+@@ -31,7 +31,10 @@ Image sources
+ -------------
+ 
+ To set the image animation images sources, use
+-:cpp:expr:`lv_animimg_set_src(animimg, dsc[], num, reverse)`.
++:cpp:expr:`lv_animimg_set_src(animimg, dsc[], num)`.
++
++To set the images source for flip playback of animation image, use
++:cpp:expr:`lv_animimg_set_src_reverse(animimg, dsc[], num)`.
+ 
+ Using the inner animation
+ -------------------------
+diff --git a/examples/widgets/animimg/lv_example_animimg_1.c b/examples/widgets/animimg/lv_example_animimg_1.c
+index 2795c38..8b8d68b 100644
+--- a/examples/widgets/animimg/lv_example_animimg_1.c
++++ b/examples/widgets/animimg/lv_example_animimg_1.c
+@@ -14,7 +14,7 @@ void lv_example_animimg_1(void)
+ {
+     lv_obj_t * animimg0 = lv_animimg_create(lv_screen_active());
+     lv_obj_center(animimg0);
+-    lv_animimg_set_src(animimg0, (const void **) anim_imgs, 3, false);
++    lv_animimg_set_src(animimg0, (const void **) anim_imgs, 3);
+     lv_animimg_set_duration(animimg0, 1000);
+     lv_animimg_set_repeat_count(animimg0, LV_ANIM_REPEAT_INFINITE);
+     lv_animimg_start(animimg0);
+diff --git a/src/widgets/animimage/lv_animimage.c b/src/widgets/animimage/lv_animimage.c
+index 66f04cc..e593b33 100644
+--- a/src/widgets/animimage/lv_animimage.c
++++ b/src/widgets/animimage/lv_animimage.c
+@@ -107,18 +107,22 @@ lv_obj_t * lv_animimg_create(lv_obj_t * parent)
+     return obj;
+ }
+ 
+-void lv_animimg_set_src(lv_obj_t * obj, const void * dsc[], size_t num, bool reverse)
++void lv_animimg_set_src(lv_obj_t * obj, const void * dsc[], size_t num)
+ {
+     LV_ASSERT_OBJ(obj, MY_CLASS);
+     lv_animimg_t * animimg = (lv_animimg_t *)obj;
+     animimg->dsc = dsc;
+     animimg->pic_count = num;
+-    if(reverse) {
+-        lv_anim_set_values(&animimg->anim, (int32_t)num, 0);
+-    }
+-    else {
+-        lv_anim_set_values(&animimg->anim, 0, (int32_t)num);
+-    }
++    lv_anim_set_values(&animimg->anim, 0, (int32_t)num);
++}
++
++void lv_animimg_set_src_reverse(lv_obj_t * obj, const void * dsc[], size_t num)
++{
++    LV_ASSERT_OBJ(obj, MY_CLASS);
++    lv_animimg_t * animimg = (lv_animimg_t *)obj;
++    animimg->dsc = dsc;
++    animimg->pic_count = num;
++    lv_anim_set_values(&animimg->anim, (int32_t)num, 0);
+ }
+ 
+ void lv_animimg_start(lv_obj_t * obj)
+diff --git a/src/widgets/animimage/lv_animimage.h b/src/widgets/animimage/lv_animimage.h
+index 7894e6d..230eca4 100644
+--- a/src/widgets/animimage/lv_animimage.h
++++ b/src/widgets/animimage/lv_animimage.h
+@@ -72,9 +72,16 @@ lv_obj_t * lv_animimg_create(lv_obj_t * parent);
+  * @param obj       pointer to an animation image object
+  * @param dsc       pointer to a series images
+  * @param num       images' number
+- * @param reverse   Set the flip playback of the image animation
+  */
+-void lv_animimg_set_src(lv_obj_t * obj, const void * dsc[], size_t num, bool reverse);
++void lv_animimg_set_src(lv_obj_t * obj, const void * dsc[], size_t num);
++
++/**
++ *  Set the images source for flip playback of animation image.
++ * @param obj       pointer to an animation image object
++ * @param dsc       pointer to a series images
++ * @param num       images' number
++ */
++void lv_animimg_set_src_reverse(lv_obj_t * obj, const void * dsc[], size_t num);
+ 
+ /**
+  * Startup the image animation.
+diff --git a/tests/src/test_cases/widgets/test_animimg.c b/tests/src/test_cases/widgets/test_animimg.c
+index e7897c6..53032d7 100644
+--- a/tests/src/test_cases/widgets/test_animimg.c
++++ b/tests/src/test_cases/widgets/test_animimg.c
+@@ -21,6 +21,7 @@ void setUp(void);
+ void tearDown(void);
+ void test_animimg_successful_create(void);
+ void test_animimg_set_src(void);
++void test_animimg_set_src_reverse(void);
+ void test_animimg_get_src_count(void);
+ void test_animimg_set_duration(void);
+ void test_animimg_set_repeat_count_infinite(void);
+@@ -44,14 +45,21 @@ void test_animimg_successful_create(void)
+ 
+ void test_animimg_set_src(void)
+ {
+-    lv_animimg_set_src(animimg, (const void **) anim_imgs, 3, false);
++    lv_animimg_set_src(animimg, (const void **) anim_imgs, 3);
++
++    TEST_ASSERT_NOT_NULL(animimg);
++}
++
++void test_animimg_set_src_reverse(void)
++{
++    lv_animimg_set_src_reverse(animimg, (const void **) anim_imgs, 3);
+ 
+     TEST_ASSERT_NOT_NULL(animimg);
+ }
+ 
+ void test_animimg_get_src(void)
+ {
+-    lv_animimg_set_src(animimg, (const void **) anim_imgs, 3, false);
++    lv_animimg_set_src(animimg, (const void **) anim_imgs, 3);
+ 
+     const void ** actual_dsc = lv_animimg_get_src(animimg);
+ 
+@@ -63,7 +71,7 @@ void test_animimg_get_src_count(void)
+ {
+     uint8_t expected_count = 3;
+ 
+-    lv_animimg_set_src(animimg, (const void **) anim_imgs, expected_count, false);
++    lv_animimg_set_src(animimg, (const void **) anim_imgs, expected_count);
+ 
+     uint8_t actual_count = lv_animimg_get_src_count(animimg);
+ 
+@@ -94,7 +102,7 @@ void test_animimg_start(void)
+ {
+     // for lv_animimg_start() to actually work,
+     // we need to properly setup the widget beforehand
+-    lv_animimg_set_src(animimg, (const void **) anim_imgs, 3, false);
++    lv_animimg_set_src(animimg, (const void **) anim_imgs, 3);
+     lv_animimg_set_duration(animimg, 1000);
+     lv_animimg_set_repeat_count(animimg, LV_ANIM_REPEAT_INFINITE);
+ 
+
+```
+
+## Source excerpt: examples/widgets/canvas/lv_example_canvas_2.c (line 1)
+#include "../../lv_examples.h"
+#if LV_USE_CANVAS && LV_BUILD_EXAMPLES
+
+#define CANVAS_WIDTH  80
+#define CANVAS_HEIGHT  40
+
+/**
+ * Create a transparent canvas with transparency
+ */
+void lv_example_canvas_2(void)
+{
+    lv_obj_set_style_bg_color(lv_screen_active(), lv_palette_lighten(LV_PALETTE_RED, 5), 0);
+
+    /*Create a buffer for the canvas*/
+    LV_DRAW_BUF_DEFINE_STATIC(draw_buf, CANVAS_WIDTH, CANVAS_HEIGHT, LV_COLOR_FORMAT_ARGB8888);
+    LV_DRAW_BUF_INIT_STATIC(draw_buf);
+
+    /*Create a canvas and initialize its palette*/
+    lv_obj_t * canvas = lv_canvas_create(lv_screen_active());
+    lv_canvas_set_dr
+## Source excerpt: libs/nema_gfx/include/nema_vg_paint.h (line 1)
+/* TSI 2023.xmo */
+/*******************************************************************************
+ * Copyright (c) 2023 Think Silicon Single Member PC
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this header file and/or associated documentation files to use, copy,
+ * modify, merge, publish, distribute, sublicense, and/or sell copies of the
+ * Materials, and to permit persons to whom the Materials are furnished to do
+ * so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Materials.
+ *
+ * MODIFICATIONS TO THIS FILE MAY MEAN IT NO LONGER ACCURATELY REFLECTS
+ * NEMAGFX API. THE UNMODIFIED, NORMATIVE VERSIONS OF THINK-SILICON NEMAGFX
+ * SPECIFICATIONS AND HEADER INFORMATION ARE LOCATED AT:
+ *   https://think-silicon.com/products/software/nemagfx-api
+ *
+ *  The software is provided 
+## Source excerpt: src/libs/svg/lv_svg_parser.h (line 1)
+/**
+ * @file lv_svg_parser.h
+ *
+ */
+
+#ifndef LV_SVG_PARSER_H
+#define LV_SVG_PARSER_H
+
+/*********************
+ *      INCLUDES
+ *********************/
+#include "../../lv_conf_internal.h"
+#if LV_USE_SVG
+
+#include "lv_svg.h"
+#include "lv_svg_token.h"
+
+/*********************
+ *      DEFINES
+ *********************/
+
+/**********************
+ *      TYPEDEFS
+ **********************/
+
+typedef enum {
+    LV_SVG_PARSER_PROCESS = 0,
+    LV_SVG_PARSER_IGNORE,
+} _lv_svg_parser_state_t;
+
+typedef struct {
+    uint16_t state;
+    char * ignore_name;
+    uint32_t ignore_len;
+    int32_t dpi;
+    lv_svg_node_t * doc_root;
+    lv_svg_node_t * cur_node;
+} _lv_svg_parser_t;
+
+/**********************
+ * GLOBAL PROTOTYPES
+ **********************/
+
+/**
+ * @brief Initialize the SVG parser
+ * @param parser pointer to a parser object
+ */
+void _lv_svg_parser_init(_lv_svg_parser_t * parser);
+
+/**
+ * @brief Deinitialize the S

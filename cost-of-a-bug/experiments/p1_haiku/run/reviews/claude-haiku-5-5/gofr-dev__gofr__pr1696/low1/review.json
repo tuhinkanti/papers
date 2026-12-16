@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "pkg/gofr/handler.go",
+   "start_line": 71,
+   "end_line": 75,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "ServeHTTP mutates the shared `h.container.Logger` field per request. `h.container` is a pointer shared by all concurrent requests, so overlapping requests overwrite each other's ContextLogger. Logs can then carry another request's trace ID or no trace ID. The deferred restore can also clobber a wrapper that another in-flight request installed. On timeout, ServeHTTP returns while the handler goroutine may still be running and calling `h.container.Logger`, so that goroutine can log through the restored or another request's logger. The trace ID should be passed explicitly through the request-scoped context or logger, not stored in shared container state."
+  },
+  {
+   "path": "pkg/gofr/logging/logger.go",
+   "start_line": 72,
+   "end_line": 80,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "low",
+   "comment": "After `extractTraceIDAndFilterArgs` removes the trace metadata, `filteredArgs` can be empty, for example when a call like `Info()` is made inside a traced request. The `len(filteredArgs) != 1 && format == \"\"` case then sets `entry.Message` to an empty slice, producing a noisy log with `message: []` instead of an empty or omitted message. The code also treats any user-supplied `map[string]any` containing a `__trace_id__` key as trace metadata, so caller data can override the trace ID in logs. Both edge cases should be handled explicitly, for example by using a typed private wrapper for trace metadata."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 19158,
+ "output_tokens": 1432
+}

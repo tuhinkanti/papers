@@ -1,0 +1,89 @@
+Pull Request: electron__electron#pr47361
+
+=== REFERENCE COMMENTS (10) ===
+[REF 0] path=shell/browser/api/electron_api_session.cc lines=202-203 cat=Maintainability and Readability note=The documentation for ClearDataTask incorrectly omits the self-deletion mechanism after task completion, only mentioning the gin_helper::CleanedUpAtExit shutdown behavior. The comment should accurately reflect both lifetime management aspects: automatic deletion after operations complete and proper shutdown before node environment termination.
+[REF 1] path=shell/browser/api/electron_api_session.cc lines=215-215 cat=Code Defect note=Using raw pointer for task allocation without immediate smart pointer ownership may lead to memory leaks if exceptions occur before the object is properly managed. Consider using std::unique_ptr for automatic cleanup even in error scenarios.
+
+[REF 2] path=shell/browser/api/electron_api_session.cc lines=259-259 cat=Maintainability and Readability note=`OnOperationFinished(nullptr, std::nullopt)` is used as a bookkeeping fallback. Consider making this explicit via a dedicated method (e.g., `FinishBootstrapOperation()`), or at least avoid `nullptr` by overloading/using `std::optional<ClearDataOperation*>` to prevent accidental misuse and make intent clearer.
+[REF 3] path=shell/browser/api/electron_api_session.cc lines=321-321 cat=Security Vulnerability note=**Critical: Use-after-free bug**
+
+The `operation` raw pointer is used to find and erase the corresponding `unique_ptr` from the `operations_` vector (lines 321-328). However, once the operation is found and erased, the `unique_ptr` is destroyed, which deletes the `ClearDataOperation` object. At this point, the `operation` raw pointer becomes a dangling pointer.
+
+The issue is that this code executes while we're still inside the `OnBrowsingDataRemoverDone` callback of that very `ClearDataOperation` object. After the erase completes and we return from `OnOperationFinished`, execution continues in `OnBrowsingDataRemoverDone` (line 283), attempting to return from a deleted object.
+
+**Fix**: The operation should be erased AFTER the callback completes, not during. One approach is to defer the cleanup:
+
+```cpp
+void OnOperationFinished(
+    ClearDataOperation* operation,
+    std::optional<BrowsingDataRemover::DataType> failed_data_types) {
+  DCHECK_GT(operations_running_, 0);
+  operations_running_ -= 1;
+
+  if (failed_data_types.has_value()) {
+    failed_data_types_ |= failed_data_types.value();
+  }
+
+  // Defer operation cleanup to avoid use-after-free
+  if (operation) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&ClearDataTask::RemoveOperation,
+                       base::Unretained(this), operation));
+  }
+
+  // If this is the last operation, then the task is finished
+  if (operations_running_ == 0) {
+    OnTaskFinished();
+  }
+}
+
+void RemoveOperation(ClearDataOperation* operation) {
+  operations_.erase(
+      std::remove_if(
+          operations_.begin(), operations_.end(),
+          [operation](const std::unique_ptr<ClearDataOperation>& op) {
+            return op.get() == operation;
+          }),
+      operations_.end());
+}
+```
+
+Or simpler: use a weak callback pattern where the operation doesn't delete itself immediately but marks itself for deletion.
+[REF 4] path=shell/browser/api/electron_api_session.cc lines=322-328 cat=Performance note=`OnOperationFinished` does an O(n) erase with `remove_if` for each completion. If many data types are cleared, this becomes O(n^2). Consider storing operations in a container with O(1) erase by pointer (e.g., `std::vector<std::unique_ptr<...>>` + swap-erase with index tracking, or `base::flat_set<std::unique_ptr<...>, ...>` / `std::unordered_set` with custom hash on raw pointer).
+[REF 5] path=shell/browser/api/electron_api_session.cc lines=359-359 cat=Code Defect note=Direct deletion of 'this' bypasses normal destruction semantics and can complicate debugging. Since ClearDataTask inherits from CleanedUpAtExit, consider leveraging that mechanism for proper cleanup instead of manual deletion.
+
+[REF 6] path=shell/browser/api/electron_api_session.cc lines=259-259 cat=Code Defect note=**Bug: Inconsistent state when StartOperation is called with nullptr**
+
+When `OnOperationFinished(nullptr, std::nullopt)` is called at the end of the `Start` static method (line 259), this creates an inconsistency:
+
+1. `operations_running_` is decremented (line 313)
+2. But no operation is added to the `operations_` vector since this is called before any actual operations are started
+
+This means:
+- If no actual operations are started (e.g., all data type masks are 0), `operations_running_` will become -1, violating the DCHECK at line 312
+- The accounting of operations becomes incorrect
+
+**Fix**: The initial `operations_running_ += 1` should be removed, or this call to `OnOperationFinished` should be removed. The static method doesn't represent an actual operation that needs tracking.
+
+Suggested fix:
+```cpp
+// Remove this line from the Start method (around line 218):
+// task->operations_running_ += 1;
+
+// And remove this line at the end (line 259):
+// task->OnOperationFinished(nullptr, std::nullopt);
+```
+
+The individual `StartOperation` calls already increment `operations_running_`, so there's no need for the additional tracking of the `Start` method itself.
+[REF 7] path=shell/browser/api/electron_api_session.cc lines=296-296 cat=Maintainability and Readability note=Explicit clearing of operations_ container in ClearDataTask destructor is unnecessary as container members are automatically destroyed when ClearDataTask is destroyed.
+[REF 8] path=shell/browser/api/electron_api_session.cc lines=296-296 cat=Code Defect note=In `~ClearDataTask()` you `operations_.clear()` which destroys operations and thus unregisters observations, but there is no explicit guarantee that `BrowsingDataRemover` won't call `OnBrowsingDataRemoverDone` concurrently/in-flight. If callbacks can race, clearing may not be sufficient. Verify remover's threading/lifecycle guarantees; if not strict, add explicit cancellation/sequence checks (e.g., ensure all calls occur on the same sequence and use `SEQUENCE_CHECKER`, or reset observations before destruction and ensure remover respects it).
+[REF 9] path=shell/browser/api/electron_api_session.cc lines=306-308 cat=Code Defect note=There is a potential risk here: if `operation->Start` triggers the callback synchronously (e.g., in tests or specific conditions), `OnOperationFinished` will be called before the operation is added to `task->operations_`. This would fail to remove the operation (since it's not there yet) and could lead to `task` being deleted (if `operations_running_` hits 0) before `push_back` is called, causing a use-after-free.
+
+Suggestion: Add the operation to the vector before calling `Start`.
+
+
+=== CANDIDATE FINDINGS (1) ===
+[FINDING 0] path=shell/browser/api/electron_api_session.cc lines=306-308 cat=Code Defect comment=The task starts the operation before adding it to `operations_`. If `RemoveWithFilterAndReply` invokes the observer inline, `OnOperationFinished` decrements the running count but cannot erase the operation because it is not in the vector yet. `StartOperation` then inserts the already-completed observer, leaving it registered until the entire task is destroyed. Add the operation to `operations_` before calling `Start` so completion can remove it in either order.
+
+Return ONLY the JSON object with semantic matches.

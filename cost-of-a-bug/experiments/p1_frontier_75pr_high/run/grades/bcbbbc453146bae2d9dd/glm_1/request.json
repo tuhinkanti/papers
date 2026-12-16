@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: cline__cline#pr5177\n\n=== REFERENCE COMMENTS (2) ===\n[REF 0] path=src/core/task/index.ts lines=1320-1320 cat=Maintainability and Readability note=The checkpoint process comment is overly verbose and difficult to parse; restructure it using bullet points or shorter comments for clarity.\n[REF 1] path=src/core/task/index.ts lines=1322-1322 cat=Code Defect note=Missing error handling for the asynchronous checkpoint commit operation may cause unhandled promise rejections and leave checkpoint messages without commit hashes on failure.\n\n=== CANDIDATE FINDINGS (2) ===\n[FINDING 0] path=src/core/task/index.ts lines=1318-1334 cat=Code Defect comment=The checkpoint commit is now always fire-and-forget. The code comment says the attempt-completion flow needs the hash on the last completion_result message before saveCheckpoint(true) returns. That is because doesLatestTaskCompletionHaveNewChanges() reads that hash right afterwards. Nothing in this diff awaits the commit for that case, and no ToolExecutor change is shown. The method therefore returns before the hash is stored. The 'see new changes' check can then read a missing or stale hash and show the wrong result, or none. A caller that needs the hash must be able to await the commit, for example by returning or awaiting the promise when the completion-result flag is set.\n[FINDING 1] path=src/core/task/index.ts lines=1320-1333 cat=Code Defect comment=The promise from `this.checkpointTracker.commit().then(...)` is neither awaited nor given a `.catch`. If the git commit fails, or `updateClineMessage` throws, the result is an unhandled promise rejection. Before this change, errors propagated to the caller. The hash is also attached to whichever `checkpoint_created` message is last when the commit finishes, not to the one created for this commit. If a later checkpoint message is added during a slow commit, the hash is written to the wrong message. Concurrent commits can also finish out of order. Capture the message index or timestamp before starting the commit and use it in the callback. Add a `.catch` to handle errors.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "0c410615442f174530ee87d1cdf602eae391b96d88338233f73618dcfad5cad0",
+  "transport": "opencode-go-http"
+}

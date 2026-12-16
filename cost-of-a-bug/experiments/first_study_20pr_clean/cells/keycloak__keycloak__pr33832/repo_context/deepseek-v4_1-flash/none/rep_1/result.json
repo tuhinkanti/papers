@@ -1,0 +1,45 @@
+{
+  "cost_usd_reported": 0.0087276,
+  "effort": "none",
+  "elapsed_seconds": 21.643,
+  "finish_reason": "stop",
+  "http_status": 200,
+  "input_tokens": 51712,
+  "model": "deepseek-v4.1-flash",
+  "output_tokens": 1618,
+  "reason": null,
+  "reasoning_text": "",
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-12-01T12:15:20.162064Z",
+  "reported_model": "deepseek-v4.1-flash",
+  "status": "DELIVERED",
+  "text": "{\"findings\": [{\"path\": \"authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java\", \"start_line\": 197, \"end_line\": 200, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"getKeyStore(format) uses format.name() but KeystoreUtil.KeystoreFormat.values() are enum names like JKS/PKCS12; format.name() is the enum constant name (e.g. 'PKCS12'), which may not match the KeyStore.getInstance string expected by the JDK (e.g. the default provider expects 'PKCS12'), causing KeyStoreException for providers that use different names. The other providers call format.toString(); using name() is inconsistent with the rest of the codebase and can silently break getSupportedKeyStoreTypes (which filters by attempting getKeyStore).\"}, {\"path\": \"authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java\", \"start_line\": 61, \"end_line\": 67, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"getBouncyCastleProvider() returns the provider of the default KeyStore (typically SunJCE/SUN), not a BouncyCastle provider. Any caller expecting a BC provider (e.g. passing it into Signature.getInstance(alg, provider) or KeyStore.getInstance(type, provider)) will fail or use the wrong provider. Since this provider intentionally has no BC dependency, returning the JVM default KeyStore provider under the name 'getBouncyCastleProvider' is misleading and will cause runtime failures for code paths that rely on the BC provider.\"}, {\"path\": \"authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Decoder.java\", \"start_line\": 49, \"end_line\": 63, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"readSequence() treats an indefinite-length encoding (-1 returned by readLength for 0x80) as the loop condition length > 0, so it returns an empty list instead of parsing the content or throwing. Also, if the actual sequence length is smaller than the sum of parsed elements (or length stays positive due to encoding errors), the loop can read past the sequence boundary. The definite-length case is fine, but indefinite length is silently mis-handled.\"}, {\"path\": \"authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Decoder.java\", \"start_line\": 127, \"end_line\": 167, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"readLength() only validates 'length >= limit' for the long form (>127). For short-form lengths (<=127) no bound check is performed, and for long form the check compares against the total stream size rather than the remaining bytes; a corrupted/malicious DER encoded signature can produce an out-of-bounds length which then triggers IOException only in read(), after allocating a potentially large byte array. At minimum the check should use is.available(), and short-form should also be validated.\"}, {\"path\": \"authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java\", \"start_line\": 104, \"end_line\": 112, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"concatenatedRSToASN1DER copies into a new array of size len+1 with the first byte zero, then constructs BigInteger from it. If the top bit of r/s is set this relies on the leading zero sign byte; however if r==0 or s==0 the resulting INTEGER is encoded as 0x00 which is non-canonical and mathematically wrong for DER (zero must be a single 0x00). More importantly, for values with the high bit set the array is still len+1 long, but for values without high bit the leading extra zero is kept (len+1 bytes) \u2014 that's actually correct for BigInteger but only because the zero byte is included in the byte[]; this is fine, but the code should validate that signature.length >= signLength to avoid ArrayIndexOutOfBoundsException.\"}, {\"path\": \"common/src/main/java/org/keycloak/common/crypto/CryptoIntegration.java\", \"start_line\": 62, \"end_line\": 72, \"side\": \"right\", \"category\": \"Maintainability and Readability\", \"severity\": \"medium\", \"comment\": \"detectProvider now silently picks the highest-order provider when multiple are present. Previously multiple providers caused an IllegalStateException. All built-in providers return the same order (200), so with several on the classpath the winner is non-deterministic (ServiceLoader order). This removes the guard against misconfiguration and can silently select the wrong provider (e.g. fips vs default). At minimum the ties should be detected and logged as a warning/error.\"}, {\"path\": \"authz/client/src/main/java/org/keycloak/authorization/client/AuthzClient.java\", \"start_line\": 94, \"end_line\": 97, \"side\": \"right\", \"category\": \"Maintainability and Readability\", \"severity\": \"low\", \"comment\": \"CryptoIntegration.init is called inside create(), but CryptoIntegration.init is idempotent and only runs once per JVM. If another Keycloak module has already initialized CryptoIntegration with a different classloader/provider before this call, this call is a no-op \u2014 which is intentional, but combined with the new ordering logic in detectProvider the effective provider for the authz-client may not be AuthzClientCryptoProvider, defeating the purpose of adding it. Not necessarily a defect but worth verifying.\"}, {\"path\": \"authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Encoder.java\", \"start_line\": 46, \"end_line\": 54, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"low\", \"comment\": \"ASN1Encoder.write(BigInteger) uses value.toByteArray(), which produces a minimal two's-complement representation including a leading zero when the high bit is set. That is correct for BigInteger.toByteArray() (it keeps the sign byte), but for a negative R/S (which shouldn't happen for ECDSA) this would encode incorrectly. More relevant: the encoder is used via writeDerSeq with freshly-created encoders; write() returns the encoder\u2014fine\u2014but the top-level toByteArray() on an ASN1Encoder that only called writeDerSeq works. No blocking issue, just brittle.\"}, {\"path\": \"authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java\", \"start_line\": 100, \"end_line\": 165, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"asn1derToConcatenatedRS uses integerToBytes(rBigInteger, len) which silently truncates when the BigInteger is larger than len bytes (qLength < bytes.length branch), masking invalid signature values instead of throwing. A malformed DER signature with oversized R/S will be accepted and truncated rather than rejected.\"}]}",
+  "trace_visibility": "exposed",
+  "transport": "opencode-go-http",
+  "usage_raw": {
+    "completion_tokens": 1618,
+    "completion_tokens_details": {
+      "reasoning_tokens": 0
+    },
+    "cost": 0,
+    "opencode": {
+      "allowance": 0.00523656,
+      "billing_source": "go",
+      "list_cost": 0.0087276,
+      "tokens": {
+        "cache_read": 0,
+        "cache_write_1h": 0,
+        "cache_write_5m": 0,
+        "input": 51712,
+        "output": 1618,
+        "reasoning": 0
+      }
+    },
+    "prompt_tokens": 51712,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 53330
+  }
+}

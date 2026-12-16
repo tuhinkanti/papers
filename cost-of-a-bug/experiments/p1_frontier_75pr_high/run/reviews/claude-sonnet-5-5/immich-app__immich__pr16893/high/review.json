@@ -1,0 +1,33 @@
+{
+ "model": "claude-sonnet-5-5",
+ "instance_id": "immich-app__immich#pr16893",
+ "arm": "high",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "web/src/service-worker/index.ts",
+   "start_line": 76,
+   "end_line": 89,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The `cancel` and `preload` handlers build the URL with `new URL(urlstring, event.origin)`. `MessageEvent.origin` is an empty string for BroadcastChannel messages. The URLs sent from the client (`getAssetUrl(...)` and the thumbnail `url`) are most likely relative, such as `/api/assets/...`. With an empty base, `new URL` throws `TypeError: Invalid URL`, so neither handler gets past this line. The result is that cancellation never aborts anything and preloading never populates the cache, so the feature does not work as intended. Use `sw.location.origin` as the base, and wrap the parsing in a try/catch so malformed messages cannot throw inside the handler."
+  },
+  {
+   "path": "web/src/service-worker/index.ts",
+   "start_line": 50,
+   "end_line": 66,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`immichAsset` re-fetches with `fetch(url)` and ignores the original `event.request`. This drops the `Range` header, so video playback and seeking through `/original` get a full 200 response where the browser expects a 206. Every `/original` response with status 200 is also stored in Cache Storage, so large originals and downloads can fill disk and hit the storage quota. Further problems: `cache.put(...)` is neither awaited nor passed to `event.waitUntil`, so the write can be cut off when the worker is stopped. `pendingLoads` is keyed only by URL, so concurrent requests for the same URL (for example a preload plus a viewer load) overwrite each other's AbortController. The first request's `finally` then deletes the second one's entry, and a cancel from one consumer can abort a fetch that another consumer still needs. Pass `event.request` to the fetch, skip caching for range or original requests, and track in-flight requests per request rather than per URL."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 13072,
+ "output_tokens": 2667,
+ "reasoning_tokens": 0,
+ "cost_usd_reported": 0.078954,
+ "seconds": 21.3,
+ "missing_usage": false
+}

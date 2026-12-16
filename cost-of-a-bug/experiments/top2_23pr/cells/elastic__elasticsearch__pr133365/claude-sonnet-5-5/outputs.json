@@ -1,0 +1,62 @@
+{
+ "one_low": [
+  {
+   "path": "server/src/main/java/org/elasticsearch/index/codec/tsdb/es819/ES819TSDBDocValuesProducer.java",
+   "start_line": 1500,
+   "end_line": 1556,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The bulk read path in tryReadDoubles mishandles the state of the shared decoder and DISI. (1) It reads values by index straight from the blocks and never updates the main reader's position. `disi` is left at firstDoc, and `currentBlockIndex` and `currentBlock` are changed. If a later `advanceExact` or `longValue` call, or a fallback to readThenConvert, follows, it will see inconsistent state. A common case is when valueCount != docs.count() and null is returned after the decoder has already advanced. The block-decoding loop also asserts that blockIndex > currentBlockIndex. This fails if the earlier state, after the DISI's own reads, is at a later block than firstIndex. (2) The check 'valueCount == docs.count()' only shows that the number of values between the first and last doc equals the doc count. It doesn't show that the docs are unique and contiguous. If the doc ids are not strictly increasing or contain duplicates, it can wrongly accept the bulk read. It also assumes every doc in between has a value, which holds only if nullsFiltered is accurate. Using the wrong position would silently return wrong values."
+  },
+  {
+   "path": "server/src/main/java/org/elasticsearch/index/mapper/BlockDocValuesReader.java",
+   "start_line": 541,
+   "end_line": 548,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "When tryReadDoubles returns null, it may already have consumed the decoder and moved the DISI, because it called `disi.advanceExact(firstDoc)` and decoded blocks. The code then falls through to `toDouble.readThenConvert(factory, docValues, docs, offset)`, which calls `advanceExact` again from the start of docs. That is fine only if the instance tolerates moving backward. Doc values iterators usually only move forward, and `advanceExact` to a doc at or before the current one is not allowed by the Lucene contract. In the fallback case this can trigger errors or wrong results. Also, `docs.get(offset)` is used as the first doc, but the final null/valueCount check uses `docs.count()` rather than `docs.count() - offset`, so a non-zero offset gives an incorrect comparison and an incorrect result size."
+  }
+ ],
+ "one_high": [
+  {
+   "path": "server/src/main/java/org/elasticsearch/index/codec/tsdb/es819/ES819TSDBDocValuesProducer.java",
+   "start_line": 1527,
+   "end_line": 1553,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The bulk path decides it can read all values by checking `lastIndex - firstIndex + 1 == docs.count()`. That only proves the document count matches the number of value ordinals between the first and last doc. It doesn't prove the docs are unique, strictly ascending and contiguous. If `docs` has duplicates or repeated docs, as the code's own TODO about enrich and lookup suggests, the counts can match by coincidence. For example, docs [1,1,3] with values on 1, 2 and 3 gives valueCount 3. The code then returns the values for docs 1, 2 and 3 instead of 1, 1 and 3. That is silently wrong data, and no assertion or guard catches it. The fast path needs a real guarantee that the docs are unique and ascending. Otherwise it should return null and use the safe per-doc fallback."
+  },
+  {
+   "path": "server/src/main/java/org/elasticsearch/index/codec/tsdb/es819/ES819TSDBDocValuesProducer.java",
+   "start_line": 1533,
+   "end_line": 1553,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`offset` is ignored when sizing the result. The scan starts at `docs.get(offset)`, but the comparison and the `factory.doubles(values, docs.count())` call both use `docs.count()` instead of `docs.count() - offset`. Callers of `read(factory, docs, offset, ...)` expect a block with `count - offset` positions. With a non-zero offset the fast path either never fires or, if it matches by coincidence, returns a block of the wrong size. The comparison and the expected count should both use `docs.count() - offset`. The last doc should also be taken from `docs.get(docs.count() - 1)` relative to that range."
+  }
+ ],
+ "two_low": [
+  {
+   "path": "server/src/main/java/org/elasticsearch/index/codec/tsdb/es819/ES819TSDBDocValuesProducer.java",
+   "start_line": 1497,
+   "end_line": 1556,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The bulk path in tryReadDoubles reads values by index from the block decoder. It never advances `disi` or the `doc`/`index` state of the NumericDocValues. Two consequences follow. (1) `disi.advanceExact(firstDoc)` moves the iterator forward without resetting it, and the later fallback to `readThenConvert` calls `advanceExact(doc)` for earlier docs. Lucene forbids moving backwards, so the fallback can throw or return wrong results when `valueCount != docs.count()` and the method returns null. (2) The bulk path doesn't check that `docs` is sorted and unique, and it only checks the first and last doc. If `docs` contains duplicates or is not strictly ascending, `valueCount == docs.count()` can hold while the values read don't correspond to the requested docs. A mismatch in count only covers some cases. The fallback must either reuse a separate iterator or leave `disi` untouched, for example by using only `jumpDISI` for the probing."
+  },
+  {
+   "path": "server/src/main/java/org/elasticsearch/index/mapper/BlockDocValuesReader.java",
+   "start_line": 541,
+   "end_line": 548,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "When tryReadDoubles returns null, it may already have consumed the decoder and moved the DISI, because it called `disi.advanceExact(firstDoc)` and decoded blocks. The code then falls through to `toDouble.readThenConvert(factory, docValues, docs, offset)`, which calls `advanceExact` again from the start of docs. That is fine only if the instance tolerates moving backward. Doc values iterators usually only move forward, and `advanceExact` to a doc at or before the current one is not allowed by the Lucene contract. In the fallback case this can trigger errors or wrong results. Also, `docs.get(offset)` is used as the first doc, but the final null/valueCount check uses `docs.count()` rather than `docs.count() - offset`, so a non-zero offset gives an incorrect comparison and an incorrect result size."
+  }
+ ]
+}

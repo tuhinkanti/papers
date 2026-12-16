@@ -1,0 +1,32 @@
+{
+ "model": "claude-haiku-5-5",
+ "instance_id": "vllm-project__vllm#pr41046",
+ "effort": "high",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "vllm/model_executor/layers/fused_moe/layer.py",
+   "start_line": 524,
+   "end_line": 553,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`update_expert_map_info()` only registers the `expert_global_to_physical`, `expert_physical_to_global`, and `expert_local_to_global` buffers when the manager returns non-None routing tables, and it never unregisters them. `_expert_routing_tables()` returns any existing buffers via `hasattr` without checking the placement strategy or `needs_round_robin_routing_tables`, which the removed `_maybe_init_expert_routing_tables()` did. After `ExpertMapManager.update()` switches to a configuration where routing tables are None (for example, `round_robin` falls back to `linear` when `ep_size` becomes 1, or the all2all backend changes), the stale tables from the previous topology stay on the layer. Quantized and unquantized MoE methods then pass them into `maybe_make_prepare_finalize`/`moe_kernel`, which can misroute tokens under elastic reconfiguration without raising an error."
+  },
+  {
+   "path": "vllm/model_executor/layers/fused_moe/expert_map_manager.py",
+   "start_line": 331,
+   "end_line": 349,
+   "side": "right",
+   "category": "Maintainability and Readability",
+   "severity": "low",
+   "comment": "The `map_global_to_local` docstring says it raises `ValueError` when the expert is not on this rank, but the implementation does not raise. It returns `self._expert_map[global_id].item()`, which is -1 for non-local experts. Callers receive the -1 sentinel as an integer that is easy to mistake for a valid local index. The `is_local_expert` and `use_ep` annotations (`-> int` for a bool) also don't match what they return. Either the docstring and annotations should match the actual contract, or the method should validate and raise."
+  }
+ ],
+ "comments": 2,
+ "attempts": 1,
+ "input_tokens": 29681,
+ "output_tokens": 8524,
+ "cost_usd_reported": 0.010198,
+ "seconds": 38.8
+}

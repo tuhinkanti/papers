@@ -1,0 +1,588 @@
+# Pull Request Under Review
+- Repository: browser-use/browser-use
+- Language: Python
+- PR Number: #4890
+- Title: agent(history): freeze HistoryItem + lock byte-prefix property
+- Base Commit: fb9357fa1c30084760c4a51497cc2b687187c82c
+- Review Commit: 8236cc7506063d1400c58a236f625537bfbefee2
+
+## Unified Diff
+```diff
+diff --git a/browser_use/agent/message_manager/views.py b/browser_use/agent/message_manager/views.py
+index 1b11fbb..b4d7f19 100644
+--- a/browser_use/agent/message_manager/views.py
++++ b/browser_use/agent/message_manager/views.py
+@@ -13,7 +13,12 @@ if TYPE_CHECKING:
+ 
+ 
+ class HistoryItem(BaseModel):
+-	"""Represents a single agent history item with its data and string representation"""
++	"""Represents a single agent history item with its data and string representation.
++
++	Frozen so that once appended to MessageManagerState.agent_history_items, the rendered
++	transcript prefix stays byte-identical across steps. This is what lets Gemini's implicit
++	cache (and similar caches) match the agent-history portion of the prompt step over step.
++	"""
+ 
+ 	step_number: int | None = None
+ 	evaluation_previous_goal: str | None = None
+@@ -23,7 +28,7 @@ class HistoryItem(BaseModel):
+ 	error: str | None = None
+ 	system_message: str | None = None
+ 
+-	model_config = ConfigDict(arbitrary_types_allowed=True)
++	model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
+ 
+ 	def model_post_init(self, __context) -> None:
+ 		"""Validate that error and system_message are not both provided"""
+diff --git a/tests/ci/test_history_item_byte_stable.py b/tests/ci/test_history_item_byte_stable.py
+new file mode 100644
+index 0000000..97df5b2
+--- /dev/null
++++ b/tests/ci/test_history_item_byte_stable.py
+@@ -0,0 +1,91 @@
++"""Lock down the byte-prefix property of agent history serialization.
++
++For Gemini's implicit cache (and similar provider caches) to hit step over step,
++the rendered string for steps 1..N at step N+1 must be byte-identical to the
++rendered string for steps 1..N at step N. This file asserts:
++
++1. HistoryItem is frozen — once appended, no mutation can later shift its bytes.
++2. Rendering items[:N] is a strict byte-prefix of rendering items[:N+1] under
++   the join used by agent_history_description (newline-separated to_string()).
++3. to_string() is itself deterministic — same fields in, same bytes out.
++"""
++
++import pytest
++from pydantic import ValidationError
++
++from browser_use.agent.message_manager.views import HistoryItem
++
++
++def _render(items: list[HistoryItem]) -> str:
++	return '\n'.join(item.to_string() for item in items)
++
++
++def test_history_item_is_frozen():
++	item = HistoryItem(step_number=1, memory='m', next_goal='g', action_results='r')
++	with pytest.raises(ValidationError):
++		item.memory = 'mutated'  # type: ignore[misc]
++
++
++def test_to_string_is_deterministic():
++	a = HistoryItem(
++		step_number=3,
++		evaluation_previous_goal='Verdict: Success',
++		memory='visited 2 pages',
++		next_goal='click Submit',
++		action_results='Action 1/1: clicked element 5',
++	)
++	b = HistoryItem(
++		step_number=3,
++		evaluation_previous_goal='Verdict: Success',
++		memory='visited 2 pages',
++		next_goal='click Submit',
++		action_results='Action 1/1: clicked element 5',
++	)
++	assert a.to_string() == b.to_string()
++
++
++def test_render_grows_by_strict_byte_prefix():
++	"""The cache property: appending a new history item must extend the rendered string,
++	never rewrite earlier bytes."""
++	items: list[HistoryItem] = []
++	prev = ''
++	for n in range(1, 8):
++		items.append(
++			HistoryItem(
++				step_number=n,
++				evaluation_previous_goal=f'eval {n}',
++				memory=f'mem {n}',
++				next_goal=f'goal {n}',
++				action_results=f'Action 1/1: did thing {n}',
++			)
++		)
++		current = _render(items)
++		assert current.startswith(prev), (
++			f'Step {n} broke byte-prefix property.\nPrev tail: {prev[-200:]!r}\nCurrent at prev len: {current[: len(prev)][-200:]!r}'
++		)
++		prev = current
++
++
++def test_prefix_property_holds_with_mixed_entry_shapes():
++	"""Errors, system messages, and full step entries should all preserve byte-prefix growth."""
++	items: list[HistoryItem] = [
++		HistoryItem(step_number=0, system_message='Agent initialized'),
++		HistoryItem(step_number=1, memory='m1', next_goal='g1', action_results='r1'),
++		HistoryItem(step_number=2, error='Agent failed to output in the right format.'),
++		HistoryItem(step_number=3, evaluation_previous_goal='eval', memory='m3', next_goal='g3', action_results='r3'),
++		HistoryItem(system_message='<follow_up_user_request> new task </follow_up_user_request>'),
++		HistoryItem(step_number=4, memory='m4', next_goal='g4', action_results='r4'),
++	]
++	prev = ''
++	for n in range(1, len(items) + 1):
++		current = _render(items[:n])
++		assert current.startswith(prev), f'Mixed-shape prefix broke at n={n}'
++		prev = current
++
++
++def test_optional_fields_dont_silently_collapse():
++	"""Conditional field inclusion in to_string() must not produce ambiguous output —
++	a None field today shouldn't render identically to a populated field tomorrow."""
++	with_memory = HistoryItem(step_number=1, memory='something', action_results='r').to_string()
++	without_memory = HistoryItem(step_number=1, action_results='r').to_string()
++	assert with_memory != without_memory, 'memory contribution to output collapsed to identity'
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `browser_use/agent/message_manager/views.py` (at 8236cc750606)
+```
+    1 | from __future__ import annotations
+    2 | 
+    3 | from typing import TYPE_CHECKING, Any
+    4 | 
+    5 | from pydantic import BaseModel, ConfigDict, Field
+    6 | 
+    7 | from browser_use.llm.messages import (
+    8 | 	BaseMessage,
+    9 | )
+   10 | 
+   11 | if TYPE_CHECKING:
+   12 | 	pass
+   13 | 
+   14 | 
+   15 | class HistoryItem(BaseModel):
+   16 | 	"""Represents a single agent history item with its data and string representation.
+   17 | 
+   18 | 	Frozen so that once appended to MessageManagerState.agent_history_items, the rendered
+   19 | 	transcript prefix stays byte-identical across steps. This is what lets Gemini's implicit
+   20 | 	cache (and similar caches) match the agent-history portion of the prompt step over step.
+   21 | 	"""
+   22 | 
+   23 | 	step_number: int | None = None
+   24 | 	evaluation_previous_goal: str | None = None
+   25 | 	memory: str | None = None
+   26 | 	next_goal: str | None = None
+   27 | 	action_results: str | None = None
+   28 | 	error: str | None = None
+   29 | 	system_message: str | None = None
+   30 | 
+   31 | 	model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
+   32 | 
+   33 | 	def model_post_init(self, __context) -> None:
+   34 | 		"""Validate that error and system_message are not both provided"""
+   35 | 		if self.error is not None and self.system_message is not None:
+   36 | 			raise ValueError('Cannot have both error and system_message at the same time')
+   37 | 
+   38 | 	def to_string(self) -> str:
+   39 | 		"""Get string representation of the history item"""
+   40 | 		step_str = 'step' if self.step_number is not None else 'step_unknown'
+   41 | 
+   42 | 		if self.error:
+   43 | 			return f"""<{step_str}>
+   44 | {self.error}"""
+   45 | 		elif self.system_message:
+   46 | 			return self.system_message
+   47 | 		else:
+   48 | 			content_parts = []
+   49 | 
+   50 | 			# Only include evaluation_previous_goal if it's not None/empty
+   51 | 			if self.evaluation_previous_goal:
+   52 | 				content_parts.append(f'{self.evaluation_previous_goal}')
+   53 | 
+   54 | 			# Always include memory
+   55 | 			if self.memory:
+   56 | 				content_parts.append(f'{self.memory}')
+   57 | 
+   58 | 			# Only include next_goal if it's not None/empty
+   59 | 			if self.next_goal:
+   60 | 				content_parts.append(f'{self.next_goal}')
+   61 | 
+   62 | 			if self.action_results:
+   63 | 				content_parts.append(self.action_results)
+   64 | 
+   65 | 			content = '\n'.join(content_parts)
+   66 | 
+   67 | 			return f"""<{step_str}>
+   68 | {content}"""
+   69 | 
+   70 | 
+   71 | class MessageHistory(BaseModel):
+   72 | 	"""History of messages"""
+   73 | 
+   74 | 	system_message: BaseMessage | None = None
+   75 | 	state_message: BaseMessage | None = None
+   76 | 	context_messages: list[BaseMessage] = Field(default_factory=list)
+   77 | 	model_config = ConfigDict(arbitrary_types_allowed=True)
+   78 | 
+   79 | 	def get_messages(self) -> list[BaseMessage]:
+   80 | 		"""Get all messages in the correct order: system -> state -> contextual"""
+   81 | 		messages = []
+   82 | 		if self.system_message:
+   83 | 			messages.append(self.system_message)
+   84 | 		if self.state_message:
+   85 | 			messages.append(self.state_message)
+   86 | 		messages.extend(self.context_messages)
+   87 | 
+   88 | 		return messages
+   89 | 
+   90 | 
+   91 | class MessageManagerState(BaseModel):
+   92 | 	"""Holds the state for MessageManager"""
+   93 | 
+   94 | 	history: MessageHistory = Field(default_factory=MessageHistory)
+   95 | 	tool_id: int = 1
+   96 | 	agent_history_items: list[HistoryItem] = Field(
+   97 | 		default_factory=lambda: [HistoryItem(step_number=0, system_message='Agent initialized')]
+   98 | 	)
+   99 | 	read_state_description: str = ''
+  100 | 	# Images to include in the next state message (cleared after each step)
+  101 | 	read_state_images: list[dict[str, Any]] = Field(default_factory=list)
+  102 | 	compacted_memory: str | None = None
+  103 | 	compaction_count: int = 0
+  104 | 	last_compaction_step: int | None = None
+  105 | 
+  106 | 	model_config = ConfigDict(arbitrary_types_allowed=True)
+```
+
+### File: `tests/ci/test_history_item_byte_stable.py` (at 8236cc750606)
+```
+    1 | """Lock down the byte-prefix property of agent history serialization.
+    2 | 
+    3 | For Gemini's implicit cache (and similar provider caches) to hit step over step,
+    4 | the rendered string for steps 1..N at step N+1 must be byte-identical to the
+    5 | rendered string for steps 1..N at step N. This file asserts:
+    6 | 
+    7 | 1. HistoryItem is frozen — once appended, no mutation can later shift its bytes.
+    8 | 2. Rendering items[:N] is a strict byte-prefix of rendering items[:N+1] under
+    9 |    the join used by agent_history_description (newline-separated to_string()).
+   10 | 3. to_string() is itself deterministic — same fields in, same bytes out.
+   11 | """
+   12 | 
+   13 | import pytest
+   14 | from pydantic import ValidationError
+   15 | 
+   16 | from browser_use.agent.message_manager.views import HistoryItem
+   17 | 
+   18 | 
+   19 | def _render(items: list[HistoryItem]) -> str:
+   20 | 	return '\n'.join(item.to_string() for item in items)
+   21 | 
+   22 | 
+   23 | def test_history_item_is_frozen():
+   24 | 	item = HistoryItem(step_number=1, memory='m', next_goal='g', action_results='r')
+   25 | 	with pytest.raises(ValidationError):
+   26 | 		item.memory = 'mutated'  # type: ignore[misc]
+   27 | 
+   28 | 
+   29 | def test_to_string_is_deterministic():
+   30 | 	a = HistoryItem(
+   31 | 		step_number=3,
+   32 | 		evaluation_previous_goal='Verdict: Success',
+   33 | 		memory='visited 2 pages',
+   34 | 		next_goal='click Submit',
+   35 | 		action_results='Action 1/1: clicked element 5',
+   36 | 	)
+   37 | 	b = HistoryItem(
+   38 | 		step_number=3,
+   39 | 		evaluation_previous_goal='Verdict: Success',
+   40 | 		memory='visited 2 pages',
+   41 | 		next_goal='click Submit',
+   42 | 		action_results='Action 1/1: clicked element 5',
+   43 | 	)
+   44 | 	assert a.to_string() == b.to_string()
+   45 | 
+   46 | 
+   47 | def test_render_grows_by_strict_byte_prefix():
+   48 | 	"""The cache property: appending a new history item must extend the rendered string,
+   49 | 	never rewrite earlier bytes."""
+   50 | 	items: list[HistoryItem] = []
+   51 | 	prev = ''
+   52 | 	for n in range(1, 8):
+   53 | 		items.append(
+   54 | 			HistoryItem(
+   55 | 				step_number=n,
+   56 | 				evaluation_previous_goal=f'eval {n}',
+   57 | 				memory=f'mem {n}',
+   58 | 				next_goal=f'goal {n}',
+   59 | 				action_results=f'Action 1/1: did thing {n}',
+   60 | 			)
+   61 | 		)
+   62 | 		current = _render(items)
+   63 | 		assert current.startswith(prev), (
+   64 | 			f'Step {n} broke byte-prefix property.\nPrev tail: {prev[-200:]!r}\nCurrent at prev len: {current[: len(prev)][-200:]!r}'
+   65 | 		)
+   66 | 		prev = current
+   67 | 
+   68 | 
+   69 | def test_prefix_property_holds_with_mixed_entry_shapes():
+   70 | 	"""Errors, system messages, and full step entries should all preserve byte-prefix growth."""
+   71 | 	items: list[HistoryItem] = [
+   72 | 		HistoryItem(step_number=0, system_message='Agent initialized'),
+   73 | 		HistoryItem(step_number=1, memory='m1', next_goal='g1', action_results='r1'),
+   74 | 		HistoryItem(step_number=2, error='Agent failed to output in the right format.'),
+   75 | 		HistoryItem(step_number=3, evaluation_previous_goal='eval', memory='m3', next_goal='g3', action_results='r3'),
+   76 | 		HistoryItem(system_message='<follow_up_user_request> new task </follow_up_user_request>'),
+   77 | 		HistoryItem(step_number=4, memory='m4', next_goal='g4', action_results='r4'),
+   78 | 	]
+   79 | 	prev = ''
+   80 | 	for n in range(1, len(items) + 1):
+   81 | 		current = _render(items[:n])
+   82 | 		assert current.startswith(prev), f'Mixed-shape prefix broke at n={n}'
+   83 | 		prev = current
+   84 | 
+   85 | 
+   86 | def test_optional_fields_dont_silently_collapse():
+   87 | 	"""Conditional field inclusion in to_string() must not produce ambiguous output —
+   88 | 	a None field today shouldn't render identically to a populated field tomorrow."""
+   89 | 	with_memory = HistoryItem(step_number=1, memory='something', action_results='r').to_string()
+   90 | 	without_memory = HistoryItem(step_number=1, action_results='r').to_string()
+   91 | 	assert with_memory != without_memory, 'memory contribution to output collapsed to identity'
+```
+
+## 1-Hop Related Repository Files (at Review Commit)
+### Related File: `browser_use/llm/messages.py` (at 8236cc750606)
+```
+    1 | """
+    2 | This implementation is based on the OpenAI types, while removing all the parts that are not needed for Browser Use.
+    3 | """
+    4 | 
+    5 | # region - Content parts
+    6 | from typing import Literal, Union
+    7 | 
+    8 | from pydantic import BaseModel
+    9 | 
+   10 | 
+   11 | def _truncate(text: str, max_length: int = 50) -> str:
+   12 | 	"""Truncate text to max_length characters, adding ellipsis if truncated."""
+   13 | 	if len(text) <= max_length:
+   14 | 		return text
+   15 | 	return text[: max_length - 3] + '...'
+   16 | 
+   17 | 
+   18 | def _format_image_url(url: str, max_length: int = 50) -> str:
+   19 | 	"""Format image URL for display, truncating if necessary."""
+   20 | 	if url.startswith('data:'):
+   21 | 		# Base64 image
+   22 | 		media_type = url.split(';')[0].split(':')[1] if ';' in url else 'image'
+   23 | 		return f'<base64 {media_type}>'
+   24 | 	else:
+   25 | 		# Regular URL
+   26 | 		return _truncate(url, max_length)
+   27 | 
+   28 | 
+   29 | class ContentPartTextParam(BaseModel):
+   30 | 	text: str
+   31 | 	type: Literal['text'] = 'text'
+   32 | 
+   33 | 	def __str__(self) -> str:
+   34 | 		return f'Text: {_truncate(self.text)}'
+   35 | 
+   36 | 	def __repr__(self) -> str:
+   37 | 		return f'ContentPartTextParam(text={_truncate(self.text)})'
+   38 | 
+   39 | 
+   40 | class ContentPartRefusalParam(BaseModel):
+   41 | 	refusal: str
+   42 | 	type: Literal['refusal'] = 'refusal'
+   43 | 
+   44 | 	def __str__(self) -> str:
+   45 | 		return f'Refusal: {_truncate(self.refusal)}'
+   46 | 
+   47 | 	def __repr__(self) -> str:
+   48 | 		return f'ContentPartRefusalParam(refusal={_truncate(repr(self.refusal), 50)})'
+   49 | 
+   50 | 
+   51 | SupportedImageMediaType = Literal['image/jpeg', 'image/png', 'image/gif', 'image/webp']
+   52 | 
+   53 | 
+   54 | class ImageURL(BaseModel):
+   55 | 	url: str
+   56 | 	"""Either a URL of the image or the base64 encoded image data."""
+   57 | 	detail: Literal['auto', 'low', 'high'] = 'auto'
+   58 | 	"""Specifies the detail level of the image.
+   59 | 
+   60 |     Learn more in the
+   61 |     [Vision guide](https://platform.openai.com/docs/guides/vision#low-or-high-fidelity-image-understanding).
+   62 |     """
+   63 | 	# needed for Anthropic
+   64 | 	media_type: SupportedImageMediaType = 'image/png'
+   65 | 
+   66 | 	def __str__(self) -> str:
+   67 | 		url_display = _format_image_url(self.url)
+   68 | 		return f'🖼️  Image[{self.media_type}, detail={self.detail}]: {url_display}'
+   69 | 
+   70 | 	def __repr__(self) -> str:
+   71 | 		url_repr = _format_image_url(self.url, 30)
+   72 | 		return f'ImageURL(url={repr(url_repr)}, detail={repr(self.detail)}, media_type={repr(self.media_type)})'
+   73 | 
+   74 | 
+   75 | class ContentPartImageParam(BaseModel):
+   76 | 	image_url: ImageURL
+   77 | 	type: Literal['image_url'] = 'image_url'
+   78 | 
+   79 | 	def __str__(self) -> str:
+   80 | 		return str(self.image_url)
+   81 | 
+   82 | 	def __repr__(self) -> str:
+   83 | 		return f'ContentPartImageParam(image_url={repr(self.image_url)})'
+   84 | 
+   85 | 
+   86 | class Function(BaseModel):
+   87 | 	arguments: str
+   88 | 	"""
+   89 |     The arguments to call the function with, as generated by the model in JSON
+   90 |     format. Note that the model does not always generate valid JSON, and may
+   91 |     hallucinate parameters not defined by your function schema. Validate the
+   92 |     arguments in your code before calling your function.
+   93 |     """
+   94 | 	name: str
+   95 | 	"""The name of the function to call."""
+   96 | 
+   97 | 	def __str__(self) -> str:
+   98 | 		args_preview = _truncate(self.arguments, 80)
+   99 | 		return f'{self.name}({args_preview})'
+  100 | 
+  101 | 	def __repr__(self) -> str:
+  102 | 		args_repr = _truncate(repr(self.arguments), 50)
+  103 | 		return f'Function(name={repr(self.name)}, arguments={args_repr})'
+  104 | 
+  105 | 
+  106 | class ToolCall(BaseModel):
+  107 | 	id: str
+  108 | 	"""The ID of the tool call."""
+  109 | 	function: Function
+  110 | 	"""The function that the model called."""
+  111 | 	type: Literal['function'] = 'function'
+  112 | 	"""The type of the tool. Currently, only `function` is supported."""
+  113 | 
+  114 | 	def __str__(self) -> str:
+  115 | 		return f'ToolCall[{self.id}]: {self.function}'
+  116 | 
+  117 | 	def __repr__(self) -> str:
+  118 | 		return f'ToolCall(id={repr(self.id)}, function={repr(self.function)})'
+  119 | 
+  120 | 
+  121 | # endregion
+  122 | 
+  123 | 
+  124 | # region - Message types
+  125 | class _MessageBase(BaseModel):
+  126 | 	"""Base class for all message types"""
+  127 | 
+  128 | 	role: Literal['user', 'system', 'assistant']
+  129 | 
+  130 | 	cache: bool = False
+  131 | 	"""Whether to cache this message. This is only applicable when using Anthropic models.
+  132 | 	"""
+  133 | 
+  134 | 
+  135 | class UserMessage(_MessageBase):
+  136 | 	role: Literal['user'] = 'user'
+  137 | 	"""The role of the messages author, in this case `user`."""
+  138 | 
+  139 | 	content: str | list[ContentPartTextParam | ContentPartImageParam]
+  140 | 	"""The contents of the user message."""
+  141 | 
+  142 | 	name: str | None = None
+  143 | 	"""An optional name for the participant.
+  144 | 
+  145 |     Provides the model information to differentiate between participants of the same
+  146 |     role.
+  147 |     """
+  148 | 
+  149 | 	@property
+  150 | 	def text(self) -> str:
+  151 | 		"""
+  152 | 		Automatically parse the text inside content, whether it's a string or a list of content parts.
+  153 | 		"""
+  154 | 		if isinstance(self.content, str):
+  155 | 			return self.content
+  156 | 		elif isinstance(self.content, list):
+  157 | 			return '\n'.join([part.text for part in self.content if part.type == 'text'])
+  158 | 		else:
+  159 | 			return ''
+  160 | 
+  161 | 	def __str__(self) -> str:
+  162 | 		return f'UserMessage(content={self.text})'
+  163 | 
+  164 | 	def __repr__(self) -> str:
+  165 | 		return f'UserMessage(content={repr(self.text)})'
+  166 | 
+  167 | 
+  168 | class SystemMessage(_MessageBase):
+  169 | 	role: Literal['system'] = 'system'
+  170 | 	"""The role of the messages author, in this case `system`."""
+  171 | 
+  172 | 	content: str | list[ContentPartTextParam]
+  173 | 	"""The contents of the system message."""
+  174 | 
+  175 | 	name: str | None = None
+  176 | 
+  177 | 	@property
+  178 | 	def text(self) -> str:
+  179 | 		"""
+  180 | 		Automatically parse the text inside content, whether it's a string or a list of content parts.
+  181 | 		"""
+  182 | 		if isinstance(self.content, str):
+  183 | 			return self.content
+  184 | 		elif isinstance(self.content, list):
+  185 | 			return '\n'.join([part.text for part in self.content if part.type == 'text'])
+  186 | 		else:
+  187 | 			return ''
+  188 | 
+  189 | 	def __str__(self) -> str:
+  190 | 		return f'SystemMessage(content={self.text})'
+  191 | 
+  192 | 	def __repr__(self) -> str:
+  193 | 		return f'SystemMessage(content={repr(self.text)})'
+  194 | 
+  195 | 
+  196 | class AssistantMessage(_MessageBase):
+  197 | 	role: Literal['assistant'] = 'assistant'
+  198 | 	"""The role of the messages author, in this case `assistant`."""
+  199 | 
+  200 | 	content: str | list[ContentPartTextParam | ContentPartRefusalParam] | None
+  201 | 	"""The contents of the assistant message."""
+  202 | 
+  203 | 	name: str | None = None
+  204 | 
+  205 | 	refusal: str | None = None
+  206 | 	"""The refusal message by the assistant."""
+  207 | 
+  208 | 	tool_calls: list[ToolCall] = []
+  209 | 	"""The tool calls generated by the model, such as function calls."""
+  210 | 
+  211 | 	@property
+  212 | 	def text(self) -> str:
+  213 | 		"""
+  214 | 		Automatically parse the text inside content, whether it's a string or a list of content parts.
+  215 | 		"""
+  216 | 		if isinstance(self.content, str):
+  217 | 			return self.content
+  218 | 		elif isinstance(self.content, list):
+  219 | 			text = ''
+  220 | 			for part in self.content:
+  221 | 				if part.type == 'text':
+  222 | 					text += part.text
+  223 | 				elif part.type == 'refusal':
+  224 | 					text += f'[Refusal] {part.refusal}'
+  225 | 			return text
+  226 | 		else:
+  227 | 			return ''
+  228 | 
+  229 | 	def __str__(self) -> str:
+  230 | 		return f'AssistantMessage(content={self.text})'
+  231 | 
+  232 | 	def __repr__(self) -> str:
+  233 | 		return f'AssistantMessage(content={repr(self.text)})'
+  234 | 
+  235 | 
+  236 | BaseMessage = Union[UserMessage, SystemMessage, AssistantMessage]
+  237 | 
+  238 | # endregion
+```
+
+
+Review the Pull Request above and return ONLY the JSON object with your findings.

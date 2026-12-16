@@ -1,0 +1,617 @@
+# Pull Request Under Review
+- Repository: electron/electron
+- Language: C++
+- PR Number: #45671
+- Title: (unavailable)
+- Base Commit: d6f4982522efd5917b44d1ceed418e4a0ee7824e
+- Review Commit: 2cc56562e22cd36c70f0b632c3297d62c3c58b06
+
+## Unified Diff
+```diff
+diff --git a/shell/browser/serial/serial_chooser_controller.cc b/shell/browser/serial/serial_chooser_controller.cc
+index 4677481..9cff989 100644
+--- a/shell/browser/serial/serial_chooser_controller.cc
++++ b/shell/browser/serial/serial_chooser_controller.cc
+@@ -10,6 +10,8 @@
+ #include "base/containers/contains.h"
+ #include "base/functional/bind.h"
+ #include "content/public/browser/web_contents.h"
++#include "device/bluetooth/bluetooth_adapter.h"
++#include "device/bluetooth/bluetooth_adapter_factory.h"
+ #include "device/bluetooth/public/cpp/bluetooth_uuid.h"
+ #include "services/device/public/cpp/bluetooth/bluetooth_utils.h"
+ #include "services/device/public/mojom/serial.mojom.h"
+@@ -65,6 +67,8 @@ namespace electron {
+ 
+ namespace {
+ 
++using ::device::BluetoothAdapter;
++using ::device::BluetoothAdapterFactory;
+ using ::device::mojom::SerialPortType;
+ 
+ bool FilterMatchesPort(const blink::mojom::SerialPortFilter& filter,
+@@ -124,8 +128,11 @@ SerialChooserController::SerialChooserController(
+                          web_contents_->GetBrowserContext())
+                          ->AsWeakPtr();
+   DCHECK(chooser_context_);
+-  chooser_context_->GetPortManager()->GetDevices(base::BindOnce(
+-      &SerialChooserController::OnGetDevices, weak_factory_.GetWeakPtr()));
++
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&SerialChooserController::GetDevices,
++                                weak_factory_.GetWeakPtr()));
++
+   observation_.Observe(chooser_context_.get());
+ }
+ 
+@@ -140,6 +147,28 @@ api::Session* SerialChooserController::GetSession() {
+   return api::Session::FromBrowserContext(web_contents_->GetBrowserContext());
+ }
+ 
++void SerialChooserController::GetDevices() {
++  if (IsWirelessSerialPortOnly()) {
++    if (!adapter_) {
++      BluetoothAdapterFactory::Get()->GetAdapter(base::BindOnce(
++          &SerialChooserController::OnGetAdapter, weak_factory_.GetWeakPtr(),
++          base::BindOnce(&SerialChooserController::GetDevices,
++                         weak_factory_.GetWeakPtr())));
++      return;
++    }
++  }
++
++  chooser_context_->GetPortManager()->GetDevices(base::BindOnce(
++      &SerialChooserController::OnGetDevices, weak_factory_.GetWeakPtr()));
++}
++
++void SerialChooserController::AdapterPoweredChanged(BluetoothAdapter* adapter,
++                                                    bool powered) {
++  if (powered) {
++    GetDevices();
++  }
++}
++
+ void SerialChooserController::OnPortAdded(
+     const device::mojom::SerialPortInfo& port) {
+   if (!DisplayDevice(port))
+@@ -196,6 +225,7 @@ void SerialChooserController::OnGetDevices(
+     return port1->path.BaseName() < port2->path.BaseName();
+   });
+ 
++  ports_.clear();
+   for (auto& port : ports) {
+     if (DisplayDevice(*port))
+       ports_.push_back(std::move(port));
+@@ -235,5 +265,33 @@ void SerialChooserController::RunCallback(
+     std::move(callback_).Run(std::move(port));
+   }
+ }
++void SerialChooserController::OnGetAdapter(
++    base::OnceClosure callback,
++    scoped_refptr<BluetoothAdapter> adapter) {
++  CHECK(adapter);
++  adapter_ = std::move(adapter);
++  adapter_observation_.Observe(adapter_.get());
++  std::move(callback).Run();
++}
++
++bool SerialChooserController::IsWirelessSerialPortOnly() {
++  if (allowed_bluetooth_service_class_ids_.empty()) {
++    return false;
++  }
++
++  // The system's wired and wireless serial ports can be shown if there is no
++  // filter.
++  if (filters_.empty()) {
++    return false;
++  }
++
++  // Check if all the filters are meant for serial port from Bluetooth device.
++  for (const auto& filter : filters_) {
++    if (!filter->bluetooth_service_class_id) {
++      return false;
++    }
++  }
++  return true;
++}
+ 
+ }  // namespace electron
+diff --git a/shell/browser/serial/serial_chooser_controller.h b/shell/browser/serial/serial_chooser_controller.h
+index 603fa45..ec05dc0 100644
+--- a/shell/browser/serial/serial_chooser_controller.h
++++ b/shell/browser/serial/serial_chooser_controller.h
+@@ -12,6 +12,7 @@
+ #include "base/scoped_observation.h"
+ #include "content/public/browser/global_routing_id.h"
+ #include "content/public/browser/serial_chooser.h"
++#include "device/bluetooth/bluetooth_adapter.h"
+ #include "services/device/public/mojom/serial.mojom-forward.h"
+ #include "shell/browser/serial/serial_chooser_context.h"
+ #include "third_party/blink/public/mojom/serial/serial.mojom-forward.h"
+@@ -31,7 +32,8 @@ class ElectronSerialDelegate;
+ 
+ // SerialChooserController provides data for the Serial API permission prompt.
+ class SerialChooserController final
+-    : private SerialChooserContext::PortObserver {
++    : private SerialChooserContext::PortObserver,
++      public device::BluetoothAdapter::Observer {
+  public:
+   SerialChooserController(
+       content::RenderFrameHost* render_frame_host,
+@@ -55,12 +57,21 @@ class SerialChooserController final
+   void OnPermissionRevoked(const url::Origin& origin) override {}
+   void OnSerialChooserContextShutdown() override;
+ 
++  // BluetoothAdapter::Observer
++  void AdapterPoweredChanged(device::BluetoothAdapter* adapter,
++                             bool powered) override;
++
+  private:
+   api::Session* GetSession();
++  void GetDevices();
+   void OnGetDevices(std::vector<device::mojom::SerialPortInfoPtr> ports);
+   bool DisplayDevice(const device::mojom::SerialPortInfo& port) const;
+   void RunCallback(device::mojom::SerialPortInfoPtr port);
+   void OnDeviceChosen(const std::string& port_id);
++  void OnGetAdapter(base::OnceClosure callback,
++                    scoped_refptr<device::BluetoothAdapter> adapter);
++  // Whether it will only show ports from bluetooth devices.
++  bool IsWirelessSerialPortOnly();
+ 
+   base::WeakPtr<content::WebContents> web_contents_;
+ 
+@@ -77,8 +88,12 @@ class SerialChooserController final
+ 
+   std::vector<device::mojom::SerialPortInfoPtr> ports_;
+ 
+-  base::WeakPtr<ElectronSerialDelegate> serial_delegate_;
++  scoped_refptr<device::BluetoothAdapter> adapter_;
++  base::ScopedObservation<device::BluetoothAdapter,
++                          device::BluetoothAdapter::Observer>
++      adapter_observation_{this};
+ 
++  base::WeakPtr<ElectronSerialDelegate> serial_delegate_;
+   content::GlobalRenderFrameHostId render_frame_host_id_;
+ 
+   base::WeakPtrFactory<SerialChooserController> weak_factory_{this};
+
+```
+
+## Source excerpt: shell/browser/serial/serial_chooser_controller.cc (line 1)
+// Copyright (c) 2020 Microsoft, Inc.
+// Use of this source code is governed by the MIT license that can be
+// found in the LICENSE file.
+
+#include "shell/browser/serial/serial_chooser_controller.h"
+
+#include <algorithm>
+#include <utility>
+
+#include "base/containers/contains.h"
+#include "base/functional/bind.h"
+#include "content/public/browser/web_contents.h"
+#include "device/bluetooth/bluetooth_adapter.h"
+#include "device/bluetooth/bluetooth_adapter_factory.h"
+#include "device/bluetooth/public/cpp/bluetooth_uuid.h"
+#include "services/device/public/cpp/bluetooth/bluetooth_utils.h"
+#include "services/device/public/mojom/serial.mojom.h"
+#include "shell/browser/api/electron_api_session.h"
+#include "shell/browser/serial/electron_serial_delegate.h"
+#include "shell/browser/serial/serial_chooser_context.h"
+#include "shell/browser/serial/serial_chooser_context_factory.h"
+#include "shell/common/gin_converters/callback_converter.h"
+#include "shell/common/gin_converters/content_converter.h"
+#include "shell/common/gin_helper/dictionary.h"
+#include "shell/common/gin_helper/promise.h"
+#include "third_party/abseil-cpp/absl/strings/str_format.h"
+#include "ui/base/l10n/l10n_util.h"
+
+namespace gin {
+
+template <>
+struct Converter<device::mojom::SerialPortInfoPtr> {
+  static v8::Local<v8::Value> ToV8(
+      v8::Isolate* isolate,
+      const device::mojom::SerialPortInfoPtr& port) {
+    auto dict = gin_helper::Dictionary::CreateEmpty(isolate);
+    dict.Set("portId", port->token.ToString());
+    dict.Set("portName", port->path.BaseName().LossyDisplayName());
+    if (port->display_name && !port->display_name->empty()) {
+      dict.Set("displayName", *port->display_name);
+    }
+    if (port->has_vendor_id) {
+      dict.Set("vendorId", absl::StrFormat("%u", port->vendor_id));
+    }
+    if (port->has_product_id) {
+      dict.Set("productId", absl::StrFormat("%u", port->product_id));
+    }
+    if (port->serial_number && !port->serial_number->empty()) {
+      dict.Set("serialNumber", *port->serial_number);
+    }
+#if BUILDFLAG(IS_MAC)
+    if (port->usb_driver_name && !port->usb_driver_name->empty()) {
+      dict.Set("usbDriverName", *port->usb_driver_name);
+    }
+#elif BUILDFLAG(IS_WIN)
+    if (!port->device_instance_id.empty()) {
+      dict.Set("deviceInstanceId", port->device_instance_id);
+    }
+#endif
+    return gin::ConvertToV8(isolate, dict);
+  }
+};
+
+}  // namespace gin
+
+namespace electron {
+
+namespace {
+
+using ::device::BluetoothAdapter;
+using ::device::BluetoothAdapterFactory;
+using ::device::mojom::SerialPortType;
+
+bool FilterMatchesPort(const blink::mojom::SerialPortFilter& filter,
+                       const device::mojom::SerialPortInfo& port) {
+  if (filter.bluetooth_service_class_id) {
+    if (!port.bluetooth_service_class_id) {
+      return false;
+    }
+    return device::BluetoothUUID(*port.bluetooth_service_class_id) ==
+           device::BluetoothUUID(*filter.bluetooth_service_class_id);
+  }
+  if (!filter.has_vendor_id) {
+    return true;
+  }
+  if (!port.has_vendor_id || port.vendor_id != filter.vendor_id) {
+    return false;
+  }
+  if (!filter.has_product_id) {
+    return true;
+  }
+  return port.has_product_id && port.product_id == filter.product_id;
+}
+
+bool BluetoothPortIsAllowed(
+    const std::vector<::device::BluetoothUUID>& allowed_ids,
+    const device::mojom::SerialPortInfo& port) {
+  if (!port.bluetooth_service_class_id) {
+    return true;
+  }
+  // Serial Port Profile is allowed by default.
+  if (*port.bluetooth_service_class_id == device::GetSerialPortProfileUUID()) {
+    return true;
+  }
+  return base::Contains(allowed_ids, port.bluetooth_service_class_id.value());
+}
+
+}  // namespace
+
+SerialChooserController::SerialChooserController(
+    content::RenderFrameHost* render_frame_host,
+    std::vector<blink::mojom::SerialPortFilterPtr> filters,
+    std::vector<::device::BluetoothUUID> allowed_bluetooth_service_class_ids,
+    content::SerialChooser::Callback callback,
+    content::WebContents* web_contents,
+    base::WeakPtr<ElectronSerialDelegate> serial_delegate)
+    : web_contents_{web_contents ? web_contents->GetWeakPtr()
+                                 : base::WeakPtr<content::WebContents>()},
+      filters_(std::move(filters)),
+      allowed_bluetooth_service_class_ids_(
+          std::move(allowed_bluetooth_service_class_ids)),
+      callback_(std::move(callback)),
+      serial_delegate_(serial_delegate),
+      render_frame_host_id_(render_frame_host->GetGlobalId()) {
+  origin_ = web_contents_->GetPrimaryMainFrame()->GetLastCommittedOrigin();
+
+  chooser_context_ = SerialChooserContextFactory::GetForBrowserContext(
+                         web_contents_->GetBrowserContext())
+                         ->AsWeakPtr();
+  DCHECK(chooser_context_);
+
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&SerialChooserController::GetDevices,
+                                weak_factory_.GetWeakPtr()));
+
+  observation_.Observe(chooser_context_.get());
+}
+
+SerialChooserController::~SerialChooserController() {
+  RunCallback(/*port=*/nullptr);
+}
+
+api::Session* SerialChooserController::GetSession() {
+  if (!web_contents_) {
+    return nullptr;
+  }
+  return api::Session::FromBrowserContext(web_contents_->GetBrowserContext());
+}
+
+void SerialChooserController::GetDevices() {
+  if (IsWirelessSerialPortOnly()) {
+    if (!adapter_) {
+      BluetoothAdapterFactory::Get()->GetAdapter(base::BindOnce(
+          &SerialChooserController::OnGetAdapter, weak_factory_.GetWeakPtr(),
+          base::BindOnce(&SerialChooserController::GetDevices,
+                         weak_factory_.GetWeakPtr())));
+      return;
+    }
+  }
+
+  chooser_context_->GetPortManager()->GetDevices(base::BindOnce(
+      &SerialChooserController::OnGetDevices, weak_factory_.GetWeakPtr()));
+}
+
+void SerialChooserController::AdapterPoweredChanged(BluetoothAdapter* adapter,
+                                                    bool powered) {
+  if (powered) {
+    GetDevices();
+  }
+}
+
+void SerialChooserController
+## Source excerpt: shell/browser/api/electron_api_session.h (line 1)
+// Copyright (c) 2015 GitHub, Inc.
+// Use of this source code is governed by the MIT license that can be
+// found in the LICENSE file.
+
+#ifndef ELECTRON_SHELL_BROWSER_API_ELECTRON_API_SESSION_H_
+#define ELECTRON_SHELL_BROWSER_API_ELECTRON_API_SESSION_H_
+
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
+#include "base/memory/weak_ptr.h"
+#include "base/values.h"
+#include "content/public/browser/download_manager.h"
+#include "electron/buildflags/buildflags.h"
+#include "gin/wrappable.h"
+#include "services/network/public/mojom/host_resolver.mojom-forward.h"
+#include "services/network/public/mojom/ssl_config.mojom-forward.h"
+#include "shell/browser/api/ipc_dispatcher.h"
+#include "shell/browser/event_emitter_mixin.h"
+#include "shell/browser/net/resolve_proxy_helper.h"
+#include "shell/common/gin_helper/cleaned_up_at_exit.h"
+#include "shell/common/gin_helper/constructible.h"
+#include "shell/common/gin_helper/pinnable.h"
+
+#if BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
+#include "chrome/browser/spellchecker/spellcheck_hunspell_dictionary.h"  // nogncheck
+#endif
+
+#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
+#include "extensions/browser/extension_registry.h"
+#include "extensions/browser/extension_registry_observer.h"
+#endif
+
+class GURL;
+
+namespace base {
+class FilePath;
+}
+
+namespace gin {
+class Arguments;
+template <typename T>
+class Handle;
+}  // namespace gin
+
+namespace gin_helper {
+class Dictionary;
+class ErrorThrower;
+}  // namespace gin_helper
+
+namespace net {
+class ProxyConfig;
+}
+
+namespace electron {
+
+class ElectronBrowserContext;
+struct PreloadScript;
+
+namespace api {
+
+class Session final : public gin::Wrappable<Session>,
+                      public gin_helper::Pinnable<Session>,
+                      public gin_helper::Constructible<Session>,
+                      public gin_helper::EventEmitterMixin<Session>,
+                      public gin_helper::CleanedUpAtExit,
+                      public IpcDispatcher<Session>,
+#if BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
+                      private SpellcheckHunspellDictionary::Observer,
+#endif
+#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
+                      private extensions::ExtensionRegistryObserver,
+#endif
+                      private content::DownloadManager::Observer {
+ public:
+  // Gets or creates Session from the |browser_context|.
+  static gin::Handle<Session> CreateFrom(
+      v8::Isolate* isolate,
+      ElectronBrowserContext* browser_context);
+  static gin::Handle<Session> New();  // Dummy, do not use!
+
+  static Session* FromBrowserContext(content::BrowserContext* context);
+
+  // Gets the Session of |partition|.
+  static gin::Handle<Session> FromPartition(v8::Isolate* isolate,
+                                            const std::string& partition,
+                                            base::Value::Dict options = {});
+
+  // Gets the Session based on |path|.
+  static std::optional<gin::Handle<Session>> FromPath(
+      v8::Isolate* isolate,
+      const base::FilePath& path,
+      base::Value::Dict options = {});
+
+  ElectronBrowserContext* browser_context() const {
+    return &browser_context_.get();
+  }
+
+  // gin::Wrappable
+  static gin::WrapperInfo kWrapperInfo;
+  static void FillObjectTemplate(v8::Isolate*, v8::Local<v8::ObjectTemplate>);
+  static const char* GetClassName() { return "Session"; }
+  const char* GetTypeName() override;
+
+  // gin_helper::CleanedUpAtExit
+  void WillBeDestroyed() override;
+
+  // Methods.
+  v8::Local<v8::Promise> ResolveHost(
+      std::string host,
+      std::optional<network::mojom::ResolveHostParametersPtr> params);
+  v8::Local<v8::Promise> ResolveProxy(gin::Arguments* args);
+  v8::Local<v8::Promise> GetCacheSize();
+  v8::Local<v8::Promise> ClearCache();
+  v8::Local<v8::Promise> ClearStorageData(gin::Arguments* args);
+  void FlushStorageData();
+  v8::Local<v8::Promise> SetProxy(gin::Arguments* args);
+  v8::Local<v8::Promise> ForceReloadProxyConfig();
+  void SetDownloadPath(const base::FilePath& path);
+  void EnableNetworkEmulation(const gin_helper::Dictionary& options);
+  void DisableNetworkEmulation();
+  void SetCertVerifyProc(v8::Local<v8::Value> proc, gin::Arguments* args);
+  void SetPermissionRequestHandler(v8::Local<v8::Value> val,
+                                   gin::Arguments* args);
+  void SetPermissionCheckHandler(v8::Local<v8::Value> val,
+                                 gin::Arguments* args);
+  void SetDevicePermissionHandler(v8::Local<v8::Value> val,
+                                  gin::Arguments* args);
+  void SetUSBProtectedClassesHandler(v8::Local<v8::Value> val,
+                                     gin::Arguments* args);
+  void SetBluetoothPairingHandler(v8::Local<v8::Value> val,
+                                  gin::Arguments* args);
+  v8::Local<v8::Promise> ClearHostResolverCache(gin::Arguments* args);
+  v8::Local<v8::Promise> ClearAuthCache();
+  void AllowNTLMCredentialsForDomains(const std::string& domains);
+  void SetUserAgent(const std::string& user_agent, gin::Arguments* args);
+  std::string GetUserAgent();
+  void SetSSLConfig(network::mojom::SSLConfigPtr config);
+  bool IsPersistent();
+  v8::Local<v8::Promise> GetBlobData(v8::Isolate* isolate,
+                                     const std::string& uuid);
+  void DownloadURL(const GURL& url, gin::Arguments* args);
+  void CreateInterruptedDownload(const gin_helper::Dictionary& options);
+  std::string RegisterPreloadScript(gin_helper::ErrorThrower thrower,
+                                    const PreloadScript& new_preload_script);
+  void UnregisterPreloadScript(gin_helper::ErrorThrower thrower,
+                               const std::string& script_id);
+  std::vector<PreloadScript> GetPreloadScripts() const;
+  v8::Local<v8::Promise> GetSharedDictionaryInfo(
+      const gin_helper::Dictionary& options);
+  v8::Local<v8::Promise> GetSharedDictionaryUsageInfo();
+  v8::Local<v8::Promise> ClearSharedDictionaryCache();
+  v8::Local<v8::Promise> ClearSharedDictiona
+## Source excerpt: shell/browser/serial/electron_serial_delegate.h (line 1)
+// Copyright (c) 2020 Microsoft, Inc.
+// Use of this source code is governed by the MIT license that can be
+// found in the LICENSE file.
+
+#ifndef ELECTRON_SHELL_BROWSER_SERIAL_ELECTRON_SERIAL_DELEGATE_H_
+#define ELECTRON_SHELL_BROWSER_SERIAL_ELECTRON_SERIAL_DELEGATE_H_
+
+#include <memory>
+#include <unordered_map>
+#include <vector>
+
+#include "base/memory/weak_ptr.h"
+#include "base/observer_list.h"
+#include "base/scoped_observation.h"
+#include "content/public/browser/serial_delegate.h"
+#include "shell/browser/serial/serial_chooser_context.h"
+#include "shell/browser/serial/serial_chooser_controller.h"
+
+namespace electron {
+
+class SerialChooserController;
+
+class ElectronSerialDelegate : public content::SerialDelegate,
+                               private SerialChooserContext::PortObserver {
+ public:
+  ElectronSerialDelegate();
+  ~ElectronSerialDelegate() override;
+
+  // disable copy
+  ElectronSerialDelegate(const ElectronSerialDelegate&) = delete;
+  ElectronSerialDelegate& operator=(const ElectronSerialDelegate&) = delete;
+
+  // content::SerialDelegate:
+  std::unique_ptr<content::SerialChooser> RunChooser(
+      content::RenderFrameHost* frame,
+      std::vector<blink::mojom::SerialPortFilterPtr> filters,
+      std::vector<device::BluetoothUUID> allowed_bluetooth_service_class_ids,
+      content::SerialChooser::Callback callback) override;
+  bool CanRequestPortPermission(content::RenderFrameHost* frame) override;
+  bool HasPortPermission(content::RenderFrameHost* frame,
+                         const device::mojom::SerialPortInfo& port) override;
+  void RevokePortPermissionWebInitiated(
+      content::RenderFrameHost* frame,
+      const base::UnguessableToken& token) override;
+  const device::mojom::SerialPortInfo* GetPortInfo(
+      content::RenderFrameHost* frame,
+      const base::UnguessableToken& token) override;
+  device::mojom::SerialPortManager* GetPortManager(
+      content::RenderFrameHost* frame) override;
+  void AddObserver(content::RenderFrameHost* frame,
+                   content::SerialDelegate::Observer* observer) override;
+  void RemoveObserver(content::RenderFrameHost* frame,
+                      content::SerialDelegate::Observer* observer) override;
+
+  void DeleteControllerForFrame(content::RenderFrameHost* render_frame_host);
+
+  // SerialChooserContext::PortObserver:
+  void OnPortAdded(const device::mojom::SerialPortInfo& port) override;
+  void OnPortRemoved(const device::mojom::SerialPortInfo& port) override;
+  void OnPortConnectedStateChanged(
+      const device::mojom::SerialPortInfo& port) override {}
+  void OnPortManagerConnectionError() override;
+  void OnPermissionRevoked(const url::Origin& origin) override {}
+  void OnSerialChooserContextShutdown() override;
+
+ private:
+  SerialChooserController* ControllerForFrame(
+      content::RenderFrameHost* render_frame_host);
+  SerialChooserController* AddControllerForFrame(
+      content::RenderFrameHost* render_frame_host,
+      std::vector<blink::mojom::SerialPortFilterPtr> filters,
+      std::vector<device::BluetoothUUID> allowed_bluetooth_service_class_ids,
+      content::SerialChooser::Callback callback);
+
+  base::ScopedObservation<SerialChooserContext,
+                          SerialChooserContext::PortObserver>
+      port_observation_{this};
+  base::ObserverList<content::SerialDelegate::Observer> observer_list_;
+
+  std::unordered_map<content::RenderFrameHost*,
+                     std::unique_ptr<SerialChooserController>>
+      controller_map_;
+
+  base::WeakPtrFactory<ElectronSerialDelegate> weak_factory_{this};
+};
+
+}  // namespace electron
+
+namespace base {
+
+template <>
+struct ScopedObservationTraits<electron::SerialChooserContext,
+                               electron::SerialChooserContext::PortObserver> {
+  static void AddObserver(
+      electron::SerialChooserContext* source,
+      electron::SerialChooserContext::PortObserver* observer) {
+    source->AddPortObserver(observer);
+  }
+  static void RemoveObserver(
+      electron::SerialChooserContext* source,
+      electron::SerialChooserContext::PortObserver* observer) {
+    source->RemovePortObserver(observer);
+  }
+};
+
+}  // namespace base
+
+#endif  // ELECTRON_SHELL_BROWSER_SERIAL_ELECTRON_SERIAL_DELEGATE_H_

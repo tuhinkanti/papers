@@ -1,0 +1,3434 @@
+# Pull Request Under Review
+- Repository: keycloak/keycloak
+- Language: Java
+- PR Number: #40283
+- Title: Add clustering tests to new test framework
+- Base Commit: ad511cbc538f1d9727d17cc423420abc50367af4
+- Review Commit: 04ad5d530007517b60e2bf8706542556078d17f7
+
+## Unified Diff
+```diff
+diff --git a/quarkus/tests/junit5/src/main/java/org/keycloak/it/utils/DockerKeycloakDistribution.java b/quarkus/tests/junit5/src/main/java/org/keycloak/it/utils/DockerKeycloakDistribution.java
+index 72114a3d..a69bb507 100644
+--- a/quarkus/tests/junit5/src/main/java/org/keycloak/it/utils/DockerKeycloakDistribution.java
++++ b/quarkus/tests/junit5/src/main/java/org/keycloak/it/utils/DockerKeycloakDistribution.java
+@@ -2,6 +2,7 @@ package org.keycloak.it.utils;
+ 
+ import com.github.dockerjava.api.DockerClient;
+ import com.github.dockerjava.api.exception.NotFoundException;
++import io.quarkus.bootstrap.utils.BuildToolHelper;
+ import io.restassured.RestAssured;
+ import org.jboss.logging.Logger;
+ import org.keycloak.common.Version;
+@@ -16,8 +17,11 @@ import org.testcontainers.images.RemoteDockerImage;
+ import org.testcontainers.images.builder.ImageFromDockerfile;
+ import org.testcontainers.utility.DockerImageName;
+ import org.testcontainers.utility.LazyFuture;
++import org.testcontainers.utility.MountableFile;
+ 
+-import java.io.File;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.nio.file.Paths;
+ import java.time.Duration;
+ import java.util.HashMap;
+ import java.util.List;
+@@ -33,9 +37,16 @@ public final class DockerKeycloakDistribution implements KeycloakDistribution {
+ 
+         final ToStringConsumer stdOut = new ToStringConsumer();
+         final ToStringConsumer stdErr = new ToStringConsumer();
++        final Consumer<OutputFrame> customLogConsumer;
++        public BackupConsumer(Consumer<OutputFrame> customLogConsumer) {
++            this.customLogConsumer = customLogConsumer;
++        }
+ 
+         @Override
+         public void accept(OutputFrame t) {
++            if (customLogConsumer != null) {
++                customLogConsumer.accept(t);
++            }
+             if (t.getType() == OutputType.STDERR) {
+                 stdErr.accept(t);
+             } else if (t.getType() == OutputType.STDOUT) {
+@@ -55,20 +66,27 @@ public final class DockerKeycloakDistribution implements KeycloakDistribution {
+ 
+     private String stdout = "";
+     private String stderr = "";
+-    private BackupConsumer backupConsumer = new BackupConsumer();
+-    private final File dockerScriptFile = new File("../../container/ubi-null.sh");
+-
++    private BackupConsumer backupConsumer;
++    private Consumer<OutputFrame> customLogConsumer;
+     private GenericContainer<?> keycloakContainer = null;
+     private String containerId = null;
+ 
+     private final Executor parallelReaperExecutor = Executors.newSingleThreadExecutor();
+     private final Map<String, String> envVars = new HashMap<>();
++    private final LazyFuture<String> image;
++
++    private final Map<MountableFile, String> copyToContainer = new HashMap<>();
+ 
+     public DockerKeycloakDistribution(boolean debug, boolean manualStop, int requestPort, int[] exposedPorts) {
++        this(debug, manualStop, requestPort, exposedPorts, null);
++    }
++
++    public DockerKeycloakDistribution(boolean debug, boolean manualStop, int requestPort, int[] exposedPorts, LazyFuture<String> image) {
+         this.debug = debug;
+         this.manualStop = manualStop;
+         this.requestPort = requestPort;
+         this.exposedPorts = IntStream.of(exposedPorts).boxed().toArray(Integer[]::new);
++        this.image = image == null ? createImage(BuildToolHelper.getProjectDir(Paths.get("")).getParent().getParent(), false) : image;
+     }
+ 
+     @Override
+@@ -76,8 +94,22 @@ public final class DockerKeycloakDistribution implements KeycloakDistribution {
+         this.envVars.put(name, value);
+     }
+ 
++    public void setCustomLogConsumer(Consumer<OutputFrame> customLogConsumer) {
++        this.customLogConsumer = customLogConsumer;
++    }
++
+     private GenericContainer<?> getKeycloakContainer() {
+-        File distributionFile = new File("../../dist/" + File.separator + "target" + File.separator + "keycloak-" + Version.VERSION + ".tar.gz");
++        return new GenericContainer<>(image)
++                .withEnv(envVars)
++                .withExposedPorts(exposedPorts)
++                .withStartupAttempts(1)
++                .withStartupTimeout(Duration.ofSeconds(120))
++                .waitingFor(Wait.forListeningPorts(8080));
++    }
++
++    public static LazyFuture<String> createImage(Path quarkusModule, boolean failIfDockerFileMissing) {
++        var distributionFile = quarkusModule.resolve(Path.of("dist", "target", "keycloak-" + Version.VERSION + ".tar.gz"))
++                .toFile();
+ 
+         if (!distributionFile.exists()) {
+             distributionFile = Maven.resolveArtifact("org.keycloak", "keycloak-quarkus-dist").toFile();
+@@ -86,27 +118,25 @@ public final class DockerKeycloakDistribution implements KeycloakDistribution {
+         if (!distributionFile.exists()) {
+             throw new RuntimeException("Distribution archive " + distributionFile.getAbsolutePath() +" doesn't exist");
+         }
++        LOGGER.infof("Building a new docker image from distribution: %s", distributionFile.getAbsoluteFile());
+ 
+-        File dockerFile = new File("../../container/Dockerfile");
+-        LazyFuture<String> image;
++        var dockerFile = quarkusModule.resolve(Path.of("container", "Dockerfile"))
++                .toFile();
++        var ubiNullScript = quarkusModule.resolve(Path.of("container", "ubi-null.sh"))
++                .toFile();
+ 
+         if (dockerFile.exists()) {
+-            image = new ImageFromDockerfile("keycloak-under-test", false)
++            return new ImageFromDockerfile("keycloak-under-test", false)
+                     .withFileFromFile("keycloak.tar.gz", distributionFile)
+-                    .withFileFromFile("ubi-null.sh", dockerScriptFile)
++                    .withFileFromFile("ubi-null.sh", ubiNullScript)
+                     .withFileFromFile("Dockerfile", dockerFile)
+                     .withBuildArg("KEYCLOAK_DIST", "keycloak.tar.gz");
+-            toString();
+         } else {
+-            image = new RemoteDockerImage(DockerImageName.parse("quay.io/keycloak/keycloak"));
++            if (failIfDockerFileMissing) {
++                throw new RuntimeException("Docker file %s not found".formatted(dockerFile.getAbsolutePath()));
++            }
++            return new RemoteDockerImage(DockerImageName.parse("quay.io/keycloak/keycloak"));
+         }
+-
+-        return new GenericContainer<>(image)
+-                .withEnv(envVars)
+-                .withExposedPorts(exposedPorts)
+-                .withStartupAttempts(1)
+-                .withStartupTimeout(Duration.ofSeconds(120))
+-                .waitingFor(Wait.forListeningPorts(8080));
+     }
+ 
+     @Override
+@@ -117,10 +147,12 @@ public final class DockerKeycloakDistribution implements KeycloakDistribution {
+             this.stdout = "";
+             this.stderr = "";
+             this.containerId = null;
+-            this.backupConsumer = new BackupConsumer();
++            this.backupConsumer = new BackupConsumer(customLogConsumer);
+ 
+             keycloakContainer = getKeycloakContainer();
+ 
++            copyToContainer.forEach(keycloakContainer::withCopyFileToContainer);
++
+             keycloakContainer
+                     .withLogConsumer(backupConsumer)
+                     .withCommand(arguments.toArray(new String[0]))
+@@ -158,6 +190,19 @@ public final class DockerKeycloakDistribution implements KeycloakDistribution {
+         }
+     }
+ 
++    public void copyProvider(String groupId, String artifactId) {
++        Path providerPath = Maven.resolveArtifact(groupId, artifactId);
++        if (!Files.isRegularFile(providerPath)) {
++            throw new RuntimeException("Failed to copy JAR file to 'providers' directory; " + providerPath + " is not a file");
++        }
++
++        copyToContainer.put(MountableFile.forHostPath(providerPath), "/opt/keycloak/providers/" + providerPath.getFileName());
++    }
++
++    public void copyConfigFile(Path configFilePath) {
++        copyToContainer.put(MountableFile.forHostPath(configFilePath), "/opt/keycloak/conf/" + configFilePath.getFileName());
++    }
++
+     // After the web server is responding we are still producing some logs that got checked in the tests
+     private void waitForStableOutput() {
+         int retry = 10;
+@@ -292,4 +337,8 @@ public final class DockerKeycloakDistribution implements KeycloakDistribution {
+         this.envVars.clear();
+     }
+ 
++    public int getMappedPort(int port) {
++        return keycloakContainer.getMappedPort(port);
++    }
++
+ }
+diff --git a/test-framework/bom/pom.xml b/test-framework/bom/pom.xml
+index 1f1f2d6b..e26adb3b 100755
+--- a/test-framework/bom/pom.xml
++++ b/test-framework/bom/pom.xml
+@@ -105,6 +105,12 @@
+                 <version>${project.version}</version>
+                 <scope>test</scope>
+             </dependency>
++            <dependency>
++                <groupId>org.keycloak.testframework</groupId>
++                <artifactId>keycloak-test-framework-clustering</artifactId>
++                <version>${project.version}</version>
++                <scope>test</scope>
++            </dependency>
+         </dependencies>
+     </dependencyManagement>
+ </project>
+diff --git a/test-framework/clustering/pom.xml b/test-framework/clustering/pom.xml
+new file mode 100644
+index 00000000..5b1791d6
+--- /dev/null
++++ b/test-framework/clustering/pom.xml
+@@ -0,0 +1,22 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<project xmlns="http://maven.apache.org/POM/4.0.0"
++         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
++         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
++    <parent>
++        <groupId>org.keycloak.testframework</groupId>
++        <artifactId>keycloak-test-framework-parent</artifactId>
++        <version>999.0.0-SNAPSHOT</version>
++        <relativePath>../pom.xml</relativePath>
++    </parent>
++    <modelVersion>4.0.0</modelVersion>
++
++    <artifactId>keycloak-test-framework-clustering</artifactId>
++
++    <dependencies>
++        <dependency>
++            <groupId>org.keycloak.testframework</groupId>
++            <artifactId>keycloak-test-framework-core</artifactId>
++            <version>${project.version}</version>
++        </dependency>
++    </dependencies>
++</project>
+\ No newline at end of file
+diff --git a/test-framework/clustering/src/main/java/org/keycloak/testframework/ClusteringTestFrameworkExtension.java b/test-framework/clustering/src/main/java/org/keycloak/testframework/ClusteringTestFrameworkExtension.java
+new file mode 100644
+index 00000000..9e6e2deb
+--- /dev/null
++++ b/test-framework/clustering/src/main/java/org/keycloak/testframework/ClusteringTestFrameworkExtension.java
+@@ -0,0 +1,15 @@
++package org.keycloak.testframework;
++
++import org.keycloak.testframework.clustering.LoadBalancerSupplier;
++import org.keycloak.testframework.injection.Supplier;
++import org.keycloak.testframework.server.ClusteredKeycloakServerSupplier;
++
++import java.util.List;
++
++public class ClusteringTestFrameworkExtension implements TestFrameworkExtension {
++
++    @Override
++    public List<Supplier<?, ?>> suppliers() {
++        return List.of(new ClusteredKeycloakServerSupplier(), new LoadBalancerSupplier());
++    }
++}
+diff --git a/test-framework/clustering/src/main/java/org/keycloak/testframework/annotations/InjectLoadBalancer.java b/test-framework/clustering/src/main/java/org/keycloak/testframework/annotations/InjectLoadBalancer.java
+new file mode 100644
+index 00000000..cdcce930
+--- /dev/null
++++ b/test-framework/clustering/src/main/java/org/keycloak/testframework/annotations/InjectLoadBalancer.java
+@@ -0,0 +1,11 @@
++package org.keycloak.testframework.annotations;
++
++import java.lang.annotation.ElementType;
++import java.lang.annotation.Retention;
++import java.lang.annotation.RetentionPolicy;
++import java.lang.annotation.Target;
++
++@Retention(RetentionPolicy.RUNTIME)
++@Target(ElementType.FIELD)
++public @interface InjectLoadBalancer {
++}
+diff --git a/test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancer.java b/test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancer.java
+new file mode 100644
+index 00000000..1b56bcde
+--- /dev/null
++++ b/test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancer.java
+@@ -0,0 +1,26 @@
++package org.keycloak.testframework.clustering;
++
++import org.keycloak.testframework.server.ClusteredKeycloakServer;
++import org.keycloak.testframework.server.KeycloakUrls;
++
++import java.util.HashMap;
++
++public class LoadBalancer {
++    private final ClusteredKeycloakServer server;
++    private final HashMap<Integer, KeycloakUrls> urls = new HashMap<>();
++
++    public LoadBalancer(ClusteredKeycloakServer server) {
++        this.server = server;
++    }
++
++    public KeycloakUrls node(int nodeIndex) {
++        if (nodeIndex >= server.clusterSize()) {
++            throw new IllegalArgumentException("Node index out of bounds. Requested nodeIndex: %d, cluster size: %d".formatted(server.clusterSize(), nodeIndex));
++        }
++        return urls.computeIfAbsent(nodeIndex, i -> new KeycloakUrls(server.getBaseUrl(i), server.getManagementBaseUrl(i)));
++    }
++
++    public int clusterSize() {
++        return server.clusterSize();
++    }
++}
+diff --git a/test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancerSupplier.java b/test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancerSupplier.java
+new file mode 100644
+index 00000000..9eec731a
+--- /dev/null
++++ b/test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancerSupplier.java
+@@ -0,0 +1,27 @@
++package org.keycloak.testframework.clustering;
++
++import org.keycloak.testframework.annotations.InjectLoadBalancer;
++import org.keycloak.testframework.injection.InstanceContext;
++import org.keycloak.testframework.injection.RequestedInstance;
++import org.keycloak.testframework.injection.Supplier;
++import org.keycloak.testframework.server.ClusteredKeycloakServer;
++import org.keycloak.testframework.server.KeycloakServer;
++
++public class LoadBalancerSupplier implements Supplier<LoadBalancer, InjectLoadBalancer> {
++
++    @Override
++    public LoadBalancer getValue(InstanceContext<LoadBalancer, InjectLoadBalancer> instanceContext) {
++        KeycloakServer server = instanceContext.getDependency(KeycloakServer.class);
++
++        if (!(server instanceof ClusteredKeycloakServer)) {
++            throw new IllegalStateException("Load balancer can only be used with ClusteredKeycloakServer");
++        }
++
++        return new LoadBalancer((ClusteredKeycloakServer) server);
++    }
++
++    @Override
++    public boolean compatible(InstanceContext<LoadBalancer, InjectLoadBalancer> a, RequestedInstance<LoadBalancer, InjectLoadBalancer> b) {
++        return true;
++    }
++}
+diff --git a/test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java b/test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java
+new file mode 100644
+index 00000000..b228417c
+--- /dev/null
++++ b/test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java
+@@ -0,0 +1,151 @@
++/*
++ * Copyright 2025 Red Hat, Inc. and/or its affiliates
++ * and other contributors as indicated by the @author tags.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ * http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package org.keycloak.testframework.server;
++
++import java.net.URISyntaxException;
++import java.nio.file.Path;
++import java.nio.file.Paths;
++import java.util.Arrays;
++import java.util.Objects;
++
++import io.quarkus.bootstrap.utils.BuildToolHelper;
++import org.jboss.logging.Logger;
++import org.keycloak.it.utils.DockerKeycloakDistribution;
++import org.keycloak.testframework.database.JBossLogConsumer;
++import org.testcontainers.images.RemoteDockerImage;
++import org.testcontainers.utility.DockerImageName;
++import org.testcontainers.utility.LazyFuture;
++
++public class ClusteredKeycloakServer implements KeycloakServer {
++
++    private static final boolean MANUAL_STOP = true;
++    private static final int REQUEST_PORT = 8080;
++    private static final int MANAGEMENT_PORT = 9000;
++    public static final String SNAPSHOT_IMAGE = "-";
++
++    private final DockerKeycloakDistribution[] containers;
++    private final String images;
++
++    private static LazyFuture<String> defaultImage() {
++        Path classPathDir;
++        try {
++            classPathDir = Paths.get(Thread.currentThread().getContextClassLoader().getResource(".").toURI());
++        } catch (URISyntaxException e) {
++            throw new RuntimeException(e);
++        }
++        var quarkusModule = BuildToolHelper.getProjectDir(classPathDir).getParent().getParent().resolve("quarkus");
++        return DockerKeycloakDistribution.createImage(quarkusModule,true);
++    }
++
++    public ClusteredKeycloakServer(int mumServers, String images) {
++        containers = new DockerKeycloakDistribution[mumServers];
++        this.images = images;
++    }
++
++    @Override
++    public void start(KeycloakServerConfigBuilder configBuilder) {
++        String[] imagePeServer = null;
++        if (images == null || images.isEmpty() || (imagePeServer = images.split(",")).length == 1) {
++            startContainersWithSameImage(configBuilder, imagePeServer == null ? SNAPSHOT_IMAGE : imagePeServer[0]);
++        } else {
++            startContainersWithMixedImage(configBuilder, imagePeServer);
++        }
++    }
++
++    private void startContainersWithMixedImage(KeycloakServerConfigBuilder configBuilder, String[] imagePeServer) {
++        assert imagePeServer != null;
++        if (containers.length != imagePeServer.length) {
++            throw new IllegalArgumentException("The number of containers and the number of images must match");
++        }
++        int[] exposedPorts = new int[]{REQUEST_PORT, MANAGEMENT_PORT};
++        LazyFuture<String> snapshotImage = null;
++        for (int i = 0; i < containers.length; ++i) {
++            LazyFuture<String> resolvedImage;
++            if (SNAPSHOT_IMAGE.equals(imagePeServer[i])) {
++                if (snapshotImage == null) {
++                    snapshotImage = defaultImage();
++                }
++                resolvedImage = snapshotImage;
++            } else {
++                resolvedImage = new RemoteDockerImage(DockerImageName.parse(imagePeServer[i]));
++            }
++            var container = new DockerKeycloakDistribution(false, MANUAL_STOP, REQUEST_PORT, exposedPorts, resolvedImage);
++            containers[i] = container;
++
++            copyProvidersAndConfigs(container, configBuilder);
++
++            container.setCustomLogConsumer(new JBossLogConsumer(Logger.getLogger("managed.keycloak." + i)));
++            container.run(configBuilder.toArgs());
++        }
++    }
++
++    private void startContainersWithSameImage(KeycloakServerConfigBuilder configBuilder, String image) {
++        int[] exposedPorts = new int[]{REQUEST_PORT, MANAGEMENT_PORT};
++        LazyFuture<String> imageFuture = image == null || SNAPSHOT_IMAGE.equals(image) ?
++                defaultImage() :
++                new RemoteDockerImage(DockerImageName.parse(image));
++        for (int i = 0; i < containers.length; ++i) {
++            var container = new DockerKeycloakDistribution(false, MANUAL_STOP, REQUEST_PORT, exposedPorts, imageFuture);
++            containers[i] = container;
++
++            copyProvidersAndConfigs(container, configBuilder);
++
++            container.setCustomLogConsumer(new JBossLogConsumer(Logger.getLogger("managed.keycloak." + i)));
++            container.run(configBuilder.toArgs());
++        }
++    }
++
++    private void copyProvidersAndConfigs(DockerKeycloakDistribution container, KeycloakServerConfigBuilder configBuilder) {
++        for (var dependency : configBuilder.toDependencies()) {
++            container.copyProvider(dependency.getGroupId(), dependency.getArtifactId());
++        }
++
++        for(var config : configBuilder.toConfigFiles()) {
++            container.copyConfigFile(config);
++        }
++    }
++
++    @Override
++    public void stop() {
++        Arrays.stream(containers)
++                .filter(Objects::nonNull)
++                .forEach(DockerKeycloakDistribution::stop);
++    }
++
++    @Override
++    public String getBaseUrl() {
++        return getBaseUrl(0);
++    }
++
++    @Override
++    public String getManagementBaseUrl() {
++        return getManagementBaseUrl(0);
++    }
++
++    public String getBaseUrl(int index) {
++        return "http://localhost:%d".formatted(containers[index].getMappedPort(REQUEST_PORT));
++    }
++
++    public String getManagementBaseUrl(int index) {
++        return "http://localhost:%d".formatted(containers[index].getMappedPort(MANAGEMENT_PORT));
++    }
++
++    public int clusterSize() {
++        return containers.length;
++    }
++}
+diff --git a/test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServerSupplier.java b/test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServerSupplier.java
+new file mode 100644
+index 00000000..b7fbc148
+--- /dev/null
++++ b/test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServerSupplier.java
+@@ -0,0 +1,42 @@
++package org.keycloak.testframework.server;
++
++import org.eclipse.microprofile.config.inject.ConfigProperty;
++import org.jboss.logging.Logger;
++
++public class ClusteredKeycloakServerSupplier extends AbstractKeycloakServerSupplier {
++
++    private static final Logger LOGGER = Logger.getLogger(ClusteredKeycloakServerSupplier.class);
++
++    @ConfigProperty(name = "numContainer", defaultValue = "2")
++    int numContainers = 2;
++
++    @ConfigProperty(name = "images", defaultValue = ClusteredKeycloakServer.SNAPSHOT_IMAGE)
++    String images = ClusteredKeycloakServer.SNAPSHOT_IMAGE;
++
++    @Override
++    public KeycloakServer getServer() {
++        return new ClusteredKeycloakServer(numContainers, images);
++    }
++
++    @Override
++    public boolean requiresDatabase() {
++        return true;
++    }
++
++    @Override
++    public String getAlias() {
++        return "cluster";
++    }
++
++    @Override
++    public Logger getLogger() {
++        return LOGGER;
++    }
++
++    @Override
++    protected String cache() {
++        return "ispn";
++    }
++
++
++}
+diff --git a/test-framework/clustering/src/main/resources/META-INF/services/org.keycloak.testframework.TestFrameworkExtension b/test-framework/clustering/src/main/resources/META-INF/services/org.keycloak.testframework.TestFrameworkExtension
+new file mode 100644
+index 00000000..f1a49709
+--- /dev/null
++++ b/test-framework/clustering/src/main/resources/META-INF/services/org.keycloak.testframework.TestFrameworkExtension
+@@ -0,0 +1 @@
++org.keycloak.testframework.ClusteringTestFrameworkExtension
+\ No newline at end of file
+diff --git a/test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java b/test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java
+index 09e1fa7f..e9df3af0 100644
+--- a/test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java
++++ b/test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java
+@@ -12,11 +12,13 @@ import java.util.Map;
+ public abstract class AbstractContainerTestDatabase implements TestDatabase {
+ 
+     protected boolean reuse;
++    protected boolean internal;
+ 
+     protected JdbcDatabaseContainer<?> container;
+ 
+     public AbstractContainerTestDatabase() {
+         reuse = Config.getValueTypeConfig(TestDatabase.class, "reuse", false, Boolean.class);
++        internal = Config.getValueTypeConfig(TestDatabase.class, "internal", false, Boolean.class);
+     }
+ 
+     public void start() {
+@@ -80,7 +82,12 @@ public abstract class AbstractContainerTestDatabase implements TestDatabase {
+     }
+ 
+     public String getJdbcUrl() {
+-        return container.getJdbcUrl();
++        var url = container.getJdbcUrl();
++        if (internal) {
++            var ip = container.getContainerInfo().getNetworkSettings().getNetworks().values().iterator().next().getIpAddress();
++            return url.replace(container.getHost() + ":" + container.getFirstMappedPort(), ip + ":" + container.getExposedPorts().get(0));
++        }
++        return url;
+     }
+ 
+     public abstract String getDatabaseVendor();
+diff --git a/test-framework/core/src/main/java/org/keycloak/testframework/server/AbstractKeycloakServerSupplier.java b/test-framework/core/src/main/java/org/keycloak/testframework/server/AbstractKeycloakServerSupplier.java
+index f1137b5e..54770be4 100644
+--- a/test-framework/core/src/main/java/org/keycloak/testframework/server/AbstractKeycloakServerSupplier.java
++++ b/test-framework/core/src/main/java/org/keycloak/testframework/server/AbstractKeycloakServerSupplier.java
+@@ -21,7 +21,7 @@ public abstract class AbstractKeycloakServerSupplier implements Supplier<Keycloa
+         KeycloakServerConfig serverConfig = SupplierHelpers.getInstance(annotation.config());
+ 
+         KeycloakServerConfigBuilder command = KeycloakServerConfigBuilder.startDev()
+-                .cache("local")
++                .cache(cache())
+                 .bootstrapAdminClient(Config.getAdminClientId(), Config.getAdminClientSecret())
+                 .bootstrapAdminUser(Config.getAdminUsername(), Config.getAdminPassword());
+ 
+@@ -74,6 +74,10 @@ public abstract class AbstractKeycloakServerSupplier implements Supplier<Keycloa
+ 
+     public abstract Logger getLogger();
+ 
++    protected String cache() {
++        return "local";
++    }
++
+     @Override
+     public int order() {
+         return SupplierOrder.KEYCLOAK_SERVER;
+diff --git a/test-framework/pom.xml b/test-framework/pom.xml
+index 7cbfad02..ddd6f79d 100755
+--- a/test-framework/pom.xml
++++ b/test-framework/pom.xml
+@@ -47,6 +47,7 @@
+         <module>remote</module>
+         <module>remote-providers</module>
+         <module>ui</module>
++        <module>clustering</module>
+     </modules>
+ 
+ </project>
+diff --git a/tests/base/pom.xml b/tests/base/pom.xml
+index c6c5145a..b693d3fc 100755
+--- a/tests/base/pom.xml
++++ b/tests/base/pom.xml
+@@ -88,6 +88,11 @@
+             <groupId>org.keycloak.testframework</groupId>
+             <artifactId>keycloak-test-framework-remote</artifactId>
+         </dependency>
++        <dependency>
++            <groupId>org.keycloak.testframework</groupId>
++            <artifactId>keycloak-test-framework-clustering</artifactId>
++            <version>999.0.0-SNAPSHOT</version>
++        </dependency>
+         <dependency>
+             <groupId>org.keycloak.tests</groupId>
+             <artifactId>keycloak-tests-utils</artifactId>
+@@ -131,4 +136,16 @@
+         </plugins>
+     </build>
+ 
++    <profiles>
++        <profile>
++            <id>mixed-cluster</id>
++            <activation>
++                <activeByDefault>false</activeByDefault>
++            </activation>
++            <properties>
++                <kc.test.server>cluster</kc.test.server>
++            </properties>
++        </profile>
++    </profiles>
++
+ </project>
+diff --git a/tests/clustering/README.md b/tests/clustering/README.md
+new file mode 100644
+index 00000000..ffcb2275
+--- /dev/null
++++ b/tests/clustering/README.md
+@@ -0,0 +1,23 @@
++# Running clustering tests
++
++## Mixed cluster
++
++KC_TEST_SERVER_IMAGES   -> if empty, uses the built distribution archive from quarkus/dist directory in all containers
++-> if single value, uses that value in all the containers
++-> if comma separated value ("imageA,imageB"), each container will use the image specified from the list. The number of items must match the cluster size.
++-> "-" special keyword to use the built distribution archive
++KC_TEST_SERVER=cluster  -> enables cluster mode (configured by default in clustering module)
++KC_TEST_DATABASE_INTERNAL=true -> configure keycloak with the internal database container IP instead of localhost (configured by default in clustering module)
++
++Example, 2 node cluster, the first using the distribution archive and the second the nightly image
++KC_TEST_DATABASE=postgres KC_TEST_SERVER_IMAGES=-,quay.io/keycloak/keycloak:nightly mvn verify -pl tests/clustering/  -Dtest=MixedVersionClusterTest
++
++Using a mixed cluster with 26.2.3 and 26.2.4
++KC_TEST_DATABASE=postgres KC_TEST_SERVER_IMAGES=quay.io/keycloak/keycloak:26.2.3,quay.io/keycloak/keycloak:26.2.4 mvn verify -pl tests/clustering/  -Dtest=MixedVersionClusterTest
++
++The test has some println to check the state. Example:
++
++```
++url0->http://localhost:32889
++url1->http://localhost:32891
++```
+\ No newline at end of file
+diff --git a/tests/clustering/pom.xml b/tests/clustering/pom.xml
+new file mode 100644
+index 00000000..70e97805
+--- /dev/null
++++ b/tests/clustering/pom.xml
+@@ -0,0 +1,45 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<project xmlns="http://maven.apache.org/POM/4.0.0"
++         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
++         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
++    <modelVersion>4.0.0</modelVersion>
++    <parent>
++        <groupId>org.keycloak.tests</groupId>
++        <artifactId>keycloak-tests-parent</artifactId>
++        <version>999.0.0-SNAPSHOT</version>
++        <relativePath>../pom.xml</relativePath>
++    </parent>
++
++    <artifactId>keycloak-tests-clustering</artifactId>
++
++    <dependencyManagement>
++        <dependencies>
++            <dependency>
++                <groupId>org.keycloak.testframework</groupId>
++                <artifactId>keycloak-test-framework-bom</artifactId>
++                <version>${project.version}</version>
++                <scope>import</scope>
++                <type>pom</type>
++            </dependency>
++        </dependencies>
++    </dependencyManagement>
++
++    <dependencies>
++        <dependency>
++            <groupId>org.keycloak.testframework</groupId>
++            <artifactId>keycloak-test-framework-core</artifactId>
++        </dependency>
++        <dependency>
++            <groupId>org.keycloak.testframework</groupId>
++            <artifactId>keycloak-test-framework-junit5-config</artifactId>
++        </dependency>
++        <dependency>
++            <groupId>org.keycloak.testframework</groupId>
++            <artifactId>keycloak-test-framework-clustering</artifactId>
++        </dependency>
++        <dependency>
++            <groupId>org.keycloak.testframework</groupId>
++            <artifactId>keycloak-test-framework-db-postgres</artifactId>
++        </dependency>
++    </dependencies>
++</project>
+\ No newline at end of file
+diff --git a/tests/clustering/src/test/java/org/keycloak/tests/compatibility/MixedVersionClusterTest.java b/tests/clustering/src/test/java/org/keycloak/tests/compatibility/MixedVersionClusterTest.java
+new file mode 100644
+index 00000000..1b18cbd8
+--- /dev/null
++++ b/tests/clustering/src/test/java/org/keycloak/tests/compatibility/MixedVersionClusterTest.java
+@@ -0,0 +1,42 @@
++/*
++ * Copyright 2025 Red Hat, Inc. and/or its affiliates
++ * and other contributors as indicated by the @author tags.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ * http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package org.keycloak.tests.compatibility;
++
++import java.util.concurrent.TimeUnit;
++
++import org.junit.jupiter.api.Assumptions;
++import org.junit.jupiter.api.Test;
++import org.keycloak.testframework.annotations.InjectLoadBalancer;
++import org.keycloak.testframework.annotations.KeycloakIntegrationTest;
++import org.keycloak.testframework.clustering.LoadBalancer;
++
++@KeycloakIntegrationTest
++public class MixedVersionClusterTest {
++
++    @InjectLoadBalancer
++    LoadBalancer loadBalancer;
++
++    @Test
++    public void testUrls() throws InterruptedException {
++        // TODO annotation based to skip if running in non-clustered mode.
++        Assumptions.assumeTrue(loadBalancer.clusterSize() == 2);
++        System.out.println("url0->" + loadBalancer.node(0).getBaseUrl());
++        System.out.println("url1->" + loadBalancer.node(1).getBaseUrl());
++        Thread.sleep(TimeUnit.MINUTES.toMillis(1));
++    }
++}
+diff --git a/tests/clustering/src/test/resources/keycloak-test.properties b/tests/clustering/src/test/resources/keycloak-test.properties
+new file mode 100644
+index 00000000..5be81f90
+--- /dev/null
++++ b/tests/clustering/src/test/resources/keycloak-test.properties
+@@ -0,0 +1,13 @@
++kc.test.server=cluster
++kc.test.database.internal=true
++
++kc.test.log.level=WARN
++
++kc.test.log.filter=true
++
++kc.test.log.category."org.keycloak.tests".level=INFO
++
++kc.test.log.category."testinfo".level=INFO
++kc.test.log.category."org.keycloak".level=WARN
++kc.test.log.category."managed.keycloak".level=WARN
++kc.test.log.category."managed.db".level=WARN
+\ No newline at end of file
+diff --git a/tests/pom.xml b/tests/pom.xml
+index 71b30bc5..f25559d8 100755
+--- a/tests/pom.xml
++++ b/tests/pom.xml
+@@ -37,6 +37,7 @@
+         <module>utils</module>
+         <module>utils-shared</module>
+         <module>custom-providers</module>
++        <module>clustering</module>
+     </modules>
+ 
+     <profiles>
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `quarkus/tests/junit5/src/main/java/org/keycloak/it/utils/DockerKeycloakDistribution.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.it.utils;
+    2 | 
+    3 | import com.github.dockerjava.api.DockerClient;
+    4 | import com.github.dockerjava.api.exception.NotFoundException;
+    5 | import io.quarkus.bootstrap.utils.BuildToolHelper;
+    6 | import io.restassured.RestAssured;
+    7 | import org.jboss.logging.Logger;
+    8 | import org.keycloak.common.Version;
+    9 | import org.keycloak.it.junit5.extension.CLIResult;
+   10 | import org.testcontainers.DockerClientFactory;
+   11 | import org.testcontainers.containers.GenericContainer;
+   12 | import org.testcontainers.containers.output.OutputFrame;
+   13 | import org.testcontainers.containers.output.OutputFrame.OutputType;
+   14 | import org.testcontainers.containers.output.ToStringConsumer;
+   15 | import org.testcontainers.containers.wait.strategy.Wait;
+   16 | import org.testcontainers.images.RemoteDockerImage;
+   17 | import org.testcontainers.images.builder.ImageFromDockerfile;
+   18 | import org.testcontainers.utility.DockerImageName;
+   19 | import org.testcontainers.utility.LazyFuture;
+   20 | import org.testcontainers.utility.MountableFile;
+   21 | 
+   22 | import java.nio.file.Files;
+   23 | import java.nio.file.Path;
+   24 | import java.nio.file.Paths;
+   25 | import java.time.Duration;
+   26 | import java.util.HashMap;
+   27 | import java.util.List;
+   28 | import java.util.Map;
+   29 | import java.util.concurrent.Executor;
+   30 | import java.util.concurrent.Executors;
+   31 | import java.util.function.Consumer;
+   32 | import java.util.stream.IntStream;
+   33 | 
+   34 | public final class DockerKeycloakDistribution implements KeycloakDistribution {
+   35 | 
+   36 |     private static class BackupConsumer implements Consumer<OutputFrame> {
+   37 | 
+   38 |         final ToStringConsumer stdOut = new ToStringConsumer();
+   39 |         final ToStringConsumer stdErr = new ToStringConsumer();
+   40 |         final Consumer<OutputFrame> customLogConsumer;
+   41 |         public BackupConsumer(Consumer<OutputFrame> customLogConsumer) {
+   42 |             this.customLogConsumer = customLogConsumer;
+   43 |         }
+   44 | 
+   45 |         @Override
+   46 |         public void accept(OutputFrame t) {
+   47 |             if (customLogConsumer != null) {
+   48 |                 customLogConsumer.accept(t);
+   49 |             }
+   50 |             if (t.getType() == OutputType.STDERR) {
+   51 |                 stdErr.accept(t);
+   52 |             } else if (t.getType() == OutputType.STDOUT) {
+   53 |                 stdOut.accept(t);
+   54 |             }
+   55 |         }
+   56 |     }
+   57 | 
+   58 |     private static final Logger LOGGER = Logger.getLogger(DockerKeycloakDistribution.class);
+   59 | 
+   60 |     private final boolean debug;
+   61 |     private final boolean manualStop;
+   62 |     private final int requestPort;
+   63 |     private final Integer[] exposedPorts;
+   64 | 
+   65 |     private int exitCode = -1;
+   66 | 
+   67 |     private String stdout = "";
+   68 |     private String stderr = "";
+   69 |     private BackupConsumer backupConsumer;
+   70 |     private Consumer<OutputFrame> customLogConsumer;
+   71 |     private GenericContainer<?> keycloakContainer = null;
+   72 |     private String containerId = null;
+   73 | 
+   74 |     private final Executor parallelReaperExecutor = Executors.newSingleThreadExecutor();
+   75 |     private final Map<String, String> envVars = new HashMap<>();
+   76 |     private final LazyFuture<String> image;
+   77 | 
+   78 |     private final Map<MountableFile, String> copyToContainer = new HashMap<>();
+   79 | 
+   80 |     public DockerKeycloakDistribution(boolean debug, boolean manualStop, int requestPort, int[] exposedPorts) {
+   81 |         this(debug, manualStop, requestPort, exposedPorts, null);
+   82 |     }
+   83 | 
+   84 |     public DockerKeycloakDistribution(boolean debug, boolean manualStop, int requestPort, int[] exposedPorts, LazyFuture<String> image) {
+   85 |         this.debug = debug;
+   86 |         this.manualStop = manualStop;
+   87 |         this.requestPort = requestPort;
+   88 |         this.exposedPorts = IntStream.of(exposedPorts).boxed().toArray(Integer[]::new);
+   89 |         this.image = image == null ? createImage(BuildToolHelper.getProjectDir(Paths.get("")).getParent().getParent(), false) : image;
+   90 |     }
+   91 | 
+   92 |     @Override
+   93 |     public void setEnvVar(String name, String value) {
+   94 |         this.envVars.put(name, value);
+   95 |     }
+   96 | 
+   97 |     public void setCustomLogConsumer(Consumer<OutputFrame> customLogConsumer) {
+   98 |         this.customLogConsumer = customLogConsumer;
+   99 |     }
+  100 | 
+  101 |     private GenericContainer<?> getKeycloakContainer() {
+  102 |         return new GenericContainer<>(image)
+  103 |                 .withEnv(envVars)
+  104 |                 .withExposedPorts(exposedPorts)
+  105 |                 .withStartupAttempts(1)
+  106 |                 .withStartupTimeout(Duration.ofSeconds(120))
+  107 |                 .waitingFor(Wait.forListeningPorts(8080));
+  108 |     }
+  109 | 
+  110 |     public static LazyFuture<String> createImage(Path quarkusModule, boolean failIfDockerFileMissing) {
+  111 |         var distributionFile = quarkusModule.resolve(Path.of("dist", "target", "keycloak-" + Version.VERSION + ".tar.gz"))
+  112 |                 .toFile();
+  113 | 
+  114 |         if (!distributionFile.exists()) {
+  115 |             distributionFile = Maven.resolveArtifact("org.keycloak", "keycloak-quarkus-dist").toFile();
+  116 |         }
+  117 | 
+  118 |         if (!distributionFile.exists()) {
+  119 |             throw new RuntimeException("Distribution archive " + distributionFile.getAbsolutePath() +" doesn't exist");
+  120 |         }
+  121 |         LOGGER.infof("Building a new docker image from distribution: %s", distributionFile.getAbsoluteFile());
+  122 | 
+  123 |         var dockerFile = quarkusModule.resolve(Path.of("container", "Dockerfile"))
+  124 |                 .toFile();
+  125 |         var ubiNullScript = quarkusModule.resolve(Path.of("container", "ubi-null.sh"))
+  126 |                 .toFile();
+  127 | 
+  128 |         if (dockerFile.exists()) {
+  129 |             return new ImageFromDockerfile("keycloak-under-test", false)
+  130 |                     .withFileFromFile("keycloak.tar.gz", distributionFile)
+  131 |                     .withFileFromFile("ubi-null.sh", ubiNullScript)
+  132 |                     .withFileFromFile("Dockerfile", dockerFile)
+  133 |                     .withBuildArg("KEYCLOAK_DIST", "keycloak.tar.gz");
+  134 |         } else {
+  135 |             if (failIfDockerFileMissing) {
+  136 |                 throw new RuntimeException("Docker file %s not found".formatted(dockerFile.getAbsolutePath()));
+  137 |             }
+  138 |             return new RemoteDockerImage(DockerImageName.parse("quay.io/keycloak/keycloak"));
+  139 |         }
+  140 |     }
+  141 | 
+  142 |     @Override
+  143 |     public CLIResult run(List<String> arguments) {
+  144 |         stop();
+  145 |         try {
+  146 |             this.exitCode = -1;
+  147 |             this.stdout = "";
+  148 |             this.stderr = "";
+  149 |             this.containerId = null;
+  150 |             this.backupConsumer = new BackupConsumer(customLogConsumer);
+  151 | 
+  152 |             keycloakContainer = getKeycloakContainer();
+  153 | 
+  154 |             copyToContainer.forEach(keycloakContainer::withCopyFileToContainer);
+  155 | 
+  156 |             keycloakContainer
+  157 |                     .withLogConsumer(backupConsumer)
+  158 |                     .withCommand(arguments.toArray(new String[0]))
+  159 |                     .start();
+  160 |             containerId = keycloakContainer.getContainerId();
+  161 | 
+  162 |             waitForStableOutput();
+  163 |         } catch (Exception cause) {
+  164 |             this.exitCode = -1;
+  165 |             this.stdout = backupConsumer.stdOut.toUtf8String();
+  166 |             this.stderr = backupConsumer.stdErr.toUtf8String();
+  167 |             cleanupContainer();
+  168 |             keycloakContainer = null;
+  169 |             LOGGER.warn("Failed to start Keycloak container", cause);
+  170 |         } finally {
+  171 |             if (!manualStop) {
+  172 |                 stop();
+  173 |             }
+  174 |         }
+  175 | 
+  176 |         setRequestPort();
+  177 | 
+  178 |         return CLIResult.create(getOutputStream(), getErrorStream(), getExitCode());
+  179 |     }
+  180 | 
+  181 |     @Override
+  182 |     public void setRequestPort() {
+  183 |         setRequestPort(requestPort);
+  184 |     }
+  185 | 
+  186 |     @Override
+  187 |     public void setRequestPort(int port) {
+  188 |         if (keycloakContainer != null) {
+  189 |             RestAssured.port = keycloakContainer.getMappedPort(port);
+  190 |         }
+  191 |     }
+  192 | 
+  193 |     public void copyProvider(String groupId, String artifactId) {
+  194 |         Path providerPath = Maven.resolveArtifact(groupId, artifactId);
+  195 |         if (!Files.isRegularFile(providerPath)) {
+  196 |             throw new RuntimeException("Failed to copy JAR file to 'providers' directory; " + providerPath + " is not a file");
+  197 |         }
+  198 | 
+  199 |         copyToContainer.put(MountableFile.forHostPath(providerPath), "/opt/keycloak/providers/" + providerPath.getFileName());
+  200 |     }
+  201 | 
+  202 |     public void copyConfigFile(Path configFilePath) {
+  203 |         copyToContainer.put(MountableFile.forHostPath(configFilePath), "/opt/keycloak/conf/" + configFilePath.getFileName());
+  204 |     }
+  205 | 
+  206 |     // After the web server is responding we are still producing some logs that got checked in the tests
+  207 |     private void waitForStableOutput() {
+  208 |         int retry = 10;
+  209 |         String lastLine = "";
+  210 |         boolean stableOutput = false;
+  211 |         while (!stableOutput) {
+  212 |             if (keycloakContainer.isRunning()) {
+  213 |                 try {
+  214 |                     Thread.sleep(200);
+  215 |                 } catch (InterruptedException e) {
+  216 |                     Thread.currentThread().interrupt();
+  217 |                 }
+  218 |                 String[] splitted = keycloakContainer.getLogs().split(System.lineSeparator());
+  219 |                 String newLastLine = splitted[splitted.length - 1];
+  220 | 
+  221 |                 retry -= 1;
+  222 |                 stableOutput = lastLine.equals(newLastLine) | (retry <= 0);
+  223 |                 lastLine = newLastLine;
+  224 |             } else {
+  225 |                 stableOutput = true;
+  226 |             }
+  227 |         }
+  228 |     }
+  229 | 
+  230 |     @Override
+  231 |     public void stop() {
+  232 |         try {
+  233 |             if (keycloakContainer != null) {
+  234 |                 containerId = keycloakContainer.getContainerId();
+  235 |                 this.stdout = fetchOutputStream();
+  236 |                 this.stderr = fetchErrorStream();
+  237 | 
+  238 |                 keycloakContainer.stop();
+  239 |                 this.exitCode = 0;
+  240 |             }
+  241 |         } catch (Exception cause) {
+  242 |             this.exitCode = -1;
+  243 |             throw new RuntimeException("Failed to stop the server", cause);
+  244 |         } finally {
+  245 |             cleanupContainer();
+  246 |             keycloakContainer = null;
+  247 |         }
+  248 |     }
+  249 | 
+  250 |     private void cleanupContainer() {
+  251 |         if (containerId != null) {
+  252 |             try {
+  253 |                 Runnable reaper = new Runnable() {
+  254 |                     @Override
+  255 |                     public void run() {
+  256 |                         try {
+  257 |                             if (containerId == null) {
+  258 |                                 return;
+  259 |                             }
+  260 |                             DockerClient dockerClient = DockerClientFactory.lazyClient();
+  261 |                             dockerClient.killContainerCmd(containerId).exec();
+  262 |                             dockerClient.removeContainerCmd(containerId).withRemoveVolumes(true).withForce(true).exec();
+  263 |                         } catch (NotFoundException notFound) {
+  264 |                             LOGGER.debug("Container is already cleaned up, no additional cleanup required");
+  265 |                         } catch (Exception cause) {
+  266 |                             throw new RuntimeException("Failed to stop and remove container", cause);
+  267 |                         }
+  268 |                     }
+  269 |                 };
+  270 |                 parallelReaperExecutor.execute(reaper);
+  271 |             } catch (Exception cause) {
+  272 |                 throw new RuntimeException("Failed to schecdule the removal of the container", cause);
+  273 |             }
+  274 |         }
+  275 |     }
+  276 | 
+  277 |     private String fetchOutputStream() {
+  278 |         if (keycloakContainer != null && keycloakContainer.isRunning()) {
+  279 |             return keycloakContainer.getLogs(OutputFrame.OutputType.STDOUT);
+  280 |         } else if (this.stdout.isEmpty()) {
+  281 |             return backupConsumer.stdOut.toUtf8String();
+  282 |         } else {
+  283 |             return this.stdout;
+  284 |         }
+  285 |     }
+  286 | 
+  287 |     @Override
+  288 |     public List<String> getOutputStream() {
+  289 |         return List.of(fetchOutputStream().split("\n"));
+  290 |     }
+  291 | 
+  292 |     public String fetchErrorStream() {
+  293 |         if (keycloakContainer != null && keycloakContainer.isRunning()) {
+  294 |             return keycloakContainer.getLogs(OutputFrame.OutputType.STDERR);
+  295 |         } else if (this.stderr.isEmpty()) {
+  296 |             return backupConsumer.stdErr.toUtf8String();
+  297 |         } else {
+  298 |             return this.stderr;
+  299 |         }
+  300 |     }
+  301 | 
+  302 |     @Override
+  303 |     public List<String> getErrorStream() {
+  304 |         return List.of(fetchErrorStream().split("\n"));
+  305 |     }
+  306 | 
+  307 |     @Override
+  308 |     public int getExitCode() {
+  309 |         return this.exitCode;
+  310 |     }
+  311 | 
+  312 |     @Override
+  313 |     public boolean isDebug() {
+  314 |         return this.debug;
+  315 |     }
+  316 | 
+  317 |     @Override
+  318 |     public boolean isManualStop() {
+  319 |         return this.manualStop;
+  320 |     }
+  321 | 
+  322 |     @Override
+  323 |     public <D extends KeycloakDistribution> D unwrap(Class<D> type) {
+  324 |         if (!KeycloakDistribution.class.isAssignableFrom(type)) {
+  325 |             throw new IllegalArgumentException("Not a " + KeycloakDistribution.class + " type");
+  326 |         }
+  327 | 
+  328 |         if (type.isInstance(this)) {
+  329 |             return type.cast(this);
+  330 |         }
+  331 | 
+  332 |         throw new IllegalArgumentException("Not a " + type + " type");
+  333 |     }
+  334 | 
+  335 |     @Override
+  336 |     public void clearEnv() {
+  337 |         this.envVars.clear();
+  338 |     }
+  339 | 
+  340 |     public int getMappedPort(int port) {
+  341 |         return keycloakContainer.getMappedPort(port);
+  342 |     }
+  343 | 
+  344 | }
+```
+
+### File: `test-framework/bom/pom.xml` (at 04ad5d530007)
+```
+    1 | <?xml version="1.0"?>
+    2 | <!--
+    3 |   ~ Copyright 2016 Red Hat, Inc. and/or its affiliates
+    4 |   ~ and other contributors as indicated by the @author tags.
+    5 |   ~
+    6 |   ~ Licensed under the Apache License, Version 2.0 (the "License");
+    7 |   ~ you may not use this file except in compliance with the License.
+    8 |   ~ You may obtain a copy of the License at
+    9 |   ~
+   10 |   ~ http://www.apache.org/licenses/LICENSE-2.0
+   11 |   ~
+   12 |   ~ Unless required by applicable law or agreed to in writing, software
+   13 |   ~ distributed under the License is distributed on an "AS IS" BASIS,
+   14 |   ~ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   15 |   ~ See the License for the specific language governing permissions and
+   16 |   ~ limitations under the License.
+   17 |   -->
+   18 | 
+   19 | <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+   20 |          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/maven-v4_0_0.xsd">
+   21 |     <parent>
+   22 |         <artifactId>keycloak-test-framework-parent</artifactId>
+   23 |         <groupId>org.keycloak.testframework</groupId>
+   24 |         <version>999.0.0-SNAPSHOT</version>
+   25 |         <relativePath>../pom.xml</relativePath>
+   26 |     </parent>
+   27 |     <modelVersion>4.0.0</modelVersion>
+   28 | 
+   29 |     <artifactId>keycloak-test-framework-bom</artifactId>
+   30 |     <name>Keycloak Test Framework - BOM</name>
+   31 |     <packaging>pom</packaging>
+   32 |     <description>BOM for Keycloak Test Framework</description>
+   33 | 
+   34 |     <dependencyManagement>
+   35 |         <dependencies>
+   36 |             <dependency>
+   37 |                 <groupId>org.keycloak.testframework</groupId>
+   38 |                 <artifactId>keycloak-test-framework-core</artifactId>
+   39 |                 <version>${project.version}</version>
+   40 |                 <scope>test</scope>
+   41 |             </dependency>
+   42 |             <dependency>
+   43 |                 <groupId>org.keycloak.testframework</groupId>
+   44 |                 <artifactId>keycloak-test-framework-junit5-config</artifactId>
+   45 |                 <version>${project.version}</version>
+   46 |                 <scope>test</scope>
+   47 |             </dependency>
+   48 |             <dependency>
+   49 |                 <groupId>org.keycloak.testframework</groupId>
+   50 |                 <artifactId>keycloak-test-framework-ui</artifactId>
+   51 |                 <version>${project.version}</version>
+   52 |                 <scope>test</scope>
+   53 |             </dependency>
+   54 |             <dependency>
+   55 |                 <groupId>org.keycloak.testframework</groupId>
+   56 |                 <artifactId>keycloak-test-framework-oauth</artifactId>
+   57 |                 <version>${project.version}</version>
+   58 |                 <scope>test</scope>
+   59 |             </dependency>
+   60 |             <dependency>
+   61 |                 <groupId>org.keycloak.testframework</groupId>
+   62 |                 <artifactId>keycloak-test-framework-db-mariadb</artifactId>
+   63 |                 <version>${project.version}</version>
+   64 |                 <scope>test</scope>
+   65 |             </dependency>
+   66 |             <dependency>
+   67 |                 <groupId>org.keycloak.testframework</groupId>
+   68 |                 <artifactId>keycloak-test-framework-db-mssql</artifactId>
+   69 |                 <version>${project.version}</version>
+   70 |                 <scope>test</scope>
+   71 |             </dependency>
+   72 |             <dependency>
+   73 |                 <groupId>org.keycloak.testframework</groupId>
+   74 |                 <artifactId>keycloak-test-framework-db-mysql</artifactId>
+   75 |                 <version>${project.version}</version>
+   76 |                 <scope>test</scope>
+   77 |             </dependency>
+   78 |             <dependency>
+   79 |                 <groupId>org.keycloak.testframework</groupId>
+   80 |                 <artifactId>keycloak-test-framework-db-oracle</artifactId>
+   81 |                 <version>${project.version}</version>
+   82 |                 <scope>test</scope>
+   83 |             </dependency>
+   84 |             <dependency>
+   85 |                 <groupId>org.keycloak.testframework</groupId>
+   86 |                 <artifactId>keycloak-test-framework-db-postgres</artifactId>
+   87 |                 <version>${project.version}</version>
+   88 |                 <scope>test</scope>
+   89 |             </dependency>
+   90 |             <dependency>
+   91 |                 <groupId>org.keycloak.testframework</groupId>
+   92 |                 <artifactId>keycloak-test-framework-email-server</artifactId>
+   93 |                 <version>${project.version}</version>
+   94 |                 <scope>test</scope>
+   95 |             </dependency>
+   96 |             <dependency>
+   97 |                 <groupId>org.keycloak.testframework</groupId>
+   98 |                 <artifactId>keycloak-test-framework-remote</artifactId>
+   99 |                 <version>${project.version}</version>
+  100 |                 <scope>test</scope>
+  101 |             </dependency>
+  102 |             <dependency>
+  103 |                 <groupId>org.keycloak.testframework</groupId>
+  104 |                 <artifactId>keycloak-test-framework-remote-providers</artifactId>
+  105 |                 <version>${project.version}</version>
+  106 |                 <scope>test</scope>
+  107 |             </dependency>
+  108 |             <dependency>
+  109 |                 <groupId>org.keycloak.testframework</groupId>
+  110 |                 <artifactId>keycloak-test-framework-clustering</artifactId>
+  111 |                 <version>${project.version}</version>
+  112 |                 <scope>test</scope>
+  113 |             </dependency>
+  114 |         </dependencies>
+  115 |     </dependencyManagement>
+  116 | </project>
+```
+
+### File: `test-framework/clustering/pom.xml` (at 04ad5d530007)
+```
+    1 | <?xml version="1.0" encoding="UTF-8"?>
+    2 | <project xmlns="http://maven.apache.org/POM/4.0.0"
+    3 |          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    4 |          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    5 |     <parent>
+    6 |         <groupId>org.keycloak.testframework</groupId>
+    7 |         <artifactId>keycloak-test-framework-parent</artifactId>
+    8 |         <version>999.0.0-SNAPSHOT</version>
+    9 |         <relativePath>../pom.xml</relativePath>
+   10 |     </parent>
+   11 |     <modelVersion>4.0.0</modelVersion>
+   12 | 
+   13 |     <artifactId>keycloak-test-framework-clustering</artifactId>
+   14 | 
+   15 |     <dependencies>
+   16 |         <dependency>
+   17 |             <groupId>org.keycloak.testframework</groupId>
+   18 |             <artifactId>keycloak-test-framework-core</artifactId>
+   19 |             <version>${project.version}</version>
+   20 |         </dependency>
+   21 |     </dependencies>
+   22 | </project>
+```
+
+### File: `test-framework/clustering/src/main/java/org/keycloak/testframework/ClusteringTestFrameworkExtension.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework;
+    2 | 
+    3 | import org.keycloak.testframework.clustering.LoadBalancerSupplier;
+    4 | import org.keycloak.testframework.injection.Supplier;
+    5 | import org.keycloak.testframework.server.ClusteredKeycloakServerSupplier;
+    6 | 
+    7 | import java.util.List;
+    8 | 
+    9 | public class ClusteringTestFrameworkExtension implements TestFrameworkExtension {
+   10 | 
+   11 |     @Override
+   12 |     public List<Supplier<?, ?>> suppliers() {
+   13 |         return List.of(new ClusteredKeycloakServerSupplier(), new LoadBalancerSupplier());
+   14 |     }
+   15 | }
+```
+
+### File: `test-framework/clustering/src/main/java/org/keycloak/testframework/annotations/InjectLoadBalancer.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.annotations;
+    2 | 
+    3 | import java.lang.annotation.ElementType;
+    4 | import java.lang.annotation.Retention;
+    5 | import java.lang.annotation.RetentionPolicy;
+    6 | import java.lang.annotation.Target;
+    7 | 
+    8 | @Retention(RetentionPolicy.RUNTIME)
+    9 | @Target(ElementType.FIELD)
+   10 | public @interface InjectLoadBalancer {
+   11 | }
+```
+
+### File: `test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancer.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.clustering;
+    2 | 
+    3 | import org.keycloak.testframework.server.ClusteredKeycloakServer;
+    4 | import org.keycloak.testframework.server.KeycloakUrls;
+    5 | 
+    6 | import java.util.HashMap;
+    7 | 
+    8 | public class LoadBalancer {
+    9 |     private final ClusteredKeycloakServer server;
+   10 |     private final HashMap<Integer, KeycloakUrls> urls = new HashMap<>();
+   11 | 
+   12 |     public LoadBalancer(ClusteredKeycloakServer server) {
+   13 |         this.server = server;
+   14 |     }
+   15 | 
+   16 |     public KeycloakUrls node(int nodeIndex) {
+   17 |         if (nodeIndex >= server.clusterSize()) {
+   18 |             throw new IllegalArgumentException("Node index out of bounds. Requested nodeIndex: %d, cluster size: %d".formatted(server.clusterSize(), nodeIndex));
+   19 |         }
+   20 |         return urls.computeIfAbsent(nodeIndex, i -> new KeycloakUrls(server.getBaseUrl(i), server.getManagementBaseUrl(i)));
+   21 |     }
+   22 | 
+   23 |     public int clusterSize() {
+   24 |         return server.clusterSize();
+   25 |     }
+   26 | }
+```
+
+### File: `test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancerSupplier.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.clustering;
+    2 | 
+    3 | import org.keycloak.testframework.annotations.InjectLoadBalancer;
+    4 | import org.keycloak.testframework.injection.InstanceContext;
+    5 | import org.keycloak.testframework.injection.RequestedInstance;
+    6 | import org.keycloak.testframework.injection.Supplier;
+    7 | import org.keycloak.testframework.server.ClusteredKeycloakServer;
+    8 | import org.keycloak.testframework.server.KeycloakServer;
+    9 | 
+   10 | public class LoadBalancerSupplier implements Supplier<LoadBalancer, InjectLoadBalancer> {
+   11 | 
+   12 |     @Override
+   13 |     public LoadBalancer getValue(InstanceContext<LoadBalancer, InjectLoadBalancer> instanceContext) {
+   14 |         KeycloakServer server = instanceContext.getDependency(KeycloakServer.class);
+   15 | 
+   16 |         if (!(server instanceof ClusteredKeycloakServer)) {
+   17 |             throw new IllegalStateException("Load balancer can only be used with ClusteredKeycloakServer");
+   18 |         }
+   19 | 
+   20 |         return new LoadBalancer((ClusteredKeycloakServer) server);
+   21 |     }
+   22 | 
+   23 |     @Override
+   24 |     public boolean compatible(InstanceContext<LoadBalancer, InjectLoadBalancer> a, RequestedInstance<LoadBalancer, InjectLoadBalancer> b) {
+   25 |         return true;
+   26 |     }
+   27 | }
+```
+
+### File: `test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java` (at 04ad5d530007)
+```
+    1 | /*
+    2 |  * Copyright 2025 Red Hat, Inc. and/or its affiliates
+    3 |  * and other contributors as indicated by the @author tags.
+    4 |  *
+    5 |  * Licensed under the Apache License, Version 2.0 (the "License");
+    6 |  * you may not use this file except in compliance with the License.
+    7 |  * You may obtain a copy of the License at
+    8 |  *
+    9 |  * http://www.apache.org/licenses/LICENSE-2.0
+   10 |  *
+   11 |  * Unless required by applicable law or agreed to in writing, software
+   12 |  * distributed under the License is distributed on an "AS IS" BASIS,
+   13 |  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   14 |  * See the License for the specific language governing permissions and
+   15 |  * limitations under the License.
+   16 |  */
+   17 | 
+   18 | package org.keycloak.testframework.server;
+   19 | 
+   20 | import java.net.URISyntaxException;
+   21 | import java.nio.file.Path;
+   22 | import java.nio.file.Paths;
+   23 | import java.util.Arrays;
+   24 | import java.util.Objects;
+   25 | 
+   26 | import io.quarkus.bootstrap.utils.BuildToolHelper;
+   27 | import org.jboss.logging.Logger;
+   28 | import org.keycloak.it.utils.DockerKeycloakDistribution;
+   29 | import org.keycloak.testframework.database.JBossLogConsumer;
+   30 | import org.testcontainers.images.RemoteDockerImage;
+   31 | import org.testcontainers.utility.DockerImageName;
+   32 | import org.testcontainers.utility.LazyFuture;
+   33 | 
+   34 | public class ClusteredKeycloakServer implements KeycloakServer {
+   35 | 
+   36 |     private static final boolean MANUAL_STOP = true;
+   37 |     private static final int REQUEST_PORT = 8080;
+   38 |     private static final int MANAGEMENT_PORT = 9000;
+   39 |     public static final String SNAPSHOT_IMAGE = "-";
+   40 | 
+   41 |     private final DockerKeycloakDistribution[] containers;
+   42 |     private final String images;
+   43 | 
+   44 |     private static LazyFuture<String> defaultImage() {
+   45 |         Path classPathDir;
+   46 |         try {
+   47 |             classPathDir = Paths.get(Thread.currentThread().getContextClassLoader().getResource(".").toURI());
+   48 |         } catch (URISyntaxException e) {
+   49 |             throw new RuntimeException(e);
+   50 |         }
+   51 |         var quarkusModule = BuildToolHelper.getProjectDir(classPathDir).getParent().getParent().resolve("quarkus");
+   52 |         return DockerKeycloakDistribution.createImage(quarkusModule,true);
+   53 |     }
+   54 | 
+   55 |     public ClusteredKeycloakServer(int mumServers, String images) {
+   56 |         containers = new DockerKeycloakDistribution[mumServers];
+   57 |         this.images = images;
+   58 |     }
+   59 | 
+   60 |     @Override
+   61 |     public void start(KeycloakServerConfigBuilder configBuilder) {
+   62 |         String[] imagePeServer = null;
+   63 |         if (images == null || images.isEmpty() || (imagePeServer = images.split(",")).length == 1) {
+   64 |             startContainersWithSameImage(configBuilder, imagePeServer == null ? SNAPSHOT_IMAGE : imagePeServer[0]);
+   65 |         } else {
+   66 |             startContainersWithMixedImage(configBuilder, imagePeServer);
+   67 |         }
+   68 |     }
+   69 | 
+   70 |     private void startContainersWithMixedImage(KeycloakServerConfigBuilder configBuilder, String[] imagePeServer) {
+   71 |         assert imagePeServer != null;
+   72 |         if (containers.length != imagePeServer.length) {
+   73 |             throw new IllegalArgumentException("The number of containers and the number of images must match");
+   74 |         }
+   75 |         int[] exposedPorts = new int[]{REQUEST_PORT, MANAGEMENT_PORT};
+   76 |         LazyFuture<String> snapshotImage = null;
+   77 |         for (int i = 0; i < containers.length; ++i) {
+   78 |             LazyFuture<String> resolvedImage;
+   79 |             if (SNAPSHOT_IMAGE.equals(imagePeServer[i])) {
+   80 |                 if (snapshotImage == null) {
+   81 |                     snapshotImage = defaultImage();
+   82 |                 }
+   83 |                 resolvedImage = snapshotImage;
+   84 |             } else {
+   85 |                 resolvedImage = new RemoteDockerImage(DockerImageName.parse(imagePeServer[i]));
+   86 |             }
+   87 |             var container = new DockerKeycloakDistribution(false, MANUAL_STOP, REQUEST_PORT, exposedPorts, resolvedImage);
+   88 |             containers[i] = container;
+   89 | 
+   90 |             copyProvidersAndConfigs(container, configBuilder);
+   91 | 
+   92 |             container.setCustomLogConsumer(new JBossLogConsumer(Logger.getLogger("managed.keycloak." + i)));
+   93 |             container.run(configBuilder.toArgs());
+   94 |         }
+   95 |     }
+   96 | 
+   97 |     private void startContainersWithSameImage(KeycloakServerConfigBuilder configBuilder, String image) {
+   98 |         int[] exposedPorts = new int[]{REQUEST_PORT, MANAGEMENT_PORT};
+   99 |         LazyFuture<String> imageFuture = image == null || SNAPSHOT_IMAGE.equals(image) ?
+  100 |                 defaultImage() :
+  101 |                 new RemoteDockerImage(DockerImageName.parse(image));
+  102 |         for (int i = 0; i < containers.length; ++i) {
+  103 |             var container = new DockerKeycloakDistribution(false, MANUAL_STOP, REQUEST_PORT, exposedPorts, imageFuture);
+  104 |             containers[i] = container;
+  105 | 
+  106 |             copyProvidersAndConfigs(container, configBuilder);
+  107 | 
+  108 |             container.setCustomLogConsumer(new JBossLogConsumer(Logger.getLogger("managed.keycloak." + i)));
+  109 |             container.run(configBuilder.toArgs());
+  110 |         }
+  111 |     }
+  112 | 
+  113 |     private void copyProvidersAndConfigs(DockerKeycloakDistribution container, KeycloakServerConfigBuilder configBuilder) {
+  114 |         for (var dependency : configBuilder.toDependencies()) {
+  115 |             container.copyProvider(dependency.getGroupId(), dependency.getArtifactId());
+  116 |         }
+  117 | 
+  118 |         for(var config : configBuilder.toConfigFiles()) {
+  119 |             container.copyConfigFile(config);
+  120 |         }
+  121 |     }
+  122 | 
+  123 |     @Override
+  124 |     public void stop() {
+  125 |         Arrays.stream(containers)
+  126 |                 .filter(Objects::nonNull)
+  127 |                 .forEach(DockerKeycloakDistribution::stop);
+  128 |     }
+  129 | 
+  130 |     @Override
+  131 |     public String getBaseUrl() {
+  132 |         return getBaseUrl(0);
+  133 |     }
+  134 | 
+  135 |     @Override
+  136 |     public String getManagementBaseUrl() {
+  137 |         return getManagementBaseUrl(0);
+  138 |     }
+  139 | 
+  140 |     public String getBaseUrl(int index) {
+  141 |         return "http://localhost:%d".formatted(containers[index].getMappedPort(REQUEST_PORT));
+  142 |     }
+  143 | 
+  144 |     public String getManagementBaseUrl(int index) {
+  145 |         return "http://localhost:%d".formatted(containers[index].getMappedPort(MANAGEMENT_PORT));
+  146 |     }
+  147 | 
+  148 |     public int clusterSize() {
+  149 |         return containers.length;
+  150 |     }
+  151 | }
+```
+
+### File: `test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServerSupplier.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.server;
+    2 | 
+    3 | import org.eclipse.microprofile.config.inject.ConfigProperty;
+    4 | import org.jboss.logging.Logger;
+    5 | 
+    6 | public class ClusteredKeycloakServerSupplier extends AbstractKeycloakServerSupplier {
+    7 | 
+    8 |     private static final Logger LOGGER = Logger.getLogger(ClusteredKeycloakServerSupplier.class);
+    9 | 
+   10 |     @ConfigProperty(name = "numContainer", defaultValue = "2")
+   11 |     int numContainers = 2;
+   12 | 
+   13 |     @ConfigProperty(name = "images", defaultValue = ClusteredKeycloakServer.SNAPSHOT_IMAGE)
+   14 |     String images = ClusteredKeycloakServer.SNAPSHOT_IMAGE;
+   15 | 
+   16 |     @Override
+   17 |     public KeycloakServer getServer() {
+   18 |         return new ClusteredKeycloakServer(numContainers, images);
+   19 |     }
+   20 | 
+   21 |     @Override
+   22 |     public boolean requiresDatabase() {
+   23 |         return true;
+   24 |     }
+   25 | 
+   26 |     @Override
+   27 |     public String getAlias() {
+   28 |         return "cluster";
+   29 |     }
+   30 | 
+   31 |     @Override
+   32 |     public Logger getLogger() {
+   33 |         return LOGGER;
+   34 |     }
+   35 | 
+   36 |     @Override
+   37 |     protected String cache() {
+   38 |         return "ispn";
+   39 |     }
+   40 | 
+   41 | 
+   42 | }
+```
+
+### File: `test-framework/clustering/src/main/resources/META-INF/services/org.keycloak.testframework.TestFrameworkExtension` (at 04ad5d530007)
+```
+    1 | org.keycloak.testframework.ClusteringTestFrameworkExtension
+```
+
+### File: `test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.database;
+    2 | 
+    3 | import org.jboss.logging.Logger;
+    4 | import org.keycloak.testframework.config.Config;
+    5 | import org.testcontainers.containers.JdbcDatabaseContainer;
+    6 | 
+    7 | import java.io.IOException;
+    8 | import java.time.Duration;
+    9 | import java.util.List;
+   10 | import java.util.Map;
+   11 | 
+   12 | public abstract class AbstractContainerTestDatabase implements TestDatabase {
+   13 | 
+   14 |     protected boolean reuse;
+   15 |     protected boolean internal;
+   16 | 
+   17 |     protected JdbcDatabaseContainer<?> container;
+   18 | 
+   19 |     public AbstractContainerTestDatabase() {
+   20 |         reuse = Config.getValueTypeConfig(TestDatabase.class, "reuse", false, Boolean.class);
+   21 |         internal = Config.getValueTypeConfig(TestDatabase.class, "internal", false, Boolean.class);
+   22 |     }
+   23 | 
+   24 |     public void start() {
+   25 |         container = createContainer();
+   26 |         container = container.withStartupTimeout(Duration.ofMinutes(10))
+   27 |                 .withLogConsumer(new JBossLogConsumer(Logger.getLogger("managed.db." + getDatabaseVendor())))
+   28 |                 .withReuse(reuse);
+   29 |         withDatabaseAndUser(getDatabase(), getUsername(), getPassword());
+   30 |         container.start();
+   31 | 
+   32 |         try {
+   33 |             List<String> postStartCommand = getPostStartCommand();
+   34 |             if (postStartCommand != null) {
+   35 |                 getLogger().tracev("Running post start command: {0}", String.join(" ", postStartCommand));
+   36 |                 String result = container.execInContainer(postStartCommand.toArray(new String[0])).getStdout();
+   37 |                 getLogger().tracev(result);
+   38 |             }
+   39 |         } catch (IOException | InterruptedException e) {
+   40 |             throw new RuntimeException(e);
+   41 |         }
+   42 |     }
+   43 | 
+   44 |     public void withDatabaseAndUser(String database, String username, String password) {
+   45 |         container.withDatabaseName(database);
+   46 |         container.withUsername(username);
+   47 |         container.withPassword(password);
+   48 |     }
+   49 | 
+   50 |     public void stop() {
+   51 |         if (!reuse) {
+   52 |             container.stop();
+   53 |         }
+   54 |     }
+   55 | 
+   56 |     @Override
+   57 |     public Map<String, String> serverConfig() {
+   58 |         return Map.of(
+   59 |                 "db", getDatabaseVendor(),
+   60 |                 "db-url", getJdbcUrl(),
+   61 |                 "db-username", getUsername(),
+   62 |                 "db-password", getPassword()
+   63 |         );
+   64 |     }
+   65 | 
+   66 |     public abstract JdbcDatabaseContainer<?> createContainer();
+   67 | 
+   68 |     public List<String> getPostStartCommand() {
+   69 |         return null;
+   70 |     }
+   71 | 
+   72 |     public String getDatabase() {
+   73 |         return "keycloak";
+   74 |     }
+   75 | 
+   76 |     public String getUsername() {
+   77 |         return "keycloak";
+   78 |     }
+   79 | 
+   80 |     public String getPassword() {
+   81 |         return "keycloak";
+   82 |     }
+   83 | 
+   84 |     public String getJdbcUrl() {
+   85 |         var url = container.getJdbcUrl();
+   86 |         if (internal) {
+   87 |             var ip = container.getContainerInfo().getNetworkSettings().getNetworks().values().iterator().next().getIpAddress();
+   88 |             return url.replace(container.getHost() + ":" + container.getFirstMappedPort(), ip + ":" + container.getExposedPorts().get(0));
+   89 |         }
+   90 |         return url;
+   91 |     }
+   92 | 
+   93 |     public abstract String getDatabaseVendor();
+   94 | 
+   95 |     public abstract Logger getLogger();
+   96 | 
+   97 | }
+```
+
+### File: `test-framework/core/src/main/java/org/keycloak/testframework/server/AbstractKeycloakServerSupplier.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.server;
+    2 | 
+    3 | import org.jboss.logging.Logger;
+    4 | import org.keycloak.testframework.injection.AbstractInterceptorHelper;
+    5 | import org.keycloak.testframework.annotations.KeycloakIntegrationTest;
+    6 | import org.keycloak.testframework.config.Config;
+    7 | import org.keycloak.testframework.database.TestDatabase;
+    8 | import org.keycloak.testframework.injection.InstanceContext;
+    9 | import org.keycloak.testframework.injection.LifeCycle;
+   10 | import org.keycloak.testframework.injection.Registry;
+   11 | import org.keycloak.testframework.injection.RequestedInstance;
+   12 | import org.keycloak.testframework.injection.Supplier;
+   13 | import org.keycloak.testframework.injection.SupplierHelpers;
+   14 | import org.keycloak.testframework.injection.SupplierOrder;
+   15 | 
+   16 | public abstract class AbstractKeycloakServerSupplier implements Supplier<KeycloakServer, KeycloakIntegrationTest> {
+   17 | 
+   18 |     @Override
+   19 |     public KeycloakServer getValue(InstanceContext<KeycloakServer, KeycloakIntegrationTest> instanceContext) {
+   20 |         KeycloakIntegrationTest annotation = instanceContext.getAnnotation();
+   21 |         KeycloakServerConfig serverConfig = SupplierHelpers.getInstance(annotation.config());
+   22 | 
+   23 |         KeycloakServerConfigBuilder command = KeycloakServerConfigBuilder.startDev()
+   24 |                 .cache(cache())
+   25 |                 .bootstrapAdminClient(Config.getAdminClientId(), Config.getAdminClientSecret())
+   26 |                 .bootstrapAdminUser(Config.getAdminUsername(), Config.getAdminPassword());
+   27 | 
+   28 |         command.log().handlers(KeycloakServerConfigBuilder.LogHandlers.CONSOLE);
+   29 | 
+   30 |         command = serverConfig.configure(command);
+   31 | 
+   32 |         if (requiresDatabase()) {
+   33 |             instanceContext.getDependency(TestDatabase.class);
+   34 |         }
+   35 | 
+   36 |         ServerConfigInterceptorHelper interceptor = new ServerConfigInterceptorHelper(instanceContext.getRegistry());
+   37 |         command = interceptor.intercept(command, instanceContext);
+   38 | 
+   39 |         command.log().fromConfig(Config.getConfig());
+   40 | 
+   41 |         getLogger().info("Starting Keycloak test server");
+   42 |         if (getLogger().isDebugEnabled()) {
+   43 |             getLogger().debugv("Startup command and options: \n\t{0}", String.join("\n\t", command.toArgs()));
+   44 |         }
+   45 | 
+   46 |         long start = System.currentTimeMillis();
+   47 | 
+   48 |         KeycloakServer server = getServer();
+   49 |         server.start(command);
+   50 | 
+   51 |         getLogger().infov("Keycloak test server started in {0} ms", System.currentTimeMillis() - start);
+   52 | 
+   53 |         return server;
+   54 |     }
+   55 | 
+   56 |     @Override
+   57 |     public LifeCycle getDefaultLifecycle() {
+   58 |         return LifeCycle.GLOBAL;
+   59 |     }
+   60 | 
+   61 |     @Override
+   62 |     public boolean compatible(InstanceContext<KeycloakServer, KeycloakIntegrationTest> a, RequestedInstance<KeycloakServer, KeycloakIntegrationTest> b) {
+   63 |         return a.getAnnotation().config().equals(b.getAnnotation().config());
+   64 |     }
+   65 | 
+   66 |     @Override
+   67 |     public void close(InstanceContext<KeycloakServer, KeycloakIntegrationTest> instanceContext) {
+   68 |         instanceContext.getValue().stop();
+   69 |     }
+   70 | 
+   71 |     public abstract KeycloakServer getServer();
+   72 | 
+   73 |     public abstract boolean requiresDatabase();
+   74 | 
+   75 |     public abstract Logger getLogger();
+   76 | 
+   77 |     protected String cache() {
+   78 |         return "local";
+   79 |     }
+   80 | 
+   81 |     @Override
+   82 |     public int order() {
+   83 |         return SupplierOrder.KEYCLOAK_SERVER;
+   84 |     }
+   85 | 
+   86 |     private static class ServerConfigInterceptorHelper extends AbstractInterceptorHelper<KeycloakServerConfigInterceptor, KeycloakServerConfigBuilder> {
+   87 | 
+   88 |         private ServerConfigInterceptorHelper(Registry registry) {
+   89 |             super(registry, KeycloakServerConfigInterceptor.class);
+   90 |         }
+   91 | 
+   92 |         @Override
+   93 |         public KeycloakServerConfigBuilder intercept(KeycloakServerConfigBuilder value, Supplier<?, ?> supplier, InstanceContext<?, ?> existingInstance) {
+   94 |             if (supplier instanceof KeycloakServerConfigInterceptor keycloakServerConfigInterceptor) {
+   95 |                 value = keycloakServerConfigInterceptor.intercept(value, existingInstance);
+   96 |             }
+   97 |             return value;
+   98 |         }
+   99 |     }
+  100 | 
+  101 | }
+```
+
+### File: `test-framework/pom.xml` (at 04ad5d530007)
+```
+    1 | <?xml version="1.0"?>
+    2 | <!--
+    3 | ~ Copyright 2016 Red Hat, Inc. and/or its affiliates
+    4 | ~ and other contributors as indicated by the @author tags.
+    5 | ~
+    6 | ~ Licensed under the Apache License, Version 2.0 (the "License");
+    7 | ~ you may not use this file except in compliance with the License.
+    8 | ~ You may obtain a copy of the License at
+    9 | ~
+   10 | ~ http://www.apache.org/licenses/LICENSE-2.0
+   11 | ~
+   12 | ~ Unless required by applicable law or agreed to in writing, software
+   13 | ~ distributed under the License is distributed on an "AS IS" BASIS,
+   14 | ~ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   15 | ~ See the License for the specific language governing permissions and
+   16 | ~ limitations under the License.
+   17 | -->
+   18 | 
+   19 | <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+   20 |          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/maven-v4_0_0.xsd">
+   21 |     <parent>
+   22 |         <artifactId>keycloak-parent</artifactId>
+   23 |         <groupId>org.keycloak</groupId>
+   24 |         <version>999.0.0-SNAPSHOT</version>
+   25 |         <relativePath>../pom.xml</relativePath>
+   26 |     </parent>
+   27 |     <modelVersion>4.0.0</modelVersion>
+   28 | 
+   29 |     <artifactId>keycloak-test-framework-parent</artifactId>
+   30 |     <groupId>org.keycloak.testframework</groupId>
+   31 |     <packaging>pom</packaging>
+   32 |     <name>Keycloak Test Framework Parent</name>
+   33 |     <description>Keycloak Test Framework Parent</description>
+   34 | 
+   35 |     <modules>
+   36 |         <module>bom</module>
+   37 |         <module>core</module>
+   38 |         <module>junit5-config</module>
+   39 |         <module>db-mariadb</module>
+   40 |         <module>db-mssql</module>
+   41 |         <module>db-mysql</module>
+   42 |         <module>db-oracle</module>
+   43 |         <module>db-postgres</module>
+   44 |         <module>email-server</module>
+   45 |         <module>examples</module>
+   46 |         <module>oauth</module>
+   47 |         <module>remote</module>
+   48 |         <module>remote-providers</module>
+   49 |         <module>ui</module>
+   50 |         <module>clustering</module>
+   51 |     </modules>
+   52 | 
+   53 | </project>
+```
+
+### File: `tests/base/pom.xml` (at 04ad5d530007)
+```
+    1 | <?xml version="1.0"?>
+    2 | <!--
+    3 |   ~ Copyright 2016 Red Hat, Inc. and/or its affiliates
+    4 |   ~ and other contributors as indicated by the @author tags.
+    5 |   ~
+    6 |   ~ Licensed under the Apache License, Version 2.0 (the "License");
+    7 |   ~ you may not use this file except in compliance with the License.
+    8 |   ~ You may obtain a copy of the License at
+    9 |   ~
+   10 |   ~ http://www.apache.org/licenses/LICENSE-2.0
+   11 |   ~
+   12 |   ~ Unless required by applicable law or agreed to in writing, software
+   13 |   ~ distributed under the License is distributed on an "AS IS" BASIS,
+   14 |   ~ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   15 |   ~ See the License for the specific language governing permissions and
+   16 |   ~ limitations under the License.
+   17 |   -->
+   18 | 
+   19 | <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+   20 |          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/maven-v4_0_0.xsd">
+   21 |     <parent>
+   22 |         <artifactId>keycloak-tests-parent</artifactId>
+   23 |         <groupId>org.keycloak.tests</groupId>
+   24 |         <version>999.0.0-SNAPSHOT</version>
+   25 |         <relativePath>../pom.xml</relativePath>
+   26 |     </parent>
+   27 |     <modelVersion>4.0.0</modelVersion>
+   28 | 
+   29 |     <artifactId>keycloak-tests-base</artifactId>
+   30 |     <name>New Keycloak Base Testsuite</name>
+   31 |     <packaging>jar</packaging>
+   32 |     <description>New Keycloak Base Testsuite</description>
+   33 | 
+   34 |     <dependencyManagement>
+   35 |         <dependencies>
+   36 |             <dependency>
+   37 |                 <groupId>org.keycloak.testframework</groupId>
+   38 |                 <artifactId>keycloak-test-framework-bom</artifactId>
+   39 |                 <version>${project.version}</version>
+   40 |                 <scope>import</scope>
+   41 |                 <type>pom</type>
+   42 |             </dependency>
+   43 |         </dependencies>
+   44 |     </dependencyManagement>
+   45 | 
+   46 |     <dependencies>
+   47 |         <dependency>
+   48 |             <groupId>org.keycloak.testframework</groupId>
+   49 |             <artifactId>keycloak-test-framework-core</artifactId>
+   50 |         </dependency>
+   51 |         <dependency>
+   52 |             <groupId>org.keycloak.testframework</groupId>
+   53 |             <artifactId>keycloak-test-framework-junit5-config</artifactId>
+   54 |         </dependency>
+   55 |         <dependency>
+   56 |             <groupId>org.keycloak.testframework</groupId>
+   57 |             <artifactId>keycloak-test-framework-ui</artifactId>
+   58 |         </dependency>
+   59 |         <dependency>
+   60 |             <groupId>org.keycloak.testframework</groupId>
+   61 |             <artifactId>keycloak-test-framework-db-mariadb</artifactId>
+   62 |         </dependency>
+   63 |         <dependency>
+   64 |             <groupId>org.keycloak.testframework</groupId>
+   65 |             <artifactId>keycloak-test-framework-db-mssql</artifactId>
+   66 |         </dependency>
+   67 |         <dependency>
+   68 |             <groupId>org.keycloak.testframework</groupId>
+   69 |             <artifactId>keycloak-test-framework-db-mysql</artifactId>
+   70 |         </dependency>
+   71 |         <dependency>
+   72 |             <groupId>org.keycloak.testframework</groupId>
+   73 |             <artifactId>keycloak-test-framework-db-oracle</artifactId>
+   74 |         </dependency>
+   75 |         <dependency>
+   76 |             <groupId>org.keycloak.testframework</groupId>
+   77 |             <artifactId>keycloak-test-framework-db-postgres</artifactId>
+   78 |         </dependency>
+   79 |         <dependency>
+   80 |             <groupId>org.keycloak.testframework</groupId>
+   81 |             <artifactId>keycloak-test-framework-email-server</artifactId>
+   82 |         </dependency>
+   83 |         <dependency>
+   84 |             <groupId>org.keycloak.testframework</groupId>
+   85 |             <artifactId>keycloak-test-framework-oauth</artifactId>
+   86 |         </dependency>
+   87 |         <dependency>
+   88 |             <groupId>org.keycloak.testframework</groupId>
+   89 |             <artifactId>keycloak-test-framework-remote</artifactId>
+   90 |         </dependency>
+   91 |         <dependency>
+   92 |             <groupId>org.keycloak.testframework</groupId>
+   93 |             <artifactId>keycloak-test-framework-clustering</artifactId>
+   94 |             <version>999.0.0-SNAPSHOT</version>
+   95 |         </dependency>
+   96 |         <dependency>
+   97 |             <groupId>org.keycloak.tests</groupId>
+   98 |             <artifactId>keycloak-tests-utils</artifactId>
+   99 |             <version>${project.version}</version>
+  100 |             <scope>test</scope>
+  101 |         </dependency>
+  102 |         <dependency>
+  103 |             <groupId>org.keycloak.tests</groupId>
+  104 |             <artifactId>keycloak-tests-utils-shared</artifactId>
+  105 |             <version>${project.version}</version>
+  106 |             <scope>test</scope>
+  107 |         </dependency>
+  108 |         <dependency>
+  109 |             <groupId>org.keycloak.tests</groupId>
+  110 |             <artifactId>keycloak-tests-custom-providers</artifactId>
+  111 |             <version>${project.version}</version>
+  112 |         </dependency>
+  113 |         <dependency>
+  114 |             <groupId>org.junit.platform</groupId>
+  115 |             <artifactId>junit-platform-suite</artifactId>
+  116 |             <scope>test</scope>
+  117 |         </dependency>
+  118 |         <dependency>
+  119 |             <groupId>org.jboss.logmanager</groupId>
+  120 |             <artifactId>jboss-logmanager</artifactId>
+  121 |             <scope>test</scope>
+  122 |         </dependency>
+  123 |     </dependencies>
+  124 | 
+  125 |     <build>
+  126 |         <plugins>
+  127 |             <plugin>
+  128 |                 <artifactId>maven-surefire-plugin</artifactId>
+  129 |                 <configuration>
+  130 |                     <systemPropertyVariables>
+  131 |                         <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>
+  132 |                         <java.util.concurrent.ForkJoinPool.common.threadFactory>io.quarkus.bootstrap.forkjoin.QuarkusForkJoinWorkerThreadFactory</java.util.concurrent.ForkJoinPool.common.threadFactory>
+  133 |                     </systemPropertyVariables>
+  134 |                 </configuration>
+  135 |             </plugin>
+  136 |         </plugins>
+  137 |     </build>
+  138 | 
+  139 |     <profiles>
+  140 |         <profile>
+  141 |             <id>mixed-cluster</id>
+  142 |             <activation>
+  143 |                 <activeByDefault>false</activeByDefault>
+  144 |             </activation>
+  145 |             <properties>
+  146 |                 <kc.test.server>cluster</kc.test.server>
+  147 |             </properties>
+  148 |         </profile>
+  149 |     </profiles>
+  150 | 
+  151 | </project>
+```
+
+### File: `tests/clustering/README.md` (at 04ad5d530007)
+```
+    1 | # Running clustering tests
+    2 | 
+    3 | ## Mixed cluster
+    4 | 
+    5 | KC_TEST_SERVER_IMAGES   -> if empty, uses the built distribution archive from quarkus/dist directory in all containers
+    6 | -> if single value, uses that value in all the containers
+    7 | -> if comma separated value ("imageA,imageB"), each container will use the image specified from the list. The number of items must match the cluster size.
+    8 | -> "-" special keyword to use the built distribution archive
+    9 | KC_TEST_SERVER=cluster  -> enables cluster mode (configured by default in clustering module)
+   10 | KC_TEST_DATABASE_INTERNAL=true -> configure keycloak with the internal database container IP instead of localhost (configured by default in clustering module)
+   11 | 
+   12 | Example, 2 node cluster, the first using the distribution archive and the second the nightly image
+   13 | KC_TEST_DATABASE=postgres KC_TEST_SERVER_IMAGES=-,quay.io/keycloak/keycloak:nightly mvn verify -pl tests/clustering/  -Dtest=MixedVersionClusterTest
+   14 | 
+   15 | Using a mixed cluster with 26.2.3 and 26.2.4
+   16 | KC_TEST_DATABASE=postgres KC_TEST_SERVER_IMAGES=quay.io/keycloak/keycloak:26.2.3,quay.io/keycloak/keycloak:26.2.4 mvn verify -pl tests/clustering/  -Dtest=MixedVersionClusterTest
+   17 | 
+   18 | The test has some println to check the state. Example:
+   19 | 
+   20 | ```
+   21 | url0->http://localhost:32889
+   22 | url1->http://localhost:32891
+   23 | ```
+```
+
+### File: `tests/clustering/pom.xml` (at 04ad5d530007)
+```
+    1 | <?xml version="1.0" encoding="UTF-8"?>
+    2 | <project xmlns="http://maven.apache.org/POM/4.0.0"
+    3 |          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    4 |          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    5 |     <modelVersion>4.0.0</modelVersion>
+    6 |     <parent>
+    7 |         <groupId>org.keycloak.tests</groupId>
+    8 |         <artifactId>keycloak-tests-parent</artifactId>
+    9 |         <version>999.0.0-SNAPSHOT</version>
+   10 |         <relativePath>../pom.xml</relativePath>
+   11 |     </parent>
+   12 | 
+   13 |     <artifactId>keycloak-tests-clustering</artifactId>
+   14 | 
+   15 |     <dependencyManagement>
+   16 |         <dependencies>
+   17 |             <dependency>
+   18 |                 <groupId>org.keycloak.testframework</groupId>
+   19 |                 <artifactId>keycloak-test-framework-bom</artifactId>
+   20 |                 <version>${project.version}</version>
+   21 |                 <scope>import</scope>
+   22 |                 <type>pom</type>
+   23 |             </dependency>
+   24 |         </dependencies>
+   25 |     </dependencyManagement>
+   26 | 
+   27 |     <dependencies>
+   28 |         <dependency>
+   29 |             <groupId>org.keycloak.testframework</groupId>
+   30 |             <artifactId>keycloak-test-framework-core</artifactId>
+   31 |         </dependency>
+   32 |         <dependency>
+   33 |             <groupId>org.keycloak.testframework</groupId>
+   34 |             <artifactId>keycloak-test-framework-junit5-config</artifactId>
+   35 |         </dependency>
+   36 |         <dependency>
+   37 |             <groupId>org.keycloak.testframework</groupId>
+   38 |             <artifactId>keycloak-test-framework-clustering</artifactId>
+   39 |         </dependency>
+   40 |         <dependency>
+   41 |             <groupId>org.keycloak.testframework</groupId>
+   42 |             <artifactId>keycloak-test-framework-db-postgres</artifactId>
+   43 |         </dependency>
+   44 |     </dependencies>
+   45 | </project>
+```
+
+### File: `tests/clustering/src/test/java/org/keycloak/tests/compatibility/MixedVersionClusterTest.java` (at 04ad5d530007)
+```
+    1 | /*
+    2 |  * Copyright 2025 Red Hat, Inc. and/or its affiliates
+    3 |  * and other contributors as indicated by the @author tags.
+    4 |  *
+    5 |  * Licensed under the Apache License, Version 2.0 (the "License");
+    6 |  * you may not use this file except in compliance with the License.
+    7 |  * You may obtain a copy of the License at
+    8 |  *
+    9 |  * http://www.apache.org/licenses/LICENSE-2.0
+   10 |  *
+   11 |  * Unless required by applicable law or agreed to in writing, software
+   12 |  * distributed under the License is distributed on an "AS IS" BASIS,
+   13 |  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   14 |  * See the License for the specific language governing permissions and
+   15 |  * limitations under the License.
+   16 |  */
+   17 | 
+   18 | package org.keycloak.tests.compatibility;
+   19 | 
+   20 | import java.util.concurrent.TimeUnit;
+   21 | 
+   22 | import org.junit.jupiter.api.Assumptions;
+   23 | import org.junit.jupiter.api.Test;
+   24 | import org.keycloak.testframework.annotations.InjectLoadBalancer;
+   25 | import org.keycloak.testframework.annotations.KeycloakIntegrationTest;
+   26 | import org.keycloak.testframework.clustering.LoadBalancer;
+   27 | 
+   28 | @KeycloakIntegrationTest
+   29 | public class MixedVersionClusterTest {
+   30 | 
+   31 |     @InjectLoadBalancer
+   32 |     LoadBalancer loadBalancer;
+   33 | 
+   34 |     @Test
+   35 |     public void testUrls() throws InterruptedException {
+   36 |         // TODO annotation based to skip if running in non-clustered mode.
+   37 |         Assumptions.assumeTrue(loadBalancer.clusterSize() == 2);
+   38 |         System.out.println("url0->" + loadBalancer.node(0).getBaseUrl());
+   39 |         System.out.println("url1->" + loadBalancer.node(1).getBaseUrl());
+   40 |         Thread.sleep(TimeUnit.MINUTES.toMillis(1));
+   41 |     }
+   42 | }
+```
+
+### File: `tests/clustering/src/test/resources/keycloak-test.properties` (at 04ad5d530007)
+```
+    1 | kc.test.server=cluster
+    2 | kc.test.database.internal=true
+    3 | 
+    4 | kc.test.log.level=WARN
+    5 | 
+    6 | kc.test.log.filter=true
+    7 | 
+    8 | kc.test.log.category."org.keycloak.tests".level=INFO
+    9 | 
+   10 | kc.test.log.category."testinfo".level=INFO
+   11 | kc.test.log.category."org.keycloak".level=WARN
+   12 | kc.test.log.category."managed.keycloak".level=WARN
+   13 | kc.test.log.category."managed.db".level=WARN
+```
+
+### File: `tests/pom.xml` (at 04ad5d530007)
+```
+    1 | <?xml version="1.0"?>
+    2 | <!--
+    3 | ~ Copyright 2016 Red Hat, Inc. and/or its affiliates
+    4 | ~ and other contributors as indicated by the @author tags.
+    5 | ~
+    6 | ~ Licensed under the Apache License, Version 2.0 (the "License");
+    7 | ~ you may not use this file except in compliance with the License.
+    8 | ~ You may obtain a copy of the License at
+    9 | ~
+   10 | ~ http://www.apache.org/licenses/LICENSE-2.0
+   11 | ~
+   12 | ~ Unless required by applicable law or agreed to in writing, software
+   13 | ~ distributed under the License is distributed on an "AS IS" BASIS,
+   14 | ~ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   15 | ~ See the License for the specific language governing permissions and
+   16 | ~ limitations under the License.
+   17 | -->
+   18 | 
+   19 | <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+   20 |          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/maven-v4_0_0.xsd">
+   21 |     <parent>
+   22 |         <artifactId>keycloak-parent</artifactId>
+   23 |         <groupId>org.keycloak</groupId>
+   24 |         <version>999.0.0-SNAPSHOT</version>
+   25 |         <relativePath>../pom.xml</relativePath>
+   26 |     </parent>
+   27 |     <modelVersion>4.0.0</modelVersion>
+   28 | 
+   29 |     <artifactId>keycloak-tests-parent</artifactId>
+   30 |     <groupId>org.keycloak.tests</groupId>
+   31 |     <packaging>pom</packaging>
+   32 |     <name>Keycloak Tests Parent</name>
+   33 |     <description>Keycloak Tests Parent</description>
+   34 | 
+   35 |     <modules>
+   36 |         <module>base</module>
+   37 |         <module>utils</module>
+   38 |         <module>utils-shared</module>
+   39 |         <module>custom-providers</module>
+   40 |         <module>clustering</module>
+   41 |     </modules>
+   42 | 
+   43 |     <profiles>
+   44 |         <profile>
+   45 |             <id>test-migration-util</id>
+   46 |             <modules>
+   47 |                 <module>migration-util</module>
+   48 |             </modules>
+   49 |         </profile>
+   50 |     </profiles>
+   51 | 
+   52 | </project>
+```
+
+## 1-Hop Related Repository Files (at Review Commit)
+### Related File: `common/src/main/java/org/keycloak/common/Version.java` (at 04ad5d530007)
+```
+    1 | /*
+    2 |  * Copyright 2016 Red Hat, Inc. and/or its affiliates
+    3 |  * and other contributors as indicated by the @author tags.
+    4 |  *
+    5 |  * Licensed under the Apache License, Version 2.0 (the "License");
+    6 |  * you may not use this file except in compliance with the License.
+    7 |  * You may obtain a copy of the License at
+    8 |  *
+    9 |  * http://www.apache.org/licenses/LICENSE-2.0
+   10 |  *
+   11 |  * Unless required by applicable law or agreed to in writing, software
+   12 |  * distributed under the License is distributed on an "AS IS" BASIS,
+   13 |  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   14 |  * See the License for the specific language governing permissions and
+   15 |  * limitations under the License.
+   16 |  */
+   17 | 
+   18 | package org.keycloak.common;
+   19 | 
+   20 | import java.io.IOException;
+   21 | import java.io.InputStream;
+   22 | import java.util.Properties;
+   23 | 
+   24 | /**
+   25 |  * @author <a href="mailto:bill@burkecentral.com">Bill Burke</a>
+   26 |  * @version $Revision: 1 $
+   27 |  */
+   28 | public class Version {
+   29 |     public static final String UNKNOWN = "UNKNOWN";
+   30 |     public static final String NAME = "Keycloak";
+   31 |     public static final String NAME_HTML = "<div class=\"kc-logo-text\"><span>Keycloak</span></div>";
+   32 |     public static String VERSION;
+   33 |     public static String RESOURCES_VERSION;
+   34 |     public static String BUILD_TIME;
+   35 | 
+   36 |     static {
+   37 |         try (InputStream is = Version.class.getResourceAsStream("/keycloak-version.properties")) {
+   38 |             Properties props = new Properties();
+   39 |             props.load(is);
+   40 |             Version.VERSION = props.getProperty("version");
+   41 |             Version.BUILD_TIME = props.getProperty("build-time");
+   42 |             Version.RESOURCES_VERSION = Version.VERSION.toLowerCase();
+   43 | 
+   44 |             if (Version.RESOURCES_VERSION.endsWith("-snapshot")) {
+   45 |                 Version.RESOURCES_VERSION = Version.RESOURCES_VERSION.replace("-snapshot", "-" + Version.BUILD_TIME.replace(" ", "").replace(":", "").replace("-", ""));
+   46 |             }
+   47 |         } catch (IOException e) {
+   48 |             Version.VERSION = Version.UNKNOWN;
+   49 |             Version.BUILD_TIME = Version.UNKNOWN;
+   50 |         }
+   51 |     }
+   52 | 
+   53 | }
+```
+
+### Related File: `quarkus/tests/junit5/src/main/java/org/keycloak/it/junit5/extension/CLIResult.java` (at 04ad5d530007)
+```
+    1 | /*
+    2 |  * Copyright 2021 Red Hat, Inc. and/or its affiliates
+    3 |  * and other contributors as indicated by the @author tags.
+    4 |  *
+    5 |  * Licensed under the Apache License, Version 2.0 (the "License");
+    6 |  * you may not use this file except in compliance with the License.
+    7 |  * You may obtain a copy of the License at
+    8 |  *
+    9 |  * http://www.apache.org/licenses/LICENSE-2.0
+   10 |  *
+   11 |  * Unless required by applicable law or agreed to in writing, software
+   12 |  * distributed under the License is distributed on an "AS IS" BASIS,
+   13 |  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   14 |  * See the License for the specific language governing permissions and
+   15 |  * limitations under the License.
+   16 |  */
+   17 | 
+   18 | package org.keycloak.it.junit5.extension;
+   19 | 
+   20 | import static org.junit.jupiter.api.Assertions.assertFalse;
+   21 | import static org.junit.jupiter.api.Assertions.assertTrue;
+   22 | import static org.junit.jupiter.api.Assertions.fail;
+   23 | import static org.testcontainers.shaded.org.hamcrest.MatcherAssert.assertThat;
+   24 | import static org.testcontainers.shaded.org.hamcrest.Matchers.*;
+   25 | 
+   26 | import java.util.List;
+   27 | import java.util.regex.Pattern;
+   28 | 
+   29 | import com.fasterxml.jackson.core.JsonProcessingException;
+   30 | import com.fasterxml.jackson.databind.JsonNode;
+   31 | import com.fasterxml.jackson.databind.ObjectMapper;
+   32 | import io.quarkus.test.junit.main.LaunchResult;
+   33 | 
+   34 | public interface CLIResult extends LaunchResult {
+   35 | 
+   36 |     static CLIResult create(List<String> outputStream, List<String> errStream, int exitCode) {
+   37 |         return new CLIResult() {
+   38 |             @Override
+   39 |             public List<String> getOutputStream() {
+   40 |                 return outputStream;
+   41 |             }
+   42 | 
+   43 |             @Override
+   44 |             public String getErrorOutput() {
+   45 |                 return String.join("\n", errStream).replace("\r","");
+   46 |             }
+   47 | 
+   48 |             @Override
+   49 |             public List<String> getErrorStream() {
+   50 |                 return errStream;
+   51 |             }
+   52 | 
+   53 |             @Override
+   54 |             public int exitCode() {
+   55 |                 return exitCode;
+   56 |             }
+   57 |         };
+   58 |     }
+   59 | 
+   60 |     default void assertStarted() {
+   61 |         assertThat("The standard output should not contain a warning about log queue overrun.",
+   62 |                 getOutput(), not(containsString("The delayed handler's queue was overrun and log record(s) were lost (Did you forget to configure logging?)")));
+   63 |         assertThat("The standard output does not include \"Listening on:\"",
+   64 |                 getOutput(), containsString("Listening on:"));
+   65 |         assertNotDevMode();
+   66 |     }
+   67 | 
+   68 |     default void assertNotDevMode() {
+   69 |         assertThat("The standard output does include the Start Dev output",
+   70 |                 getOutput(), not(containsString("Running the server in development mode.")));
+   71 |     }
+   72 | 
+   73 |     default void assertStartedDevMode() {
+   74 |         assertThat("The standard output does not include the Start Dev output",
+   75 |                 getOutput(), containsString("Running the server in development mode."));
+   76 |     }
+   77 | 
+   78 |     default void assertError(String msg) {
+   79 |         assertThat("The error output does not contain: " + msg,
+   80 |                 getErrorOutput(), containsString(msg));
+   81 |     }
+   82 | 
+   83 |     default void assertNoError(String msg) {
+   84 |         assertThat("The error output contains: " + msg,
+   85 |                 getErrorOutput(), not(containsString(msg)));
+   86 |     }
+   87 | 
+   88 |     default void assertExitCode(int code) {
+   89 |         assertThat("Exit codes do not match: ", exitCode(), is(code));
+   90 |     }
+   91 | 
+   92 |     default void assertMessage(String message) {
+   93 |         assertThat(getOutput(), containsString(message));
+   94 |     }
+   95 | 
+   96 |     default void assertNoMessage(String message) {
+   97 |         assertThat(getOutput(), not(containsString(message)));
+   98 |     }
+   99 | 
+  100 |     default void assertMessageWasShownExactlyNumberOfTimes(String message, long numberOfShownTimes) {
+  101 |         long msgCount = getOutput().lines().filter(oneMessage -> oneMessage.contains(message)).count();
+  102 |         assertThat(msgCount, equalTo(numberOfShownTimes));
+  103 |     }
+  104 | 
+  105 |     default void assertBuild() {
+  106 |         assertMessage("Server configuration updated and persisted");
+  107 |     }
+  108 | 
+  109 |     default void assertNoBuild() {
+  110 |         assertNoMessage("Server configuration updated and persisted");
+  111 |     }
+  112 | 
+  113 |     default boolean isClustered() {
+  114 |         return getOutput().contains("Starting JGroups channel `ISPN`");
+  115 |     }
+  116 | 
+  117 |     default void assertLocalCache() {
+  118 |         assertFalse(isClustered());
+  119 |     }
+  120 | 
+  121 |     default void assertClusteredCache() {
+  122 |         assertTrue(isClustered());
+  123 |     }
+  124 | 
+  125 |     default void assertJsonLogDefaultsApplied() throws JsonProcessingException {
+  126 |         ObjectMapper objectMapper = new ObjectMapper();
+  127 | 
+  128 |         String[] splittedOutput = getOutput().split("\n");
+  129 | 
+  130 |         int counter = 0;
+  131 | 
+  132 |         for (String line: splittedOutput) {
+  133 |             if (!line.trim().startsWith("{")) {
+  134 |                 counter++;
+  135 |                 //we ignore non-json output for now. Problem: the build done by start-dev does not know about the runtime configuration,
+  136 |                 // so when invoking start-dev and a build is done, the output is not json but unstructured console output
+  137 |                 continue;
+  138 |             }
+  139 |             JsonNode json = objectMapper.readTree(line);
+  140 |             assertTrue(json.has("timestamp"));
+  141 |             assertTrue(json.has("message"));
+  142 |             assertTrue(json.has("level"));
+  143 |         }
+  144 | 
+  145 |         if (counter == splittedOutput.length) {
+  146 |             fail("No JSON found in output.");
+  147 |         }
+  148 |     }
+  149 | 
+  150 |     default void assertStringCount(String msg, int count) {
+  151 |         Pattern pattern = Pattern.compile(msg);
+  152 |         assertThat((int) pattern.matcher(getOutput()).results().count(), is(count));
+  153 |     }
+  154 | }
+```
+
+### Related File: `test-framework/core/src/main/java/org/keycloak/testframework/injection/Supplier.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.injection;
+    2 | 
+    3 | import java.lang.annotation.Annotation;
+    4 | import java.util.Collections;
+    5 | import java.util.Set;
+    6 | 
+    7 | public interface Supplier<T, S extends Annotation> {
+    8 | 
+    9 |     default Class<S> getAnnotationClass() {
+   10 |         //noinspection unchecked
+   11 |         return (Class<S>) ReflectionUtils.getAnnotationType(this);
+   12 |     }
+   13 | 
+   14 |     default Class<T> getValueType() {
+   15 |         //noinspection unchecked
+   16 |         return (Class<T>) ReflectionUtils.getValueType(this);
+   17 |     }
+   18 | 
+   19 |     T getValue(InstanceContext<T, S> instanceContext);
+   20 | 
+   21 |     default String getRef(S annotation) {
+   22 |         return StringUtil.convertEmptyToNull(SupplierHelpers.getAnnotationField(annotation, AnnotationFields.REF));
+   23 |     }
+   24 | 
+   25 |     default LifeCycle getLifeCycle(S annotation) {
+   26 |         return SupplierHelpers.getAnnotationField(annotation, AnnotationFields.LIFECYCLE, getDefaultLifecycle());
+   27 |     }
+   28 | 
+   29 |     default LifeCycle getDefaultLifecycle() {
+   30 |         return LifeCycle.CLASS;
+   31 |     }
+   32 | 
+   33 |     boolean compatible(InstanceContext<T, S> a, RequestedInstance<T, S> b);
+   34 | 
+   35 |     default void close(InstanceContext<T, S> instanceContext) {
+   36 |     }
+   37 | 
+   38 |     default String getAlias() {
+   39 |         return getClass().getSimpleName();
+   40 |     }
+   41 | 
+   42 |     default void onBeforeEach(InstanceContext<T, S> instanceContext) {
+   43 |     }
+   44 | 
+   45 |     default int order() {
+   46 |         return SupplierOrder.DEFAULT;
+   47 |     }
+   48 | 
+   49 | }
+```
+
+### Related File: `test-framework/core/src/main/java/org/keycloak/testframework/server/KeycloakUrls.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.server;
+    2 | 
+    3 | import org.keycloak.common.util.KeycloakUriBuilder;
+    4 | import org.keycloak.protocol.oidc.OIDCLoginProtocol;
+    5 | 
+    6 | import java.net.MalformedURLException;
+    7 | import java.net.URL;
+    8 | 
+    9 | public class KeycloakUrls {
+   10 | 
+   11 |     private final String baseUrl;
+   12 |     private final String managementBaseUrl;
+   13 | 
+   14 |     public KeycloakUrls(String baseUrl, String managementBaseUrl) {
+   15 |         this.baseUrl = baseUrl;
+   16 |         this.managementBaseUrl = managementBaseUrl;
+   17 |     }
+   18 | 
+   19 |     public String getBase() {
+   20 |         return baseUrl;
+   21 |     }
+   22 | 
+   23 |     public URL getBaseUrl() {
+   24 |         return toUrl(getBase());
+   25 |     }
+   26 | 
+   27 |     public String getMasterRealm() {
+   28 |         return baseUrl + "/realms/master";
+   29 |     }
+   30 | 
+   31 |     public URL getMasterRealmUrl() {
+   32 |         return toUrl(getMasterRealm());
+   33 |     }
+   34 | 
+   35 |     public String getAdmin() {
+   36 |         return baseUrl + "/admin";
+   37 |     }
+   38 | 
+   39 |     public URL getAdminUrl() {
+   40 |         return toUrl(getAdmin());
+   41 |     }
+   42 | 
+   43 |     public KeycloakUriBuilder getBaseBuilder() {
+   44 |         return toBuilder(getBase());
+   45 |     }
+   46 | 
+   47 |     public KeycloakUriBuilder getAdminBuilder() {
+   48 |         return toBuilder(getAdmin());
+   49 |     }
+   50 | 
+   51 |     public String getMetric() {
+   52 |         return managementBaseUrl + "/metrics";
+   53 |     }
+   54 | 
+   55 |     private URL toUrl(String url) {
+   56 |         try {
+   57 |             return new URL(url);
+   58 |         } catch (MalformedURLException e) {
+   59 |             throw new RuntimeException(e);
+   60 |         }
+   61 |     }
+   62 | 
+   63 |     private KeycloakUriBuilder toBuilder(String url) {
+   64 |         return KeycloakUriBuilder.fromUri(url);
+   65 |     }
+   66 | 
+   67 |     public String getToken(String realm) {
+   68 |         return baseUrl + "/realms/" + realm + "/protocol/" + OIDCLoginProtocol.LOGIN_PROTOCOL + "/token";
+   69 |     }
+   70 | }
+```
+
+### Related File: `test-framework/core/src/main/java/org/keycloak/testframework/injection/InstanceContext.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.injection;
+    2 | 
+    3 | import java.lang.annotation.Annotation;
+    4 | import java.util.HashMap;
+    5 | import java.util.HashSet;
+    6 | import java.util.Map;
+    7 | import java.util.Set;
+    8 | 
+    9 | public class InstanceContext<T, A extends Annotation> {
+   10 | 
+   11 |     private final int instanceId;
+   12 |     private final Registry registry;
+   13 |     private final Supplier<T, A> supplier;
+   14 |     private final A annotation;
+   15 |     private final Set<InstanceContext<?, ?>> dependencies = new HashSet<>();
+   16 |     private T value;
+   17 |     private Class<? extends T> requestedValueType;
+   18 |     private LifeCycle lifeCycle;
+   19 |     private final String ref;
+   20 |     private final Map<String, Object> notes = new HashMap<>();
+   21 | 
+   22 |     public InstanceContext(int instanceId, Registry registry, Supplier<T, A> supplier, A annotation, Class<? extends T> requestedValueType) {
+   23 |         this.instanceId = instanceId != -1 ? instanceId : hashCode();
+   24 |         this.registry = registry;
+   25 |         this.supplier = supplier;
+   26 |         this.annotation = annotation;
+   27 |         this.requestedValueType = requestedValueType;
+   28 |         this.lifeCycle = supplier.getLifeCycle(annotation);
+   29 |         this.ref = StringUtil.convertEmptyToNull(supplier.getRef(annotation));
+   30 |     }
+   31 | 
+   32 |     public int getInstanceId() {
+   33 |         return instanceId;
+   34 |     }
+   35 | 
+   36 |     public <D> D getDependency(Class<D> typeClazz) {
+   37 |         return getDependency(typeClazz, null);
+   38 |     }
+   39 | 
+   40 |     public <D> D getDependency(Class<D> typeClazz, String ref) {
+   41 |         return registry.getDependency(typeClazz, ref, this);
+   42 |     }
+   43 | 
+   44 |     public Registry getRegistry() {
+   45 |         return registry;
+   46 |     }
+   47 | 
+   48 |     void setValue(T value) {
+   49 |         this.value = value;
+   50 |     }
+   51 | 
+   52 |     public Supplier<T, A> getSupplier() {
+   53 |         return supplier;
+   54 |     }
+   55 | 
+   56 |     public T getValue() {
+   57 |         return value;
+   58 |     }
+   59 | 
+   60 |     public Class<? extends T> getRequestedValueType() {
+   61 |         return requestedValueType;
+   62 |     }
+   63 | 
+   64 |     public LifeCycle getLifeCycle() {
+   65 |         return lifeCycle;
+   66 |     }
+   67 | 
+   68 |     public String getRef() {
+   69 |         return ref;
+   70 |     }
+   71 | 
+   72 |     public A getAnnotation() {
+   73 |         return annotation;
+   74 |     }
+   75 | 
+   76 |     public Set<InstanceContext<?, ?>> getDependencies() {
+   77 |         return dependencies;
+   78 |     }
+   79 | 
+   80 |     public void registerDependency(InstanceContext<?, ?> instanceContext) {
+   81 |         dependencies.add(instanceContext);
+   82 |     }
+   83 | 
+   84 |     public void addNote(String key, Object value) {
+   85 |         notes.put(key, value);
+   86 |     }
+   87 | 
+   88 |     @SuppressWarnings("unchecked")
+   89 |     public <N> N getNote(String key, Class<N> type) {
+   90 |         return (N) notes.get(key);
+   91 |     }
+   92 | 
+   93 | }
+```
+
+### Related File: `test-framework/core/src/main/java/org/keycloak/testframework/injection/RequestedInstance.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.injection;
+    2 | 
+    3 | import java.lang.annotation.Annotation;
+    4 | import java.util.HashSet;
+    5 | import java.util.Set;
+    6 | 
+    7 | public class RequestedInstance<T, A extends Annotation> {
+    8 | 
+    9 |     private final int instanceId;
+   10 |     private final Supplier<T, A> supplier;
+   11 |     private final A annotation;
+   12 |     private final Set<InstanceContext<?, ?>> dependencies = new HashSet<>();
+   13 |     private final Class<? extends T> valueType;
+   14 |     private final LifeCycle lifeCycle;
+   15 |     private final String ref;
+   16 | 
+   17 |     public RequestedInstance(Supplier<T, A> supplier, A annotation, Class<? extends T> valueType) {
+   18 |         this.instanceId = this.hashCode();
+   19 |         this.supplier = supplier;
+   20 |         this.annotation = annotation;
+   21 |         this.valueType = valueType;
+   22 |         this.lifeCycle = supplier.getLifeCycle(annotation);
+   23 |         this.ref = StringUtil.convertEmptyToNull(supplier.getRef(annotation));
+   24 |     }
+   25 | 
+   26 |     public int getInstanceId() {
+   27 |         return instanceId;
+   28 |     }
+   29 | 
+   30 |     public Supplier<T, A> getSupplier() {
+   31 |         return supplier;
+   32 |     }
+   33 | 
+   34 |     public A getAnnotation() {
+   35 |         return annotation;
+   36 |     }
+   37 | 
+   38 |     public Class<? extends T> getValueType() {
+   39 |         return valueType;
+   40 |     }
+   41 | 
+   42 |     public LifeCycle getLifeCycle() {
+   43 |         return lifeCycle;
+   44 |     }
+   45 | 
+   46 |     public String getRef() {
+   47 |         return ref;
+   48 |     }
+   49 | 
+   50 |     public void registerDependency(InstanceContext<?, ?> instanceContext) {
+   51 |         dependencies.add(instanceContext);
+   52 |     }
+   53 | 
+   54 |     public Set<InstanceContext<?, ?>> getDependencies() {
+   55 |         return dependencies;
+   56 |     }
+   57 | }
+```
+
+### Related File: `test-framework/core/src/main/java/org/keycloak/testframework/server/KeycloakServer.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.server;
+    2 | 
+    3 | public interface KeycloakServer {
+    4 | 
+    5 |     void start(KeycloakServerConfigBuilder keycloakServerConfigBuilder);
+    6 | 
+    7 |     void stop();
+    8 | 
+    9 |     String getBaseUrl();
+   10 | 
+   11 |     String getManagementBaseUrl();
+   12 | }
+```
+
+### Related File: `test-framework/core/src/main/java/org/keycloak/testframework/database/JBossLogConsumer.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.database;
+    2 | 
+    3 | import org.jboss.logging.Logger;
+    4 | import org.testcontainers.containers.output.OutputFrame;
+    5 | 
+    6 | import java.util.function.Consumer;
+    7 | 
+    8 | public class JBossLogConsumer implements Consumer<OutputFrame> {
+    9 | 
+   10 |     private final Logger logger;
+   11 | 
+   12 |     public JBossLogConsumer(Logger logger) {
+   13 |         this.logger = logger;
+   14 |     }
+   15 | 
+   16 |     @Override
+   17 |     public void accept(OutputFrame outputFrame) {
+   18 |         OutputFrame.OutputType type = outputFrame.getType();
+   19 |         switch (type) {
+   20 |             case STDOUT:
+   21 |                 logger.debug(outputFrame.getUtf8StringWithoutLineEnding());
+   22 |                 break;
+   23 |             case STDERR:
+   24 |                 logger.warn(outputFrame.getUtf8StringWithoutLineEnding());
+   25 |                 break;
+   26 |         }
+   27 |     }
+   28 | 
+   29 | }
+```
+
+### Related File: `test-framework/core/src/main/java/org/keycloak/testframework/config/Config.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.config;
+    2 | 
+    3 | import io.quarkus.runtime.configuration.CharsetConverter;
+    4 | import io.quarkus.runtime.configuration.InetSocketAddressConverter;
+    5 | import io.quarkus.runtime.configuration.MemorySizeConverter;
+    6 | import io.smallrye.config.EnvConfigSource;
+    7 | import io.smallrye.config.PropertiesConfigSource;
+    8 | import io.smallrye.config.SmallRyeConfig;
+    9 | import io.smallrye.config.SmallRyeConfigBuilder;
+   10 | import io.smallrye.config.common.utils.ConfigSourceUtil;
+   11 | import org.eclipse.microprofile.config.inject.ConfigProperty;
+   12 | import org.eclipse.microprofile.config.spi.ConfigSource;
+   13 | import org.eclipse.microprofile.config.spi.Converter;
+   14 | import org.keycloak.testframework.injection.ValueTypeAlias;
+   15 | 
+   16 | import java.io.File;
+   17 | import java.io.IOException;
+   18 | import java.net.URL;
+   19 | import java.nio.file.Files;
+   20 | import java.nio.file.Path;
+   21 | import java.nio.file.Paths;
+   22 | import java.util.Optional;
+   23 | 
+   24 | public class Config {
+   25 | 
+   26 |     private static final SmallRyeConfig config = initConfig();
+   27 |     private static ValueTypeAlias valueTypeAlias = new ValueTypeAlias();
+   28 | 
+   29 |     public static String getSelectedSupplier(Class<?> valueType) {
+   30 |         return config.getOptionalValue("kc.test." + valueTypeAlias.getAlias(valueType), String.class).orElse(null);
+   31 |     }
+   32 | 
+   33 |     public static <T> T getValueTypeConfig(Class<?> valueType, String name, String defaultValue, Class<T> type) {
+   34 |         name = "kc.test." + valueTypeAlias.getAlias(valueType) + "." + name;
+   35 |         Optional<T> optionalValue = config.getOptionalValue(name, type);
+   36 |         if (optionalValue.isPresent()) {
+   37 |             return optionalValue.get();
+   38 |         } else if (defaultValue != null && !defaultValue.equals(ConfigProperty.UNCONFIGURED_VALUE)) {
+   39 |             return config.getConverter(type).orElseThrow(() -> new RuntimeException("Converter for " + type + " not found")).convert(defaultValue);
+   40 |         } else {
+   41 |             return null;
+   42 |         }
+   43 |     }
+   44 |     public static <T> T getValueTypeConfig(Class<?> valueType, String name, T defaultValue, Class<T> type) {
+   45 |         name = "kc.test." + valueTypeAlias.getAlias(valueType) + "." + name;
+   46 |         Optional<T> optionalValue = config.getOptionalValue(name, type);
+   47 |         return optionalValue.orElse(defaultValue);
+   48 |     }
+   49 | 
+   50 |     public static <T> T get(String name, T defaultValue, Class<T> clazz) {
+   51 |         return config.getOptionalValue(name, clazz).orElse(defaultValue);
+   52 |     }
+   53 | 
+   54 |     public static SmallRyeConfig getConfig() {
+   55 |         return config;
+   56 |     }
+   57 | 
+   58 |     public static String getAdminClientId() {
+   59 |         return "temp-admin";
+   60 |     }
+   61 | 
+   62 |     public static String getAdminClientSecret() {
+   63 |         return "mysecret";
+   64 |     }
+   65 | 
+   66 |     public static String getAdminUsername() {
+   67 |         return "admin";
+   68 |     }
+   69 | 
+   70 |     public static String getAdminPassword() {
+   71 |         return "admin";
+   72 |     }
+   73 | 
+   74 |     public static SmallRyeConfig initConfig() {
+   75 |         SmallRyeConfigBuilder configBuilder = new SmallRyeConfigBuilder()
+   76 |                 .addDefaultSources()
+   77 |                 .addDefaultInterceptors()
+   78 |                 .withConverters(new Converter[]{ new CharsetConverter(), new MemorySizeConverter(), new InetSocketAddressConverter() })
+   79 |                 .withInterceptors(new LogConfigInterceptor());
+   80 | 
+   81 |         ConfigSource testEnvConfigSource = initTestEnvConfigSource();
+   82 |         if (testEnvConfigSource != null) {
+   83 |             configBuilder.withSources(testEnvConfigSource);
+   84 |         }
+   85 | 
+   86 |         ConfigSource testConfigSource = initTestConfigSource();
+   87 |         if (testConfigSource != null) {
+   88 |             configBuilder.withSources(testConfigSource);
+   89 |         }
+   90 | 
+   91 |         return configBuilder.build();
+   92 |     }
+   93 | 
+   94 |     public static void registerValueTypeAlias(ValueTypeAlias valueTypeAlias) {
+   95 |         Config.valueTypeAlias = valueTypeAlias;
+   96 |     }
+   97 | 
+   98 |     private static ConfigSource initTestEnvConfigSource() {
+   99 |         Path currentPath = Paths.get(System.getProperty("user.dir"));
+  100 |         while (Files.isDirectory(currentPath)) {
+  101 |             Path envTestPath = currentPath.resolve(".env.test");
+  102 |             if (Files.isRegularFile(envTestPath)) {
+  103 |                 try {
+  104 |                     return new EnvConfigSource(ConfigSourceUtil.urlToMap(envTestPath.toUri().toURL()), 350);
+  105 |                 } catch (IOException e) {
+  106 |                     throw new RuntimeException(e);
+  107 |                 }
+  108 |             }
+  109 |             currentPath = currentPath.getParent();
+  110 |             if (!Files.isRegularFile(currentPath.resolve("pom.xml"))) {
+  111 |                 break;
+  112 |             }
+  113 |         }
+  114 |         return null;
+  115 |     }
+  116 | 
+  117 |     private static ConfigSource initTestConfigSource() {
+  118 |         try {
+  119 |             URL testConfig;
+  120 |             String testConfigFile = System.getProperty("kc.test.config", System.getenv("KC_TEST_CONFIG"));
+  121 |             if (testConfigFile != null) {
+  122 |                 testConfig = new File(testConfigFile).toURI().toURL();
+  123 |             } else {
+  124 |                 testConfig = Thread.currentThread().getContextClassLoader().getResource("keycloak-test.properties");
+  125 |             }
+  126 |             return testConfig != null ? new PropertiesConfigSource(testConfig, 280) : null;
+  127 |         } catch (Exception e) {
+  128 |             throw new RuntimeException(e);
+  129 |         }
+  130 |     }
+  131 | 
+  132 | }
+```
+
+### Related File: `test-framework/core/src/main/java/org/keycloak/testframework/injection/AbstractInterceptorHelper.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.injection;
+    2 | 
+    3 | import java.util.LinkedList;
+    4 | import java.util.List;
+    5 | 
+    6 | public abstract class AbstractInterceptorHelper<I, V> {
+    7 | 
+    8 |     private final Registry registry;
+    9 |     private final Class<?> interceptorClass;
+   10 |     private final List<Interception> interceptions = new LinkedList<>();
+   11 | 
+   12 |     public AbstractInterceptorHelper(Registry registry, Class<I> interceptorClass) {
+   13 |         this.registry = registry;
+   14 |         this.interceptorClass = interceptorClass;
+   15 | 
+   16 |         registry.getDeployedInstances().stream().filter(i -> isInterceptor(i.getSupplier())).forEach(i -> interceptions.add(new Interception(i)));
+   17 |         registry.getRequestedInstances().stream().filter(r -> isInterceptor(r.getSupplier())).forEach(r -> interceptions.add(new Interception(r)));
+   18 |     }
+   19 | 
+   20 |     public V intercept(V value, InstanceContext<?, ?> instanceContext) {
+   21 |         for (Interception interception : interceptions) {
+   22 |             value = intercept(value, interception.supplier, interception.existingInstance);
+   23 |             registry.getLogger().logIntercepted(value, interception.supplier);
+   24 |             if (interception.existingInstance != null) {
+   25 |                 interception.existingInstance.registerDependency(instanceContext);
+   26 |             } else {
+   27 |                 interception.requestedInstance.registerDependency(instanceContext);
+   28 |             }
+   29 |         }
+   30 |         return value;
+   31 |     }
+   32 | 
+   33 |     public abstract V intercept(V value, Supplier<?, ?> supplier, InstanceContext<?, ?> existingInstance);
+   34 | 
+   35 |     private boolean isInterceptor(Supplier<?, ?> supplier) {
+   36 |         return interceptorClass.isAssignableFrom(supplier.getClass());
+   37 |     }
+   38 | 
+   39 |     private static class Interception {
+   40 | 
+   41 |         private final Supplier<?, ?> supplier;
+   42 |         private final RequestedInstance<?, ?> requestedInstance;
+   43 |         private final InstanceContext<?, ?> existingInstance;
+   44 | 
+   45 |         public Interception(InstanceContext<?, ?> existingInstance) {
+   46 |             this.supplier = existingInstance.getSupplier();
+   47 |             this.requestedInstance = null;
+   48 |             this.existingInstance = existingInstance;
+   49 |         }
+   50 | 
+   51 |         public Interception(RequestedInstance<?, ?> requestedInstance) {
+   52 |             this.supplier = requestedInstance.getSupplier();
+   53 |             this.requestedInstance = requestedInstance;
+   54 |             this.existingInstance = null;
+   55 |         }
+   56 |     }
+   57 | 
+   58 | }
+```
+
+### Related File: `test-framework/core/src/main/java/org/keycloak/testframework/annotations/KeycloakIntegrationTest.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.annotations;
+    2 | 
+    3 | import org.keycloak.testframework.server.DefaultKeycloakServerConfig;
+    4 | import org.keycloak.testframework.server.KeycloakServerConfig;
+    5 | 
+    6 | import java.lang.annotation.ElementType;
+    7 | import java.lang.annotation.Retention;
+    8 | import java.lang.annotation.RetentionPolicy;
+    9 | import java.lang.annotation.Target;
+   10 | 
+   11 | @Retention(RetentionPolicy.RUNTIME)
+   12 | @Target(ElementType.TYPE)
+   13 | public @interface KeycloakIntegrationTest {
+   14 | 
+   15 |     Class<? extends KeycloakServerConfig> config() default DefaultKeycloakServerConfig.class;
+   16 | 
+   17 | }
+```
+
+### Related File: `test-framework/core/src/main/java/org/keycloak/testframework/database/TestDatabase.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.database;
+    2 | 
+    3 | import java.util.Map;
+    4 | 
+    5 | public interface TestDatabase {
+    6 | 
+    7 |     void start();
+    8 | 
+    9 |     void stop();
+   10 | 
+   11 |     Map<String, String> serverConfig();
+   12 | 
+   13 | }
+```
+
+### Related File: `test-framework/core/src/main/java/org/keycloak/testframework/injection/LifeCycle.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.injection;
+    2 | 
+    3 | public enum LifeCycle {
+    4 | 
+    5 |     GLOBAL,
+    6 |     CLASS,
+    7 |     METHOD
+    8 | 
+    9 | }
+```
+
+### Related File: `test-framework/core/src/main/java/org/keycloak/testframework/injection/Registry.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.injection;
+    2 | 
+    3 | import org.junit.jupiter.api.extension.ExtensionContext;
+    4 | 
+    5 | import java.lang.annotation.Annotation;
+    6 | import java.lang.reflect.Field;
+    7 | import java.util.Comparator;
+    8 | import java.util.Iterator;
+    9 | import java.util.LinkedList;
+   10 | import java.util.List;
+   11 | import java.util.Objects;
+   12 | import java.util.Set;
+   13 | 
+   14 | @SuppressWarnings({"rawtypes", "unchecked"})
+   15 | public class Registry implements ExtensionContext.Store.CloseableResource {
+   16 | 
+   17 |     private final RegistryLogger logger;
+   18 | 
+   19 |     private ExtensionContext currentContext;
+   20 |     private final Extensions extensions;
+   21 |     private final List<InstanceContext<?, ?>> deployedInstances = new LinkedList<>();
+   22 |     private final List<RequestedInstance<?, ?>> requestedInstances = new LinkedList<>();
+   23 | 
+   24 |     public Registry() {
+   25 |         extensions = new Extensions();
+   26 |         logger = new RegistryLogger(extensions.getValueTypeAlias());
+   27 |     }
+   28 | 
+   29 |     RegistryLogger getLogger() {
+   30 |         return logger;
+   31 |     }
+   32 | 
+   33 |     public ExtensionContext getCurrentContext() {
+   34 |         return currentContext;
+   35 |     }
+   36 | 
+   37 |     public void setCurrentContext(ExtensionContext currentContext) {
+   38 |         this.currentContext = currentContext;
+   39 |     }
+   40 | 
+   41 |     public <T> T getDependency(Class<T> typeClass, String ref, InstanceContext dependent) {
+   42 |         ref = StringUtil.convertEmptyToNull(ref);
+   43 |         T dependency;
+   44 |         dependency = getDeployedDependency(typeClass, ref, dependent);
+   45 |         if (dependency != null) {
+   46 |             return dependency;
+   47 |         } else {
+   48 |             dependency = getRequestedDependency(typeClass, ref, dependent);
+   49 |             if (dependency != null) {
+   50 |                 return dependency;
+   51 |             } else {
+   52 |                 dependency = getUnConfiguredDependency(typeClass, ref, dependent);
+   53 |                 if (dependency != null) {
+   54 |                     return dependency;
+   55 |                 }
+   56 |             }
+   57 |         }
+   58 | 
+   59 |         throw new RuntimeException("Dependency not found: " + typeClass);
+   60 |     }
+   61 | 
+   62 |     public List<InstanceContext<?, ?>> getDeployedInstances() {
+   63 |         return deployedInstances;
+   64 |     }
+   65 | 
+   66 |     public List<RequestedInstance<?, ?>> getRequestedInstances() {
+   67 |         return requestedInstances;
+   68 |     }
+   69 | 
+   70 |     private <T> T getDeployedDependency(Class<T> typeClass, String ref, InstanceContext dependent) {
+   71 |         InstanceContext dependency = getDeployedInstance(typeClass, ref);
+   72 |         if (dependency != null) {
+   73 |             dependency.registerDependency(dependent);
+   74 | 
+   75 |             logger.logDependencyInjection(dependent, dependency, RegistryLogger.InjectionType.EXISTING);
+   76 | 
+   77 |             return (T) dependency.getValue();
+   78 |         }
+   79 |         return null;
+   80 |     }
+   81 | 
+   82 |     private <T> T getRequestedDependency(Class<T> typeClass, String ref, InstanceContext dependent) {
+   83 |         RequestedInstance requestedDependency = getRequestedInstance(typeClass, ref);
+   84 |         if (requestedDependency != null) {
+   85 |             InstanceContext dependency = new InstanceContext<Object, Annotation>(requestedDependency.getInstanceId(), this, requestedDependency.getSupplier(), requestedDependency.getAnnotation(), requestedDependency.getValueType());
+   86 |             dependency.setValue(requestedDependency.getSupplier().getValue(dependency));
+   87 |             dependency.registerDependency(dependent);
+   88 |             deployedInstances.add(dependency);
+   89 | 
+   90 |             requestedInstances.remove(requestedDependency);
+   91 | 
+   92 |             logger.logDependencyInjection(dependent, dependency, RegistryLogger.InjectionType.REQUESTED);
+   93 | 
+   94 |             return (T) dependency.getValue();
+   95 |         }
+   96 |         return null;
+   97 |     }
+   98 | 
+   99 |     private <T> T getUnConfiguredDependency(Class<T> typeClass, String ref, InstanceContext dependent) {
+  100 |         InstanceContext dependency;
+  101 |         Supplier<?, ?> supplier = extensions.findSupplierByType(typeClass);
+  102 |         Annotation defaultAnnotation = DefaultAnnotationProxy.proxy(supplier.getAnnotationClass(), ref);
+  103 |         dependency = new InstanceContext(-1, this, supplier, defaultAnnotation, typeClass);
+  104 | 
+  105 |         dependency.registerDependency(dependent);
+  106 |         dependency.setValue(supplier.getValue(dependency));
+  107 | 
+  108 |         deployedInstances.add(dependency);
+  109 | 
+  110 |         logger.logDependencyInjection(dependent, dependency, RegistryLogger.InjectionType.UN_CONFIGURED);
+  111 | 
+  112 |         return (T) dependency.getValue();
+  113 |     }
+  114 | 
+  115 |     public void beforeEach(Object testInstance) {
+  116 |         findRequestedInstances(testInstance);
+  117 |         destroyIncompatibleInstances();
+  118 |         matchDeployedInstancesWithRequestedInstances();
+  119 |         deployRequestedInstances();
+  120 |         injectFields(testInstance);
+  121 |         invokeBeforeEachOnSuppliers();
+  122 |     }
+  123 | 
+  124 |     private void findRequestedInstances(Object testInstance) {
+  125 |         List<Class<?>> alwaysEnabledValueTypes = extensions.getAlwaysEnabledValueTypes();
+  126 |         for (Class<?> valueType : alwaysEnabledValueTypes) {
+  127 |             RequestedInstance requestedInstance = createRequestedInstance(null, valueType);
+  128 |             if (requestedInstance != null) {
+  129 |                 requestedInstances.add(requestedInstance);
+  130 |             }
+  131 |         }
+  132 | 
+  133 |         Class testClass = testInstance.getClass();
+  134 |         RequestedInstance requestedServerInstance = createRequestedInstance(testClass.getAnnotations(), null);
+  135 |         if (requestedServerInstance != null) {
+  136 |             requestedInstances.add(requestedServerInstance);
+  137 |         }
+  138 | 
+  139 |         for (Field f : ReflectionUtils.listFields(testClass)) {
+  140 |             RequestedInstance requestedInstance = createRequestedInstance(f.getAnnotations(), f.getType());
+  141 |             if (requestedInstance != null) {
+  142 |                 requestedInstances.add(requestedInstance);
+  143 |             }
+  144 |         }
+  145 | 
+  146 |         logger.logRequestedInstances(requestedInstances);
+  147 |     }
+  148 | 
+  149 |     private void destroyIncompatibleInstances() {
+  150 |         for (RequestedInstance<?, ?> requestedInstance : requestedInstances) {
+  151 |             InstanceContext deployedInstance = getDeployedInstance(requestedInstance);
+  152 |             if (deployedInstance != null) {
+  153 |                 boolean compatible = requestedInstance.getLifeCycle().equals(deployedInstance.getLifeCycle()) && deployedInstance.getSupplier().compatible(deployedInstance, requestedInstance);
+  154 |                 if (!compatible) {
+  155 |                     logger.logDestroyIncompatible(deployedInstance);
+  156 |                     destroy(deployedInstance);
+  157 |                 }
+  158 |             }
+  159 |         }
+  160 |     }
+  161 | 
+  162 |     private void matchDeployedInstancesWithRequestedInstances() {
+  163 |         Iterator<RequestedInstance<?, ?>> itr = requestedInstances.iterator();
+  164 |         while (itr.hasNext()) {
+  165 |             RequestedInstance<?, ?> requestedInstance = itr.next();
+  166 |             InstanceContext deployedInstance = getDeployedInstance(requestedInstance);
+  167 |             if (deployedInstance != null) {
+  168 |                 if (requestedInstance.getLifeCycle().equals(deployedInstance.getLifeCycle()) && deployedInstance.getSupplier().compatible(deployedInstance, requestedInstance)) {
+  169 |                     logger.logReusingCompatibleInstance(deployedInstance);
+  170 |                     itr.remove();
+  171 |                 }
+  172 |             }
+  173 |         }
+  174 |     }
+  175 | 
+  176 |     private void deployRequestedInstances() {
+  177 |         requestedInstances.sort(RequestedInstanceComparator.INSTANCE);
+  178 |         while (!requestedInstances.isEmpty()) {
+  179 |             RequestedInstance requestedInstance = requestedInstances.remove(0);
+  180 | 
+  181 |             if (getDeployedInstance(requestedInstance) == null) {
+  182 |                 InstanceContext instance = new InstanceContext(requestedInstance.getInstanceId(), this, requestedInstance.getSupplier(), requestedInstance.getAnnotation(), requestedInstance.getValueType());
+  183 |                 instance.setValue(requestedInstance.getSupplier().getValue(instance));
+  184 |                 deployedInstances.add(instance);
+  185 | 
+  186 |                 if (!requestedInstance.getDependencies().isEmpty()) {
+  187 |                     Set<InstanceContext<?,?>> dependencies = requestedInstance.getDependencies();
+  188 |                     dependencies.forEach(instance::registerDependency);
+  189 |                 }
+  190 | 
+  191 |                 logger.logCreatedInstance(requestedInstance, instance);
+  192 |             }
+  193 |         }
+  194 |     }
+  195 | 
+  196 |     private void injectFields(Object testInstance) {
+  197 |         for (Field f : ReflectionUtils.listFields(testInstance.getClass())) {
+  198 |             InstanceContext<?, ?> instance = getDeployedInstance(f.getType(), f.getAnnotations());
+  199 |             if (instance == null) { // a test class might have fields not meant for injection
+  200 |                 continue;
+  201 |             }
+  202 |             ReflectionUtils.setField(f, testInstance, instance.getValue());
+  203 |         }
+  204 |     }
+  205 | 
+  206 |     public void afterAll() {
+  207 |         logger.logAfterAll();
+  208 |         List<InstanceContext<?, ?>> destroy = deployedInstances.stream().filter(i -> i.getLifeCycle().equals(LifeCycle.CLASS)).toList();
+  209 |         destroy.forEach(this::destroy);
+  210 |     }
+  211 | 
+  212 |     public void afterEach() {
+  213 |         logger.logAfterEach();
+  214 |         List<InstanceContext<?, ?>> destroy = deployedInstances.stream().filter(i -> i.getLifeCycle().equals(LifeCycle.METHOD)).toList();
+  215 |         destroy.forEach(this::destroy);
+  216 | 
+  217 |         List<InstanceContext<?, ?>> cleanup = deployedInstances.stream().filter(i -> i.getValue() instanceof ManagedTestResource).toList();
+  218 |         for (InstanceContext<?, ?> c : cleanup) {
+  219 |             ManagedTestResource managedTestResource = (ManagedTestResource) c.getValue();
+  220 |             if (managedTestResource.isDirty()) {
+  221 |                 logger.logDestroyDirty(c);
+  222 |                 destroy(c);
+  223 |             } else {
+  224 |                 logger.logCleanup(c);
+  225 |                 managedTestResource.runCleanup();
+  226 |             }
+  227 |         }
+  228 |     }
+  229 | 
+  230 |     public void close() {
+  231 |         logger.logClose();
+  232 |         List<InstanceContext<?, ?>> destroy = deployedInstances.stream().sorted(InstanceContextComparator.INSTANCE.reversed()).toList();
+  233 |         destroy.forEach(this::destroy);
+  234 |     }
+  235 | 
+  236 |     List<Supplier<?, ?>> getSuppliers() {
+  237 |         return extensions.getSuppliers();
+  238 |     }
+  239 | 
+  240 |     private RequestedInstance<?, ?> createRequestedInstance(Annotation[] annotations, Class<?> valueType) {
+  241 |         if (annotations != null) {
+  242 |             for (Annotation annotation : annotations) {
+  243 |                 Supplier<?, ?> supplier = extensions.findSupplierByAnnotation(annotation);
+  244 |                 if (supplier != null) {
+  245 |                     return new RequestedInstance(supplier, annotation, valueType);
+  246 |                 }
+  247 |             }
+  248 |         } else {
+  249 |             Supplier<?, ?> supplier = extensions.findSupplierByType(valueType);
+  250 |             if (supplier != null) {
+  251 |                 Annotation defaultAnnotation = DefaultAnnotationProxy.proxy(supplier.getAnnotationClass(), "");
+  252 |                 return new RequestedInstance(supplier, defaultAnnotation, valueType);
+  253 |             }
+  254 |         }
+  255 |         return null;
+  256 |     }
+  257 | 
+  258 |     private InstanceContext<?, ?> getDeployedInstance(Class<?> valueType, Annotation[] annotations) {
+  259 |         for (Annotation a : annotations) {
+  260 |             for (InstanceContext<?, ?> i : deployedInstances) {
+  261 |                 Supplier supplier = i.getSupplier();
+  262 |                 if (supplier.getAnnotationClass().equals(a.annotationType())
+  263 |                         && valueType.isAssignableFrom(i.getValue().getClass())
+  264 |                         && Objects.equals(supplier.getRef(a), i.getRef())) {
+  265 |                     return i;
+  266 |                 }
+  267 |             }
+  268 |         }
+  269 |         return null;
+  270 |     }
+  271 | 
+  272 |     private void destroy(InstanceContext instanceContext) {
+  273 |         boolean removed = deployedInstances.remove(instanceContext);
+  274 |         if (removed) {
+  275 |             Set<InstanceContext> dependencies = instanceContext.getDependencies();
+  276 |             dependencies.forEach(this::destroy);
+  277 |             instanceContext.getSupplier().close(instanceContext);
+  278 | 
+  279 |             logger.logDestroy(instanceContext);
+  280 |         }
+  281 |     }
+  282 | 
+  283 |     private InstanceContext getDeployedInstance(RequestedInstance requestedInstance) {
+  284 |         String requestedRef = requestedInstance.getRef();
+  285 |         Class requestedValueType = requestedInstance.getValueType();
+  286 |         for (InstanceContext<?, ?> i : deployedInstances) {
+  287 |             if (!Objects.equals(i.getRef(), requestedRef)) {
+  288 |                 continue;
+  289 |             }
+  290 | 
+  291 |             if (requestedValueType != null) {
+  292 |                 if (requestedValueType.isAssignableFrom(i.getValue().getClass())) {
+  293 |                     return i;
+  294 |                 }
+  295 |             } else if (i.getSupplier().equals(requestedInstance.getSupplier())) {
+  296 |                 return i;
+  297 |             }
+  298 |         }
+  299 |         return null;
+  300 |     }
+  301 | 
+  302 |     private InstanceContext getDeployedInstance(Class typeClass, String ref) {
+  303 |         return deployedInstances.stream()
+  304 |                 .filter(i -> i.getSupplier().getValueType().equals(typeClass) && Objects.equals(i.getRef(), ref))
+  305 |                 .findFirst().orElse(null);
+  306 |     }
+  307 | 
+  308 |     private RequestedInstance getRequestedInstance(Class typeClass, String ref) {
+  309 |         return requestedInstances.stream()
+  310 |                 .filter(i -> i.getSupplier().getValueType().equals(typeClass) && Objects.equals(i.getRef(), ref))
+  311 |                 .findFirst().orElse(null);
+  312 |     }
+  313 | 
+  314 |     private void invokeBeforeEachOnSuppliers() {
+  315 |         for (InstanceContext i : deployedInstances) {
+  316 |             i.getSupplier().onBeforeEach(i);
+  317 |         }
+  318 |     }
+  319 | 
+  320 |     private static class RequestedInstanceComparator implements Comparator<RequestedInstance> {
+  321 | 
+  322 |         static final RequestedInstanceComparator INSTANCE = new RequestedInstanceComparator();
+  323 | 
+  324 |         @Override
+  325 |         public int compare(RequestedInstance o1, RequestedInstance o2) {
+  326 |             return Integer.compare(o1.getSupplier().order(), o2.getSupplier().order());
+  327 |         }
+  328 |     }
+  329 | 
+  330 |     private static class InstanceContextComparator implements Comparator<InstanceContext> {
+  331 | 
+  332 |         static final InstanceContextComparator INSTANCE = new InstanceContextComparator();
+  333 | 
+  334 |         @Override
+  335 |         public int compare(InstanceContext o1, InstanceContext o2) {
+  336 |             return Integer.compare(o1.getSupplier().order(), o2.getSupplier().order());
+  337 |         }
+  338 |     }
+  339 | 
+  340 | }
+```
+
+### Related File: `test-framework/core/src/main/java/org/keycloak/testframework/injection/SupplierHelpers.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.injection;
+    2 | 
+    3 | import java.lang.annotation.Annotation;
+    4 | import java.lang.reflect.Constructor;
+    5 | import java.lang.reflect.Method;
+    6 | 
+    7 | public class SupplierHelpers {
+    8 | 
+    9 |     public static <T> T getInstance(Class<T> clazz) {
+   10 |         try {
+   11 |             Constructor<T> declaredConstructor = clazz.getDeclaredConstructor();
+   12 |             declaredConstructor.setAccessible(true);
+   13 |             return declaredConstructor.newInstance();
+   14 |         } catch (Exception e) {
+   15 |             throw new RuntimeException(e);
+   16 |         }
+   17 |     }
+   18 | 
+   19 |     public static <T> T getAnnotationField(Annotation annotation, String name, T defaultValue) {
+   20 |         T value = getAnnotationField(annotation, name);
+   21 |         return value != null ? value : defaultValue;
+   22 |     }
+   23 | 
+   24 |     @SuppressWarnings("unchecked")
+   25 |     public static <T> T getAnnotationField(Annotation annotation, String name) {
+   26 |         if (annotation != null) {
+   27 |             for (Method m : annotation.annotationType().getMethods()) {
+   28 |                 if (m.getName().equals(name)) {
+   29 |                     try {
+   30 |                         return (T) m.invoke(annotation);
+   31 |                     } catch (Exception e){
+   32 |                         throw new RuntimeException(e);
+   33 |                     }
+   34 |                 }
+   35 |             }
+   36 |         }
+   37 |         return null;
+   38 |     }
+   39 | 
+   40 |     public static String createName(InstanceContext<?, ?> instanceContext) {
+   41 |         return instanceContext.getRef() != null ? instanceContext.getRef() : "default";
+   42 |     }
+   43 | 
+   44 | }
+```
+
+### Related File: `test-framework/core/src/main/java/org/keycloak/testframework/injection/SupplierOrder.java` (at 04ad5d530007)
+```
+    1 | package org.keycloak.testframework.injection;
+    2 | 
+    3 | public interface SupplierOrder {
+    4 | 
+    5 |     int BEFORE_KEYCLOAK_SERVER = 100;
+    6 |     int KEYCLOAK_SERVER = 250;
+    7 |     int BEFORE_REALM = 500;
+    8 |     int REALM = 750;
+    9 |     int DEFAULT = 1000;
+   10 | 
+   11 | }
+```
+
+
+Review the Pull Request above and return ONLY the JSON object with your findings.

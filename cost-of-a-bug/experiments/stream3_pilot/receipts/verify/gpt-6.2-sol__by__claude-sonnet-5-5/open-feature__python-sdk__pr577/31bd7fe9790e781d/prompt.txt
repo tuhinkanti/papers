@@ -1,0 +1,365 @@
+=== CANDIDATE FINDING ===
+path: openfeature/hook/logging_hook.py
+lines: 58-68
+category: Security Vulnerability
+severity: medium
+comment: The error stage logs the raw fallback value and provider exception message at ERROR, even with the default hook configuration and DEBUG disabled. Applications that put sensitive data in string or object fallbacks, or whose providers include request data in exceptions, can send that data to production log sinks simply by installing the documented hook. Keep the error code and flag identifier by default, and make raw payloads opt-in or redact them.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: open-feature/python-sdk
+- Language: Python
+- PR Number: #577
+- Title: feat: add logging hook
+- Base Commit: ade3870dcd734722df357a11771bfc584f128093
+- Review Commit: c39bf7a60ce9214d4d47ce055e77f311b49825ee
+
+
+=== TARGET FILE DIFF (openfeature/hook/logging_hook.py) ===
+diff --git a/openfeature/hook/logging_hook.py b/openfeature/hook/logging_hook.py
+new file mode 100644
+index 0000000..00294b7
+--- /dev/null
++++ b/openfeature/hook/logging_hook.py
+@@ -0,0 +1,68 @@
++import json
++import logging
++from dataclasses import asdict
++
++from openfeature.evaluation_context import EvaluationContext
++from openfeature.exception import ErrorCode, OpenFeatureError
++from openfeature.flag_evaluation import FlagEvaluationDetails, FlagValueType
++from openfeature.hook import Hook, HookContext, HookHints
++
++
++class LoggingHook(Hook):
++    def __init__(
++        self,
++        include_evaluation_context: bool = False,
++        logger: logging.Logger | None = None,
++    ):
++        self.logger = logger or logging.getLogger("openfeature")
++        self.include_evaluation_context = include_evaluation_context
++
++    def _build_args(self, hook_context: HookContext, stage: str) -> dict:
++        args = {
++            "domain": hook_context.client_metadata.domain
++            if hook_context.client_metadata
++            else None,
++            "provider_name": hook_context.provider_metadata.name
++            if hook_context.provider_metadata
++            else None,
++            "flag_key": hook_context.flag_key,
++            "default_value": hook_context.default_value,
++            "stage": stage,
++        }
++        if self.include_evaluation_context:
++            args["evaluation_context"] = json.dumps(
++                asdict(hook_context.evaluation_context),
++                default=str,
++            )
++        return args
++
++    def before(
++        self, hook_context: HookContext, hints: HookHints
++    ) -> EvaluationContext | None:
++        args = self._build_args(hook_context, "before")
++        self.logger.debug("Flag evaluation %s", args)
++        return None
++
++    def after(
++        self,
++        hook_context: HookContext,
++        details: FlagEvaluationDetails[FlagValueType],
++        hints: HookHints,
++    ) -> None:
++        args = self._build_args(hook_context, "after")
++        args["reason"] = details.reason
++        args["variant"] = details.variant
++        args["value"] = details.value
++        self.logger.debug("Flag evaluation %s", args)
++
++    def error(
++        self, hook_context: HookContext, exception: Exception, hints: HookHints
++    ) -> None:
++        args = self._build_args(hook_context, "error")
++        if isinstance(exception, OpenFeatureError):
++            args["error_code"] = exception.error_code
++            args["error_message"] = exception.error_message
++        else:
++            args["error_code"] = ErrorCode.GENERAL
++            args["error_message"] = str(exception)
++        self.logger.error("Flag evaluation %s", args)
+diff --git a/tests/hook/test_logging_hook.py b/tests/hook/test_logging_hook.py
+new file mode 100644
+index 0000000..c3cd09a
+--- /dev/null
++++ b/tests/hook/test_logging_hook.py
+@@ -0,0 +1,197 @@
++from unittest.mock import MagicMock
++
++import pytest
++
++from openfeature.client import ClientMetadata
++from openfeature.evaluation_context import EvaluationContext
++from openfeature.exception import ErrorCode, FlagNotFoundError
++from openfeature.flag_evaluation import FlagEvaluationDetails, FlagType
++from openfeature.hook.logging_hook import HookContext, LoggingHook
++from openfeature.provider.metadata import Metadata
++
++
++@pytest.fixture()
++def hook_context():
++    return HookContext(
++        flag_key="my-flag",
++        flag_type=FlagType.BOOLEAN,
++        default_value=False,
++        evaluation_context=EvaluationContext("user-1", {"env": "prod"}),
++        client_metadata=ClientMetadata(domain="my-domain"),
++        provider_metadata=Metadata(name="my-provider"),
++    )
++
++
++def test_before_calls_debug_with_stage(hook_context):
++    mock_logger = MagicMock()
++    hook = LoggingHook(logger=mock_logger)
++    hook.before(hook_context, hints={})
++    mock_logger.debug.assert_called_with(
++        "Flag evaluation %s",
++        {
++            "stage": "before",
++            "flag_key": "my-flag",
++            "default_value": False,
++            "domain": "my-domain",
++            "provider_name": "my-provider",
++        },
++    )
++
++
++def test_after_calls_debug_with_stage(hook_context):
++    mock_logger = MagicMock()
++    hook = LoggingHook(logger=mock_logger)
++    details = FlagEvaluationDetails(
++        flag_key="my-flag",
++        value=True,
++        variant="on",
++        reason="STATIC",
++    )
++    hook.after(hook_context, details, hints={})
++
++    mock_logger.debug.assert_called_with(
++        "Flag evaluation %s",
++        {
++            "stage": "after",
++            "flag_key": "my-flag",
++            "default_value": False,
++            "domain": "my-domain",
++            "provider_name": "my-provider",
++            "reason": "STATIC",
++            "variant": "on",
++            "value": True,
++        },
++    )
++
++
++def test_after_calls_debug_with_evaluation_context(hook_context):
++    mock_logger = MagicMock()
++    hook = LoggingHook(logger=mock_logger, include_evaluation_context=True)
++    details = FlagEvaluationDetails(
++        flag_key="my-flag",
++        value=True,
++        variant="on",
++        reason="STATIC",
++    )
++    hook.after(hook_context, details, hints={})
++
++    mock_logger.debug.assert_called_with(
++        "Flag evaluation %s",
++        {
++            "stage": "after",
++            "flag_key": "my-flag",
++            "default_value": False,
++            "domain": "my-domain",
++            "provider_name": "my-provider",
++            "reason": "STATIC",
++            "variant": "on",
++            "value": True,
++            "evaluation_context": '{"targeting_key": "user-1", "attributes": {"env": "prod"}}',
++        },
++    )
++
++
++def test_error_calls_error_log(hook_context):
++    mock_logger = MagicMock()
++    hook = LoggingHook(logger=mock_logger)
++    exception = Exception("something went wrong")
++    hook.error(hook_context, exception, hints={})
++
++    mock_logger.error.assert_called_with(
++        "Flag evaluation %s",
++        {
++            "stage": "error",
++            "flag_key": "my-flag",
++            "default_value": False,
++            "domain": "my-domain",
++            "provider_name": "my-provider",
++            "error_code": ErrorCode.GENERAL,
++            "error_message": "something went wrong",
++        },
++    )
++
++
++def test_error_extracts_error_code_from_open_feature_error(hook_context):
++    mock_logger = MagicMock()
++    hook = LoggingHook(logger=mock_logger)
++    exception = FlagNotFoundError("flag not found")
++    hook.error(hook_context, exception, hints={})
++
++    mock_logger.error.assert_called_with(
++        "Flag evaluation %s",
++        {
++            "stage": "error",
++            "flag_key": "my-flag",
++            "default_value": False,
++            "domain": "my-domain",
++            "provider_name": "my-provider",
++            "error_code": ErrorCode.FLAG_NOT_FOUND,
++            "error_message": "flag not found",
++        },
++    )
++
++
++def test_build_args_without_metadata():
++    hook = LoggingHook()
++    ctx = HookContext(
++        flag_key="flag",
++        flag_type=FlagType.STRING,
++        default_value="default",
++        evaluation_context=EvaluationContext(None, {}),
++        client_metadata=None,
++        provider_metadata=None,
++    )
++    result = hook._build_args(ctx, "before")
++    assert result == {
++        "flag_key": "flag",
++        "default_value": "default",
++        "domain": None,
++        "provider_name": None,
++        "stage": "before",
++    }
++
++
++def test_build_args_excludes_evaluation_context_by_default(hook_context):
++    hook = LoggingHook()
++    result = hook._build_args(hook_context, "before")
++    assert result == {
++        "flag_key": "my-flag",
++        "default_value": False,
++        "domain": "my-domain",
++        "provider_name": "my-provider",
++        "stage": "before",
++    }
++
++
++def test_build_args_includes_evaluation_context_when_enabled(hook_context):
++    hook = LoggingHook(include_evaluation_context=True)
++    result = hook._build_args(hook_context, "after")
++    assert result == {
++        "flag_key": "my-flag",
++        "default_value": False,
++        "domain": "my-domain",
++        "provider_name": "my-provider",
++        "evaluation_context": '{"targeting_key": "user-1", "attributes": {"env": "prod"}}',
++        "stage": "after",
++    }
++
++
++def test_error_calls_error_log_with_evaluation_context(hook_context):
++    mock_logger = MagicMock()
++    hook = LoggingHook(logger=mock_logger, include_evaluation_context=True)
++    exception = Exception("something went wrong")
++    hook.error(hook_context, exception, hints={})
++
++    mock_logger.error.assert_called_with(
++        "Flag evaluation %s",
++        {
++            "stage": "error",
++            "flag_key": "my-flag",
++            "default_value": False,
++            "domain": "my-domain",
++            "provider_name": "my-provider",
++            "evaluation_context": '{"targeting_key": "user-1", "att
+
+=== SURROUNDING CODE WINDOW (openfeature/hook/logging_hook.py, lines 1-128) ===
+    1 |     1 | import json
+    2 |     2 | import logging
+    3 |     3 | from dataclasses import asdict
+    4 |     4 | 
+    5 |     5 | from openfeature.evaluation_context import EvaluationContext
+    6 |     6 | from openfeature.exception import ErrorCode, OpenFeatureError
+    7 |     7 | from openfeature.flag_evaluation import FlagEvaluationDetails, FlagValueType
+    8 |     8 | from openfeature.hook import Hook, HookContext, HookHints
+    9 |     9 | 
+   10 |    10 | 
+   11 |    11 | class LoggingHook(Hook):
+   12 |    12 |     def __init__(
+   13 |    13 |         self,
+   14 |    14 |         include_evaluation_context: bool = False,
+   15 |    15 |         logger: logging.Logger | None = None,
+   16 |    16 |     ):
+   17 |    17 |         self.logger = logger or logging.getLogger("openfeature")
+   18 |    18 |         self.include_evaluation_context = include_evaluation_context
+   19 |    19 | 
+   20 |    20 |     def _build_args(self, hook_context: HookContext, stage: str) -> dict:
+   21 |    21 |         args = {
+   22 |    22 |             "domain": hook_context.client_metadata.domain
+   23 |    23 |             if hook_context.client_metadata
+   24 |    24 |             else None,
+   25 |    25 |             "provider_name": hook_context.provider_metadata.name
+   26 |    26 |             if hook_context.provider_metadata
+   27 |    27 |             else None,
+   28 |    28 |             "flag_key": hook_context.flag_key,
+   29 |    29 |             "default_value": hook_context.default_value,
+   30 |    30 |             "stage": stage,
+   31 |    31 |         }
+   32 |    32 |         if self.include_evaluation_context:
+   33 |    33 |             args["evaluation_context"] = json.dumps(
+   34 |    34 |                 asdict(hook_context.evaluation_context),
+   35 |    35 |                 default=str,
+   36 |    36 |             )
+   37 |    37 |         return args
+   38 |    38 | 
+   39 |    39 |     def before(
+   40 |    40 |         self, hook_context: HookContext, hints: HookHints
+   41 |    41 |     ) -> EvaluationContext | None:
+   42 |    42 |         args = self._build_args(hook_context, "before")
+   43 |    43 |         self.logger.debug("Flag evaluation %s", args)
+   44 |    44 |         return None
+   45 |    45 | 
+   46 |    46 |     def after(
+   47 |    47 |         self,
+   48 |    48 |         hook_context: HookContext,
+   49 |    49 |         details: FlagEvaluationDetails[FlagValueType],
+   50 |    50 |         hints: HookHints,
+   51 |    51 |     ) -> None:
+   52 |    52 |         args = self._build_args(hook_context, "after")
+   53 |    53 |         args["reason"] = details.reason
+   54 |    54 |         args["variant"] = details.variant
+   55 |    55 |         args["value"] = details.value
+   56 |    56 |         self.logger.debug("Flag evaluation %s", args)
+   57 |    57 | 
+   58 |    58 |     def error(
+   59 |    59 |         self, hook_context: HookContext, exception: Exception, hints: HookHints
+   60 |    60 |     ) -> None:
+   61 |    61 |         args = self._build_args(hook_context, "error")
+   62 |    62 |         if isinstance(exception, OpenFeatureError):
+   63 |    63 |             args["error_code"] = exception.error_code
+   64 |    64 |             args["error_message"] = exception.error_message
+   65 |    65 |         else:
+   66 |    66 |             args["error_code"] = ErrorCode.GENERAL
+   67 |    67 |             args["error_message"] = str(exception)
+   68 |    68 |         self.logger.error("Flag evaluation %s", args)
+   69 | ```
+   70 | 
+
+Return ONLY the JSON verdict object (KEEP or DROP).

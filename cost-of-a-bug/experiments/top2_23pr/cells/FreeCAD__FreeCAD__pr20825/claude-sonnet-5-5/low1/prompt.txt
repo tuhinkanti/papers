@@ -1,0 +1,1813 @@
+# Pull Request Under Review
+- Repository: FreeCAD/FreeCAD
+- Language: C++
+- PR Number: #20825
+- Title: (unavailable)
+- Base Commit: 01241245a1d92a8db69fab0db4c2053b5e1227c1
+- Review Commit: 870d7f5385af5d377994479ce6ad017465bdad3d
+
+## Unified Diff
+```diff
+diff --git a/src/Mod/Material/App/CMakeLists.txt b/src/Mod/Material/App/CMakeLists.txt
+index bc976d72..ce78d35f 100644
+--- a/src/Mod/Material/App/CMakeLists.txt
++++ b/src/Mod/Material/App/CMakeLists.txt
+@@ -24,6 +24,12 @@ include_directories(
+ )
+ link_directories(${YAML_CPP_LIBRARY_DIR})
+ 
++if(BUILD_MATERIAL_EXTERNAL)
++    include_directories(
++        ${CMAKE_SOURCE_DIR}/src/3rdParty/lru-cache/include
++    )
++endif(BUILD_MATERIAL_EXTERNAL)
++
+ set(Materials_LIBS
+     FreeCADApp
+ )
+@@ -139,6 +145,8 @@ if(BUILD_MATERIAL_EXTERNAL)
+     list(APPEND Materials_SRCS
+         ExternalManager.cpp
+         ExternalManager.h
++        ModelManagerExternal.cpp
++        ModelManagerExternal.h
+     )
+ endif(BUILD_MATERIAL_EXTERNAL)
+ 
+diff --git a/src/Mod/Material/App/ExternalManager.cpp b/src/Mod/Material/App/ExternalManager.cpp
+index 22d3920e..595e512e 100644
+--- a/src/Mod/Material/App/ExternalManager.cpp
++++ b/src/Mod/Material/App/ExternalManager.cpp
+@@ -116,7 +116,7 @@ void ExternalManager::instantiate()
+ 
+         Py::Callable managerClass(mod.getAttr(_className));
+         _managerObject = managerClass.apply();
+-        if (_managerObject.hasAttr("APIVersion")) {
++        if (!_managerObject.isNull() && _managerObject.hasAttr("APIVersion")) {
+             _instantiated = true;
+         }
+ 
+diff --git a/src/Mod/Material/App/Library.cpp b/src/Mod/Material/App/Library.cpp
+index 7e873103..c23b8057 100644
+--- a/src/Mod/Material/App/Library.cpp
++++ b/src/Mod/Material/App/Library.cpp
+@@ -34,6 +34,14 @@ using namespace Materials;
+ 
+ TYPESYSTEM_SOURCE(Materials::Library, Base::BaseClass)
+ 
++Library::Library(const Library& other)
++    : _name(other._name)
++    , _directory(other._directory)
++    , _iconPath(other._iconPath)
++    , _readOnly(other._readOnly)
++    , _timestamp(other._timestamp)
++{}
++
+ Library::Library(const QString& libraryName, const QString& icon, bool readOnly)
+     : _name(libraryName)
+     , _iconPath(icon)
+diff --git a/src/Mod/Material/App/Library.h b/src/Mod/Material/App/Library.h
+index 5d773218..ecfc60f5 100644
+--- a/src/Mod/Material/App/Library.h
++++ b/src/Mod/Material/App/Library.h
+@@ -38,6 +38,7 @@ class MaterialsExport Library: public Base::BaseClass
+ 
+ public:
+     Library() = default;
++    Library(const Library &other);
+     Library(const QString& libraryName, const QString& icon, bool readOnly = true);
+     Library(const QString& libraryName,
+             const QString& icon,
+diff --git a/src/Mod/Material/App/MaterialManager.cpp b/src/Mod/Material/App/MaterialManager.cpp
+index eabe92a1..8b37ff8d 100644
+--- a/src/Mod/Material/App/MaterialManager.cpp
++++ b/src/Mod/Material/App/MaterialManager.cpp
+@@ -202,7 +202,7 @@ std::shared_ptr<MaterialLibrary> MaterialManager::getLibrary(const QString& name
+     return _localManager->getLibrary(name);
+ }
+ 
+-void MaterialManager::createLibrary(const QString& libraryName, const QString& icon, bool readOnly)
++void MaterialManager::createLibrary(const QString& /*libraryName*/, const QString& /*icon*/, bool /*readOnly*/)
+ {
+     throw CreationError("Local library requires a path");
+ }
+@@ -244,7 +244,7 @@ MaterialManager::libraryMaterials(const QString& libraryName,
+     return _localManager->libraryMaterials(libraryName, filter, options);
+ }
+ 
+-bool MaterialManager::isLocalLibrary(const QString& libraryName)
++bool MaterialManager::isLocalLibrary(const QString& /*libraryName*/)
+ {
+     return true;
+ }
+diff --git a/src/Mod/Material/App/ModelLibrary.cpp b/src/Mod/Material/App/ModelLibrary.cpp
+index acc118a6..48e75d27 100644
+--- a/src/Mod/Material/App/ModelLibrary.cpp
++++ b/src/Mod/Material/App/ModelLibrary.cpp
+@@ -38,44 +38,32 @@ using namespace Materials;
+ 
+ TYPESYSTEM_SOURCE(Materials::ModelLibrary, Materials::Library)
+ 
++ModelLibrary::ModelLibrary(const Library& other)
++    : Library(other)
++    , _local(false)
++{}
++
+ ModelLibrary::ModelLibrary(const QString& libraryName,
+                            const QString& dir,
+                            const QString& icon,
+                            bool readOnly)
+     : Library(libraryName, dir, icon, readOnly)
+-{
+-    _modelPathMap = std::make_unique<std::map<QString, std::shared_ptr<Model>>>();
+-}
++    , _local(false)
++{}
+ 
+ ModelLibrary::ModelLibrary()
++    : _local(false)
+ {
+-    _modelPathMap = std::make_unique<std::map<QString, std::shared_ptr<Model>>>();
+ }
+ 
+-std::shared_ptr<Model> ModelLibrary::getModelByPath(const QString& path) const
++bool ModelLibrary::isLocal() const
+ {
+-    QString filePath = getRelativePath(path);
+-    try {
+-        std::shared_ptr<Model> model = _modelPathMap->at(filePath);
+-        return model;
+-    }
+-    catch (std::out_of_range&) {
+-        throw ModelNotFound();
+-    }
++    return _local;
+ }
+ 
+-std::shared_ptr<Model> ModelLibrary::addModel(const Model& model, const QString& path)
++void ModelLibrary::setLocal(bool local)
+ {
+-    QString filePath = getRelativePath(path);
+-    QFileInfo info(filePath);
+-    std::shared_ptr<Model> newModel = std::make_shared<Model>(model);
+-    newModel->setLibrary(getptr());
+-    newModel->setDirectory(getLibraryPath(filePath, info.fileName()));
+-    newModel->setFilename(info.fileName());
+-
+-    (*_modelPathMap)[filePath] = newModel;
+-
+-    return newModel;
++    _local = local;
+ }
+ 
+ std::shared_ptr<std::map<QString, std::shared_ptr<ModelTreeNode>>>
+@@ -84,39 +72,92 @@ ModelLibrary::getModelTree(ModelFilter filter) const
+     std::shared_ptr<std::map<QString, std::shared_ptr<ModelTreeNode>>> modelTree =
+         std::make_shared<std::map<QString, std::shared_ptr<ModelTreeNode>>>();
+ 
+-    for (auto& it : *_modelPathMap) {
+-        auto filename = it.first;
+-        auto model = it.second;
++    auto models = ModelManager::getManager().libraryModels(getName());
++    for (auto& it : *models) {
++        auto uuid = std::get<0>(it);
++        auto path = std::get<1>(it);
++        auto filename = std::get<2>(it);
+ 
++        auto model = ModelManager::getManager().getModel(getName(), uuid);
+         if (ModelManager::passFilter(filter, model->getType())) {
+-            QStringList list = filename.split(QStringLiteral("/"));
++            QStringList list = path.split(QStringLiteral("/"));
+ 
+             // Start at the root
+             std::shared_ptr<std::map<QString, std::shared_ptr<ModelTreeNode>>> node = modelTree;
+             for (auto& itp : list) {
+-                if (ModelManager::isModel(itp)) {
++                // Add the folder only if it's not already there
++                if (node->count(itp) == 0) {
++                    auto mapPtr =
++                        std::make_shared<std::map<QString, std::shared_ptr<ModelTreeNode>>>();
+                     std::shared_ptr<ModelTreeNode> child = std::make_shared<ModelTreeNode>();
+-                    child->setUUID(model->getUUID());
+-                    child->setData(model);
++                    child->setFolder(mapPtr);
+                     (*node)[itp] = child;
++                    node = mapPtr;
+                 }
+                 else {
+-                    // Add the folder only if it's not already there
+-                    if (node->count(itp) == 0) {
+-                        auto mapPtr =
+-                            std::make_shared<std::map<QString, std::shared_ptr<ModelTreeNode>>>();
+-                        std::shared_ptr<ModelTreeNode> child = std::make_shared<ModelTreeNode>();
+-                        child->setFolder(mapPtr);
+-                        (*node)[itp] = child;
+-                        node = mapPtr;
+-                    }
+-                    else {
+-                        node = (*node)[itp]->getFolder();
+-                    }
++                    node = (*node)[itp]->getFolder();
+                 }
+             }
++            std::shared_ptr<ModelTreeNode> child = std::make_shared<ModelTreeNode>();
++            child->setUUID(uuid);
++            child->setData(model);
++            (*node)[filename] = child;
+         }
+     }
+ 
+     return modelTree;
+ }
++
++TYPESYSTEM_SOURCE(Materials::ModelLibraryLocal, Materials::ModelLibrary)
++
++ModelLibraryLocal::ModelLibraryLocal(const Library& other)
++    : ModelLibrary(other)
++{
++    setLocal(true);
++
++    _modelPathMap = std::make_unique<std::map<QString, std::shared_ptr<Model>>>();
++}
++
++ModelLibraryLocal::ModelLibraryLocal(const QString& libraryName,
++                                     const QString& dir,
++                                     const QString& icon,
++                                     bool readOnly)
++    : ModelLibrary(libraryName, dir, icon, readOnly)
++{
++    setLocal(true);
++
++    _modelPathMap = std::make_unique<std::map<QString, std::shared_ptr<Model>>>();
++}
++
++ModelLibraryLocal::ModelLibraryLocal()
++{
++    setLocal(true);
++
++    _modelPathMap = std::make_unique<std::map<QString, std::shared_ptr<Model>>>();
++}
++
++std::shared_ptr<Model> ModelLibraryLocal::getModelByPath(const QString& path) const
++{
++    QString filePath = getRelativePath(path);
++    try {
++        std::shared_ptr<Model> model = _modelPathMap->at(filePath);
++        return model;
++    }
++    catch (std::out_of_range&) {
++        throw ModelNotFound();
++    }
++}
++
++std::shared_ptr<Model> ModelLibraryLocal::addModel(const Model& model, const QString& path)
++{
++    QString filePath = getRelativePath(path);
++    QFileInfo info(filePath);
++    std::shared_ptr<Model> newModel = std::make_shared<Model>(model);
++    newModel->setLibrary(getptr());
++    newModel->setDirectory(getLibraryPath(filePath, info.fileName()));
++    newModel->setFilename(info.fileName());
++
++    (*_modelPathMap)[filePath] = newModel;
++
++    return newModel;
++}
+diff --git a/src/Mod/Material/App/ModelLibrary.h b/src/Mod/Material/App/ModelLibrary.h
+index ae31c982..42646230 100644
+--- a/src/Mod/Material/App/ModelLibrary.h
++++ b/src/Mod/Material/App/ModelLibrary.h
+@@ -35,6 +35,7 @@
+ #include "Library.h"
+ #include "MaterialValue.h"
+ #include "Model.h"
++
+ namespace Materials
+ {
+ 
+@@ -45,12 +46,44 @@ class MaterialsExport ModelLibrary: public Library,
+ 
+ public:
+     ModelLibrary();
++    ModelLibrary(const Library& other);
+     ModelLibrary(const QString& libraryName,
+                  const QString& dir,
+                  const QString& icon,
+                  bool readOnly = true);
++    ModelLibrary(const ModelLibrary& other) = delete;
+     ~ModelLibrary() override = default;
+ 
++    bool isLocal() const;
++    void setLocal(bool local);
++
++    std::shared_ptr<std::map<QString, std::shared_ptr<ModelTreeNode>>>
++    getModelTree(ModelFilter filter) const;
++
++    // Use this to get a shared_ptr for *this
++    std::shared_ptr<ModelLibrary> getptr()
++    {
++        return shared_from_this();
++    }
++
++private:
++    bool _local;
++};
++
++class MaterialsExport ModelLibraryLocal: public ModelLibrary
++{
++    TYPESYSTEM_HEADER_WITH_OVERRIDE();
++
++public:
++    ModelLibraryLocal();
++    ModelLibraryLocal(const Library& other);
++    ModelLibraryLocal(const QString& libraryName,
++                 const QString& dir,
++                 const QString& icon,
++                 bool readOnly = true);
++    ModelLibraryLocal(const ModelLibraryLocal& other) = delete;
++    ~ModelLibraryLocal() override = default;
++
+     bool operator==(const ModelLibrary& library) const
+     {
+         return Library::operator==(library);
+@@ -63,16 +96,7 @@ public:
+ 
+     std::shared_ptr<Model> addModel(const Model& model, const QString& path);
+ 
+-    // Use this to get a shared_ptr for *this
+-    std::shared_ptr<ModelLibrary> getptr()
+-    {
+-        return shared_from_this();
+-    }
+-    std::shared_ptr<std::map<QString, std::shared_ptr<ModelTreeNode>>>
+-    getModelTree(ModelFilter filter) const;
+-
+ private:
+-    ModelLibrary(const ModelLibrary&);
+ 
+     std::unique_ptr<std::map<QString, std::shared_ptr<Model>>> _modelPathMap;
+ };
+@@ -80,5 +104,6 @@ private:
+ }  // namespace Materials
+ 
+ Q_DECLARE_METATYPE(std::shared_ptr<Materials::ModelLibrary>)
++Q_DECLARE_METATYPE(std::shared_ptr<Materials::ModelLibraryLocal>)
+ 
+ #endif  // MATERIAL_MODELLIBRARY_H
+diff --git a/src/Mod/Material/App/ModelLoader.cpp b/src/Mod/Material/App/ModelLoader.cpp
+index 50e56433..36dd8b1d 100644
+--- a/src/Mod/Material/App/ModelLoader.cpp
++++ b/src/Mod/Material/App/ModelLoader.cpp
+@@ -21,9 +21,9 @@
+ 
+ #include "PreCompiled.h"
+ #ifndef _PreComp_
+-#include <QString>
+ #include <QDirIterator>
+ #include <QFileInfo>
++#include <QString>
+ #endif
+ 
+ #include <App/Application.h>
+@@ -39,7 +39,7 @@
+ 
+ using namespace Materials;
+ 
+-ModelEntry::ModelEntry(const std::shared_ptr<ModelLibrary>& library,
++ModelEntry::ModelEntry(const std::shared_ptr<ModelLibraryLocal>& library,
+                        const QString& baseName,
+                        const QString& modelName,
+                        const QString& dir,
+@@ -58,14 +58,14 @@ std::unique_ptr<std::map<QString, std::shared_ptr<ModelEntry>>> ModelLoader::_mo
+     nullptr;
+ 
+ ModelLoader::ModelLoader(std::shared_ptr<std::map<QString, std::shared_ptr<Model>>> modelMap,
+-                         std::shared_ptr<std::list<std::shared_ptr<ModelLibrary>>> libraryList)
++                         std::shared_ptr<std::list<std::shared_ptr<ModelLibraryLocal>>> libraryList)
+     : _modelMap(modelMap)
+     , _libraryList(libraryList)
+ {
+     loadLibraries();
+ }
+ 
+-void ModelLoader::addLibrary(std::shared_ptr<ModelLibrary> model)
++void ModelLoader::addLibrary(std::shared_ptr<ModelLibraryLocal> model)
+ {
+     _libraryList->push_back(model);
+ }
+@@ -121,7 +121,8 @@ std::shared_ptr<ModelEntry> ModelLoader::getModelFromPath(std::shared_ptr<ModelL
+         throw InvalidModel();
+     }
+ 
+-    std::shared_ptr<ModelEntry> model = std::make_shared<ModelEntry>(library,
++    auto localLibrary = std::static_pointer_cast<ModelLibraryLocal>(library);
++    std::shared_ptr<ModelEntry> model = std::make_shared<ModelEntry>(localLibrary,
+                                                                      QString::fromStdString(base),
+                                                                      QString::fromStdString(name),
+                                                                      path,
+@@ -228,6 +229,9 @@ void ModelLoader::addToTree(std::shared_ptr<ModelEntry> model,
+     exclude.insert(QStringLiteral("Inherits"));
+ 
+     auto yamlModel = model->getModel();
++    if (!model->getLibrary()->isLocal()) {
++        throw InvalidLibrary();
++    }
+     auto library = model->getLibrary();
+     auto base = model->getBase().toStdString();
+     auto name = model->getName();
+@@ -274,8 +278,7 @@ void ModelLoader::addToTree(std::shared_ptr<ModelEntry> model,
+                                    propURL,
+                                    propDescription);
+ 
+-            if (propType == QStringLiteral("2DArray")
+-                || propType == QStringLiteral("3DArray")) {
++            if (propType == QStringLiteral("2DArray") || propType == QStringLiteral("3DArray")) {
+                 // Base::Console().Log("Reading columns\n");
+                 // Read the columns
+                 auto cols = yamlProp["Columns"];
+@@ -312,7 +315,7 @@ void ModelLoader::addToTree(std::shared_ptr<ModelEntry> model,
+     (*_modelMap)[uuid] = library->addModel(finalModel, directory);
+ }
+ 
+-void ModelLoader::loadLibrary(std::shared_ptr<ModelLibrary> library)
++void ModelLoader::loadLibrary(std::shared_ptr<ModelLibraryLocal> library)
+ {
+     if (_modelEntryMap == nullptr) {
+         _modelEntryMap = std::make_unique<std::map<QString, std::shared_ptr<ModelEntry>>>();
+@@ -368,10 +371,9 @@ void ModelLoader::getModelLibraries()
+     if (useBuiltInMaterials) {
+         QString resourceDir = QString::fromStdString(App::Application::getResourceDir()
+                                                      + "/Mod/Material/Resources/Models");
+-        auto libData =
+-            std::make_shared<ModelLibrary>(QStringLiteral("System"),
+-                                           resourceDir,
+-                                           QStringLiteral(":/icons/freecad.svg"));
++        auto libData = std::make_shared<ModelLibraryLocal>(QStringLiteral("System"),
++                                                      resourceDir,
++                                                      QStringLiteral(":/icons/freecad.svg"));
+         _libraryList->push_back(libData);
+     }
+ 
+@@ -387,7 +389,7 @@ void ModelLoader::getModelLibraries()
+             if (modelDir.length() > 0) {
+                 QDir dir(modelDir);
+                 if (dir.exists()) {
+-                    auto libData = std::make_shared<ModelLibrary>(moduleName, modelDir, modelIcon);
++                    auto libData = std::make_shared<ModelLibraryLocal>(moduleName, modelDir, modelIcon);
+                     _libraryList->push_back(libData);
+                 }
+             }
+@@ -400,7 +402,7 @@ void ModelLoader::getModelLibraries()
+         if (!resourceDir.isEmpty()) {
+             QDir materialDir(resourceDir);
+             if (materialDir.exists()) {
+-                auto libData = std::make_shared<ModelLibrary>(
++                auto libData = std::make_shared<ModelLibraryLocal>(
+                     QStringLiteral("User"),
+                     resourceDir,
+                     QStringLiteral(":/icons/preferences-general.svg"));
+@@ -414,10 +416,9 @@ void ModelLoader::getModelLibraries()
+         if (!resourceDir.isEmpty()) {
+             QDir materialDir(resourceDir);
+             if (materialDir.exists()) {
+-                auto libData =
+-                    std::make_shared<ModelLibrary>(QStringLiteral("Custom"),
+-                                                   resourceDir,
+-                                                   QStringLiteral(":/icons/user.svg"));
++                auto libData = std::make_shared<ModelLibraryLocal>(QStringLiteral("Custom"),
++                                                              resourceDir,
++                                                              QStringLiteral(":/icons/user.svg"));
+                 _libraryList->push_back(libData);
+             }
+         }
+diff --git a/src/Mod/Material/App/ModelLoader.h b/src/Mod/Material/App/ModelLoader.h
+index 34975109..1f6c21c5 100644
+--- a/src/Mod/Material/App/ModelLoader.h
++++ b/src/Mod/Material/App/ModelLoader.h
+@@ -29,6 +29,7 @@
+ #include <yaml-cpp/yaml.h>
+ 
+ #include "Model.h"
++#include "ModelLibrary.h"
+ 
+ namespace Materials
+ {
+@@ -36,7 +37,7 @@ namespace Materials
+ class ModelEntry
+ {
+ public:
+-    ModelEntry(const std::shared_ptr<ModelLibrary>& library,
++    ModelEntry(const std::shared_ptr<ModelLibraryLocal>& library,
+                const QString& baseName,
+                const QString& modelName,
+                const QString& dir,
+@@ -44,7 +45,7 @@ public:
+                const YAML::Node& modelData);
+     virtual ~ModelEntry() = default;
+ 
+-    std::shared_ptr<ModelLibrary> getLibrary() const
++    std::shared_ptr<ModelLibraryLocal> getLibrary() const
+     {
+         return _library;
+     }
+@@ -85,7 +86,7 @@ public:
+ private:
+     ModelEntry();
+ 
+-    std::shared_ptr<ModelLibrary> _library;
++    std::shared_ptr<ModelLibraryLocal> _library;
+     QString _base;
+     QString _name;
+     QString _directory;
+@@ -98,7 +99,7 @@ class ModelLoader
+ {
+ public:
+     ModelLoader(std::shared_ptr<std::map<QString, std::shared_ptr<Model>>> modelMap,
+-                std::shared_ptr<std::list<std::shared_ptr<ModelLibrary>>> libraryList);
++                std::shared_ptr<std::list<std::shared_ptr<ModelLibraryLocal>>> libraryList);
+     virtual ~ModelLoader() = default;
+ 
+     static const QString getUUIDFromPath(const QString& path);
+@@ -120,13 +121,13 @@ private:
+                      std::map<std::pair<QString, QString>, QString>* inheritances);
+     std::shared_ptr<ModelEntry> getModelFromPath(std::shared_ptr<ModelLibrary> library,
+                                                  const QString& path) const;
+-    void addLibrary(std::shared_ptr<ModelLibrary> model);
+-    void loadLibrary(std::shared_ptr<ModelLibrary> library);
++    void addLibrary(std::shared_ptr<ModelLibraryLocal> model);
++    void loadLibrary(std::shared_ptr<ModelLibraryLocal> library);
+     void loadLibraries();
+ 
+     static std::unique_ptr<std::map<QString, std::shared_ptr<ModelEntry>>> _modelEntryMap;
+     std::shared_ptr<std::map<QString, std::shared_ptr<Model>>> _modelMap;
+-    std::shared_ptr<std::list<std::shared_ptr<ModelLibrary>>> _libraryList;
++    std::shared_ptr<std::list<std::shared_ptr<ModelLibraryLocal>>> _libraryList;
+ };
+ 
+ }  // namespace Materials
+diff --git a/src/Mod/Material/App/ModelManager.cpp b/src/Mod/Material/App/ModelManager.cpp
+index 40b07783..f0401dff 100644
+--- a/src/Mod/Material/App/ModelManager.cpp
++++ b/src/Mod/Material/App/ModelManager.cpp
+@@ -34,20 +34,34 @@
+ #include "ModelManager.h"
+ 
+ #include "ModelManagerLocal.h"
++#if defined(BUILD_MATERIAL_EXTERNAL)
++#include "ModelManagerExternal.h"
++#endif
+ 
+ using namespace Materials;
+ 
+ TYPESYSTEM_SOURCE(Materials::ModelManager, Base::BaseClass)
+ 
+ QMutex ModelManager::_mutex;
++bool ModelManager::_useExternal = false;
+ ModelManager* ModelManager::_manager = nullptr;
+ std::unique_ptr<ModelManagerLocal> ModelManager::_localManager;
++#if defined(BUILD_MATERIAL_EXTERNAL)
++std::unique_ptr<ModelManagerExternal> ModelManager::_externalManager;
++#endif
+ 
+ ModelManager::ModelManager()
+-{}
++{
++    _hGrp = App::GetApplication().GetParameterGroupByPath(
++        "User parameter:BaseApp/Preferences/Mod/Material/ExternalInterface");
++    _useExternal = _hGrp->GetBool("UseExternal", false);
++    _hGrp->Attach(this);
++}
+ 
+ ModelManager::~ModelManager()
+-{}
++{
++    _hGrp->Detach(this);
++}
+ 
+ ModelManager& ModelManager::getManager()
+ {
+@@ -69,6 +83,22 @@ void ModelManager::initManagers()
+     if (!_localManager) {
+         _localManager = std::make_unique<ModelManagerLocal>();
+     }
++
++#if defined(BUILD_MATERIAL_EXTERNAL)
++    if (!_externalManager) {
++        _externalManager = std::make_unique<ModelManagerExternal>();
++    }
++#endif
++}
++
++void ModelManager::OnChange(ParameterGrp::SubjectType& rCaller, ParameterGrp::MessageType Reason)
++{
++    const ParameterGrp& rGrp = static_cast<ParameterGrp&>(rCaller);
++    if (strcmp(Reason, "UseExternal") == 0) {
++        Base::Console().Log("Use external changed\n");
++        _useExternal = rGrp.GetBool("UseExternal", false);
++        // _dbManager->refresh();
++    }
+ }
+ 
+ bool ModelManager::isModel(const QString& file)
+@@ -79,6 +109,11 @@ bool ModelManager::isModel(const QString& file)
+ void ModelManager::cleanup()
+ {
+     return ModelManagerLocal::cleanup();
++#if defined(BUILD_MATERIAL_EXTERNAL)
++    if (_externalManager) {
++        _externalManager->cleanup();
++    }
++#endif
+ }
+ 
+ void ModelManager::refresh()
+@@ -86,9 +121,36 @@ void ModelManager::refresh()
+     _localManager->refresh();
+ }
+ 
++//=====
++//
++// Library management
++//
++//=====
++
+ std::shared_ptr<std::list<std::shared_ptr<ModelLibrary>>> ModelManager::getLibraries()
+ {
+-    return _localManager->getLibraries();
++    // External libraries take precedence over local libraries
++    auto libMap = std::map<QString, std::shared_ptr<ModelLibrary>>();
++#if defined(BUILD_MATERIAL_EXTERNAL)
++    if (_useExternal) {
++        auto remoteLibraries = _externalManager->getLibraries();
++        for (auto& remote : *remoteLibraries) {
++            libMap.try_emplace(remote->getName(), remote);
++        }
++    }
++#endif
++    auto localLibraries = _localManager->getLibraries();
++    for (auto& local : *localLibraries) {
++        libMap.try_emplace(local->getName(), local);
++    }
++
++    // Consolidate into a single list
++    auto libraries = std::make_shared<std::list<std::shared_ptr<ModelLibrary>>>();
++    for (auto libEntry : libMap) {
++        libraries->push_back(libEntry.second);
++    }
++
++    return libraries;
+ }
+ 
+ std::shared_ptr<std::list<std::shared_ptr<ModelLibrary>>> ModelManager::getLocalLibraries()
+@@ -97,7 +159,24 @@ std::shared_ptr<std::list<std::shared_ptr<ModelLibrary>>> ModelManager::getLocal
+ }
+ 
+ void ModelManager::createLibrary(const QString& libraryName, const QString& icon, bool readOnly)
+-{}
++{
++#if defined(BUILD_MATERIAL_EXTERNAL)
++    _externalManager->createLibrary(libraryName, icon, readOnly);
++#endif
++}
++
++std::shared_ptr<ModelLibrary> ModelManager::getLibrary(const QString& name) const
++{
++#if defined(BUILD_MATERIAL_EXTERNAL)
++    if (_useExternal) {
++        auto library = _externalManager->getLibrary(name);
++        if (library) {
++            return library;
++        }
++    }
++#endif
++    return _localManager->getLibrary(name);
++}
+ 
+ void ModelManager::createLocalLibrary(const QString& libraryName,
+                                       const QString& directory,
+@@ -125,17 +204,64 @@ void ModelManager::removeLibrary(const QString& libraryName)
+ std::shared_ptr<std::vector<std::tuple<QString, QString, QString>>>
+ ModelManager::libraryModels(const QString& libraryName)
+ {
++#if defined(BUILD_MATERIAL_EXTERNAL)
++    if (_useExternal) {
++        try {
++            auto models = _externalManager->libraryModels(libraryName);
++            if (models) {
++                return models;
++            }
++        }
++        catch (const LibraryNotFound& e) {
++        }
++        catch (const InvalidModel& e) {
++        }
++    }
++#endif
+     return _localManager->libraryModels(libraryName);
+ }
+ 
+ bool ModelManager::isLocalLibrary(const QString& libraryName)
+ {
++#if defined(BUILD_MATERIAL_EXTERNAL)
++    if (_useExternal) {
++        try {
++            auto lib = _externalManager->getLibrary(libraryName);
++            if (lib) {
++                return false;
++            }
++        }
++        catch (const LibraryNotFound& e) {
++        }
++    }
++#endif
+     return true;
+ }
+ 
++//=====
++//
++// Model management
++//
++//=====
++
+ std::shared_ptr<std::map<QString, std::shared_ptr<Model>>> ModelManager::getModels()
+ {
+-    return _localManager->getModels();
++    // External libraries take precedence over local libraries
++    auto modelMap = std::make_shared<std::map<QString, std::shared_ptr<Model>>>();
++#if defined(BUILD_MATERIAL_EXTERNAL)
++    if (_useExternal) {
++        auto remoteModels = _externalManager->getModels();
++        for (auto& remote : *remoteModels) {
++            modelMap->try_emplace(remote.first, remote.second);
++        }
++    }
++#endif
++    auto localModels = _localManager->getModels();
++    for (auto& local : *localModels) {
++        modelMap->try_emplace(local.first, local.second);
++    }
++
++    return modelMap;
+ }
+ 
+ std::shared_ptr<std::map<QString, std::shared_ptr<Model>>> ModelManager::getLocalModels()
+@@ -143,8 +269,23 @@ std::shared_ptr<std::map<QString, std::shared_ptr<Model>>> ModelManager::getLoca
+     return _localManager->getModels();
+ }
+ 
++std::shared_ptr<Model> ModelManager::getModel(const QString& /*libraryName*/, const QString& uuid) const
++{
++    // TODO: Search a specific library
++    return getModel(uuid);
++}
++
+ std::shared_ptr<Model> ModelManager::getModel(const QString& uuid) const
+ {
++#if defined(BUILD_MATERIAL_EXTERNAL)
++    if (_useExternal) {
++        auto model = _externalManager->getModel(uuid);
++        if (model) {
++            return model;
++        }
++    }
++#endif
++    // We really want to return the local model if not found, such as for User folder models
+     return _localManager->getModel(uuid);
+ }
+ 
+@@ -158,11 +299,6 @@ std::shared_ptr<Model> ModelManager::getModelByPath(const QString& path, const Q
+     return _localManager->getModelByPath(path, lib);
+ }
+ 
+-std::shared_ptr<ModelLibrary> ModelManager::getLibrary(const QString& name) const
+-{
+-    return _localManager->getLibrary(name);
+-}
+-
+ bool ModelManager::passFilter(ModelFilter filter, Model::ModelType modelType)
+ {
+     switch (filter) {
+@@ -178,3 +314,51 @@ bool ModelManager::passFilter(ModelFilter filter, Model::ModelType modelType)
+ 
+     return false;
+ }
++
++#if defined(BUILD_MATERIAL_EXTERNAL)
++void ModelManager::migrateToExternal(const std::shared_ptr<Materials::ModelLibrary>& library)
++{
++    _externalManager->createLibrary(library->getName(),
++                                    library->getIconPath(),
++                                    library->isReadOnly());
++
++    auto models = _localManager->libraryModels(library->getName());
++    for (auto& tuple : *models) {
++        auto uuid = std::get<0>(tuple);
++        auto path = std::get<1>(tuple);
++        auto name = std::get<2>(tuple);
++        Base::Console().Log("\t('%s', '%s', '%s')\n",
++                            uuid.toStdString().c_str(),
++                            path.toStdString().c_str(),
++                            name.toStdString().c_str());
++
++        auto model = _localManager->getModel(uuid);
++        _externalManager->migrateModel(library->getName(), path, model);
++    }
++}
++
++void ModelManager::validateMigration(const std::shared_ptr<Materials::ModelLibrary>& library)
++{
++    auto models = _localManager->libraryModels(library->getName());
++    for (auto& tuple : *models) {
++        auto uuid = std::get<0>(tuple);
++        auto path = std::get<1>(tuple);
++        auto name = std::get<2>(tuple);
++        Base::Console().Log("\t('%s', '%s', '%s')\n",
++                            uuid.toStdString().c_str(),
++                            path.toStdString().c_str(),
++                            name.toStdString().c_str());
++
++        auto model = _localManager->getModel(uuid);
++        auto externalModel = _externalManager->getModel(uuid);
++        model->validate(externalModel);
++    }
++}
++
++// Cache stats
++double ModelManager::modelHitRate()
++{
++    initManagers();
++    return _externalManager->modelHitRate();
++}
++#endif
+diff --git a/src/Mod/Material/App/ModelManager.h b/src/Mod/Material/App/ModelManager.h
+index 958f0f5f..d5853cba 100644
+--- a/src/Mod/Material/App/ModelManager.h
++++ b/src/Mod/Material/App/ModelManager.h
+@@ -39,7 +39,7 @@ namespace Materials
+ class ModelManagerLocal;
+ class ModelManagerExternal;
+ 
+-class MaterialsExport ModelManager: public Base::BaseClass
++class MaterialsExport ModelManager: public Base::BaseClass, ParameterGrp::ObserverType
+ {
+     TYPESYSTEM_HEADER_WITH_OVERRIDE();
+ 
+@@ -51,8 +51,10 @@ public:
+     static void cleanup();
+     void refresh();
+ 
++    // Library management
+     std::shared_ptr<std::list<std::shared_ptr<ModelLibrary>>> getLibraries();
+     std::shared_ptr<std::list<std::shared_ptr<ModelLibrary>>> getLocalLibraries();
++    std::shared_ptr<ModelLibrary> getLibrary(const QString& name) const;
+     void createLibrary(const QString& libraryName, const QString& icon, bool readOnly = true);
+     void createLocalLibrary(const QString& libraryName,
+                        const QString& directory,
+@@ -65,28 +67,50 @@ public:
+     libraryModels(const QString& libraryName);
+     bool isLocalLibrary(const QString& libraryName);
+ 
+-    std::shared_ptr<std::map<QString, std::shared_ptr<Model>>> getModels();
+-    std::shared_ptr<std::map<QString, std::shared_ptr<Model>>> getLocalModels();
++    // Folder management
++
++    // Tree management
+     std::shared_ptr<std::map<QString, std::shared_ptr<ModelTreeNode>>>
+     getModelTree(std::shared_ptr<ModelLibrary> library, ModelFilter filter = ModelFilter_None) const
+     {
+         return library->getModelTree(filter);
+     }
++
++    // Model management
++    std::shared_ptr<std::map<QString, std::shared_ptr<Model>>> getModels();
++    std::shared_ptr<std::map<QString, std::shared_ptr<Model>>> getLocalModels();
+     std::shared_ptr<Model> getModel(const QString& uuid) const;
++    std::shared_ptr<Model> getModel(const QString& libraryName, const QString& uuid) const;
+     std::shared_ptr<Model> getModelByPath(const QString& path) const;
+     std::shared_ptr<Model> getModelByPath(const QString& path, const QString& lib) const;
+-    std::shared_ptr<ModelLibrary> getLibrary(const QString& name) const;
+ 
+     static bool isModel(const QString& file);
+     static bool passFilter(ModelFilter filter, Model::ModelType modelType);
+ 
++    /// Observer message from the ParameterGrp
++    void OnChange(ParameterGrp::SubjectType& rCaller, ParameterGrp::MessageType Reason) override;
++
++#if defined(BUILD_MATERIAL_EXTERNAL)
++    void migrateToExternal(const std::shared_ptr<Materials::ModelLibrary>& library);
++    void validateMigration(const std::shared_ptr<Materials::ModelLibrary>& library);
++
++    // Cache functions
++    static double modelHitRate();
++#endif
++
+ private:
+     ModelManager();
+     static void initManagers();
+ 
+     static ModelManager* _manager;
+     static std::unique_ptr<ModelManagerLocal> _localManager;
++#if defined(BUILD_MATERIAL_EXTERNAL)
++    static std::unique_ptr<ModelManagerExternal> _externalManager;
++#endif
+     static QMutex _mutex;
++    static bool _useExternal;
++
++    ParameterGrp::handle _hGrp;
+ };
+ 
+ }  // namespace Materials
+diff --git a/src/Mod/Material/App/ModelManagerExternal.cpp b/src/Mod/Material/App/ModelManagerExternal.cpp
+new file mode 100644
+index 00000000..44b68adf
+--- /dev/null
++++ b/src/Mod/Material/App/ModelManagerExternal.cpp
+@@ -0,0 +1,187 @@
++/***************************************************************************
++ *   Copyright (c) 2024 David Carter <dcarter@david.carter.ca>             *
++ *                                                                         *
++ *   This file is part of FreeCAD.                                         *
++ *                                                                         *
++ *   FreeCAD is free software: you can redistribute it and/or modify it    *
++ *   under the terms of the GNU Lesser General Public License as           *
++ *   published by the Free Software Foundation, either version 2.1 of the  *
++ *   License, or (at your option) any later version.                       *
++ *                                                                         *
++ *   FreeCAD is distributed in the hope that it will be useful, but        *
++ *   WITHOUT ANY WARRANTY; without even the implied warranty of            *
++ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU      *
++ *   Lesser General Public License for more details.                       *
++ *                                                                         *
++ *   You should have received a copy of the GNU Lesser General Public      *
++ *   License along with FreeCAD. If not, see                               *
++ *   <https://www.gnu.org/licenses/>.                                      *
++ *                                                                         *
++ **************************************************************************/
++
++#include "PreCompiled.h"
++#ifndef _PreComp_
++#endif
++
++#include <QMutexLocker>
++
++#include <App/Application.h>
++
++#include "Model.h"
++#include "ModelLoader.h"
++#include "ModelManagerExternal.h"
++#include "ExternalManager.h"
++
++using namespace Materials;
++
++QMutex ModelManagerExternal::_mutex;
++LRU::Cache<std::string, std::shared_ptr<Model>> ModelManagerExternal::_cache(DEFAULT_CACHE_SIZE);
++
++TYPESYSTEM_SOURCE(Materials::ModelManagerExternal, Base::BaseClass)
++
++ModelManagerExternal::ModelManagerExternal()
++{
++    initCache();
++}
++
++void ModelManagerExternal::initCache()
++{
++    QMutexLocker locker(&_mutex);
++
++    ParameterGrp::handle hGrp = App::GetApplication().GetParameterGroupByPath(
++        "User parameter:BaseApp/Preferences/Mod/Material/ExternalInterface");
++    auto cacheSize = hGrp->GetInt("ModelCacheSize", DEFAULT_CACHE_SIZE);
++    _cache.capacity(cacheSize);
++
++    _cache.monitor();
++}
++
++void ModelManagerExternal::cleanup()
++{
++}
++
++void ModelManagerExternal::refresh()
++{
++    resetCache();
++}
++
++//=====
++//
++// Library management
++//
++//=====
++
++std::shared_ptr<std::list<std::shared_ptr<ModelLibrary>>> ModelManagerExternal::getLibraries()
++{
++    auto libraryList = std::make_shared<std::list<std::shared_ptr<ModelLibrary>>>();
++    try {
++        auto externalLibraries = ExternalManager::getManager()->libraries();
++        for (auto& entry : *externalLibraries) {
++            auto library = std::make_shared<ModelLibrary>(*entry);
++            libraryList->push_back(library);
++        }
++    }
++    catch (const LibraryNotFound& e) {
++    }
++    catch (const ConnectionError& e) {
++    }
++
++    return libraryList;
++}
++
++std::shared_ptr<ModelLibrary> ModelManagerExternal::getLibrary(const QString& name) const
++{
++    try {
++        auto lib = ExternalManager::getManager()->getLibrary(name);
++        auto library = std::make_shared<ModelLibrary>(*lib);
++        return library;
++    }
++    catch (const LibraryNotFound& e) {
++        throw LibraryNotFound(e);
++    }
++    catch (const ConnectionError& e) {
++        throw LibraryNotFound(e.what());
++    }
++}
++
++void ModelManagerExternal::createLibrary(const QString& libraryName,
++                                      const QString& icon,
++                                      bool readOnly)
++{
++    ExternalManager::getManager()->createLibrary(libraryName, icon, readOnly);
++}
++
++std::shared_ptr<std::vector<std::tuple<QString, QString, QString>>>
++ModelManagerExternal::libraryModels(const QString& libraryName)
++{
++    return ExternalManager::getManager()->libraryModels(libraryName);
++}
++
++//=====
++//
++// Model management
++//
++//=====
++
++std::shared_ptr<Model> ModelManagerExternal::getModel(const QString& uuid)
++{
++    if (_cache.contains(uuid.toStdString())) {
++        return _cache.lookup(uuid.toStdString());
++    }
++    try
++    {
++        auto model = ExternalManager::getManager()->getModel(uuid);
++        _cache.emplace(uuid.toStdString(), model);
++        return model;
++    }
++    catch (const ModelNotFound& e) {
++        _cache.emplace(uuid.toStdString(), nullptr);
++        return nullptr;
++    }
++    catch (const ConnectionError& e) {
++        _cache.emplace(uuid.toStdString(), nullptr);
++        return nullptr;
++    }
++}
++
++std::shared_ptr<std::map<QString, std::shared_ptr<Model>>> ModelManagerExternal::getModels()
++{
++    // TODO: Implement an external call
++    return std::make_shared<std::map<QString, std::shared_ptr<Model>>>();
++}
++
++void ModelManagerExternal::addModel(const QString& libraryName,
++                                    const QString& path,
++                                    const std::shared_ptr<Model>& model)
++{
++    _cache.erase(model->getUUID().toStdString());
++    ExternalManager::getManager()->addModel(libraryName, path, model);
++}
++
++void ModelManagerExternal::migrateModel(const QString& libraryName,
++                                    const QString& path,
++                                    const std::shared_ptr<Model>& model)
++{
++    _cache.erase(model->getUUID().toStdString());
++    ExternalManager::getManager()->migrateModel(libraryName, path, model);
++}
++
++//=====
++//
++// Cache management
++//
++//=====
++
++void ModelManagerExternal::resetCache()
++{
++    _cache.clear();
++}
++
++double ModelManagerExternal::modelHitRate()
++{
++    auto hitRate = _cache.stats().hit_rate();
++    if (std::isnan(hitRate)) {
++        return 0;
++    }
++    return hitRate;
++}
+diff --git a/src/Mod/Material/App/ModelManagerExternal.h b/src/Mod/Material/App/ModelManagerExternal.h
+new file mode 100644
+index 00000000..e99a7d9c
+--- /dev/null
++++ b/src/Mod/Material/App/ModelManagerExternal.h
+@@ -0,0 +1,86 @@
++/***************************************************************************
++ *   Copyright (c) 2024 David Carter <dcarter@david.carter.ca>             *
++ *                                                                         *
++ *   This file is part of FreeCAD.                                         *
++ *                                                                         *
++ *   FreeCAD is free software: you can redistribute it and/or modify it    *
++ *   under the terms of the GNU Lesser General Public License as           *
++ *   published by the Free Software Foundation, either version 2.1 of the  *
++ *   License, or (at your option) any later version.                       *
++ *                                                                         *
++ *   FreeCAD is distributed in the hope that it will be useful, but        *
++ *   WITHOUT ANY WARRANTY; without even the implied warranty of            *
++ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU      *
++ *   Lesser General Public License for more details.                       *
++ *                                                                         *
++ *   You should have received a copy of the GNU Lesser General Public      *
++ *   License along with FreeCAD. If not, see                               *
++ *   <https://www.gnu.org/licenses/>.                                      *
++ *                                                                         *
++ **************************************************************************/
++
++#ifndef MATERIAL_MODELMANAGEREXTERNAL_H
++#define MATERIAL_MODELMANAGEREXTERNAL_H
++
++#include <memory>
++#include <lru/lru.hpp>
++
++#include <Mod/Material/MaterialGlobal.h>
++
++#include <QMutex>
++
++#include "Exceptions.h"
++#include "FolderTree.h"
++#include "Model.h"
++#include "ModelLibrary.h"
++
++namespace Materials
++{
++
++class MaterialsExport ModelManagerExternal: public Base::BaseClass
++{
++    TYPESYSTEM_HEADER_WITH_OVERRIDE();
++
++public:
++    ModelManagerExternal();
++    ~ModelManagerExternal() override = default;
++
++    static void cleanup();
++    void refresh();
++
++    static const int DEFAULT_CACHE_SIZE = 100;
++
++    // Library management
++    std::shared_ptr<std::list<std::shared_ptr<ModelLibrary>>> getLibraries();
++    std::shared_ptr<ModelLibrary> getLibrary(const QString& name) const;
++    void createLibrary(const QString& libraryName,
++                       const QString& icon,
++                       bool readOnly = true);
++    std::shared_ptr<std::vector<std::tuple<QString, QString, QString>>>
++    libraryModels(const QString& libraryName);
++
++    // Model management
++    std::shared_ptr<Model> getModel(const QString& uuid);
++    std::shared_ptr<std::map<QString, std::shared_ptr<Model>>> getModels();
++    void
++    addModel(const QString& libraryName, const QString& path, const std::shared_ptr<Model>& model);
++    void
++    migrateModel(const QString& libraryName, const QString& path, const std::shared_ptr<Model>& model);
++
++    // Cache functions
++    void resetCache();
++    double modelHitRate();
++
++private:
++    static void initCache();
++
++    static QMutex _mutex;
++
++    // Older platforms (Ubuntu 20.04) can't use QString as the index
++    // due to a lack of a move constructor
++    static LRU::Cache<std::string, std::shared_ptr<Model>> _cache;
++};
++
++}  // namespace Materials
++
++#endif  // MATERIAL_MODELMANAGEREXTERNAL_H
+\ No newline at end of file
+diff --git a/src/Mod/Material/App/ModelManagerLocal.cpp b/src/Mod/Material/App/ModelManagerLocal.cpp
+index 798736c4..cbb4178d 100644
+--- a/src/Mod/Material/App/ModelManagerLocal.cpp
++++ b/src/Mod/Material/App/ModelManagerLocal.cpp
+@@ -34,7 +34,7 @@
+ 
+ using namespace Materials;
+ 
+-std::shared_ptr<std::list<std::shared_ptr<ModelLibrary>>> ModelManagerLocal::_libraryList = nullptr;
++std::shared_ptr<std::list<std::shared_ptr<ModelLibraryLocal>>> ModelManagerLocal::_libraryList = nullptr;
+ std::shared_ptr<std::map<QString, std::shared_ptr<Model>>> ModelManagerLocal::_modelMap = nullptr;
+ QMutex ModelManagerLocal::_mutex;
+ 
+@@ -53,7 +53,7 @@ void ModelManagerLocal::initLibraries()
+     if (_modelMap == nullptr) {
+         _modelMap = std::make_shared<std::map<QString, std::shared_ptr<Model>>>();
+         if (_libraryList == nullptr) {
+-            _libraryList = std::make_shared<std::list<std::shared_ptr<ModelLibrary>>>();
++            _libraryList = std::make_shared<std::list<std::shared_ptr<ModelLibraryLocal>>>();
+         }
+ 
+         // Load the libraries
+@@ -98,7 +98,8 @@ void ModelManagerLocal::refresh()
+ 
+ std::shared_ptr<std::list<std::shared_ptr<ModelLibrary>>> ModelManagerLocal::getLibraries()
+ {
+-    return _libraryList;
++    return reinterpret_cast<std::shared_ptr<std::list<std::shared_ptr<ModelLibrary>>>&>(
++        _libraryList);
+ }
+ 
+ void ModelManagerLocal::createLibrary(const QString& libraryName,
+@@ -113,10 +114,8 @@ void ModelManagerLocal::createLibrary(const QString& libraryName,
+         }
+     }
+ 
+-    auto modelLibrary = std::make_shared<ModelLibrary>(libraryName, directory, icon, readOnly);
++    auto modelLibrary = std::make_shared<ModelLibraryLocal>(libraryName, directory, icon, readOnly);
+     _libraryList->push_back(modelLibrary);
+-
+-    // This needs to be persisted somehow
+ }
+ 
+ void ModelManagerLocal::renameLibrary(const QString& libraryName, const QString& newName)
+@@ -192,19 +191,27 @@ std::shared_ptr<Model> ModelManagerLocal::getModelByPath(const QString& path) co
+     QString cleanPath = QDir::cleanPath(path);
+ 
+     for (auto& library : *_libraryList) {
+-        if (cleanPath.startsWith(library->getDirectory())) {
+-            return library->getModelByPath(cleanPath);
++        if (library->isLocal()) {
++            auto localLibrary = std::static_pointer_cast<Materials::ModelLibraryLocal> (library);
++            if (cleanPath.startsWith(localLibrary->getDirectory())) {
++                return localLibrary->getModelByPath(cleanPath);
++            }
+         }
+     }
+ 
+-    throw MaterialNotFound();
++    throw ModelNotFound();
+ }
+ 
+ std::shared_ptr<Model> ModelManagerLocal::getModelByPath(const QString& path,
+                                                          const QString& lib) const
+ {
+     auto library = getLibrary(lib);        // May throw LibraryNotFound
+-    return library->getModelByPath(path);  // May throw ModelNotFound
++    if (library->isLocal()) {
++        auto localLibrary = std::static_pointer_cast<Materials::ModelLibraryLocal>(library);
++        return localLibrary->getModelByPath(path);  // May throw ModelNotFound
++    }
++
++    throw ModelNotFound();
+ }
+ 
+ std::shared_ptr<ModelLibrary> ModelManagerLocal::getLibrary(const QString& name) const
+diff --git a/src/Mod/Material/App/ModelManagerLocal.h b/src/Mod/Material/App/ModelManagerLocal.h
+index 535a3428..824110ec 100644
+--- a/src/Mod/Material/App/ModelManagerLocal.h
++++ b/src/Mod/Material/App/ModelManagerLocal.h
+@@ -77,7 +77,7 @@ public:
+ private:
+     static void initLibraries();
+ 
+-    static std::shared_ptr<std::list<std::shared_ptr<ModelLibrary>>> _libraryList;
++    static std::shared_ptr<std::list<std::shared_ptr<ModelLibraryLocal>>> _libraryList;
+     static std::shared_ptr<std::map<QString, std::shared_ptr<Model>>> _modelMap;
+     static QMutex _mutex;
+ };
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `src/Mod/Material/App/CMakeLists.txt` (at 870d7f5385af)
+```
+    1 | if(MSVC)
+    2 |     add_definitions(-DFCAppMaterial -DHAVE_ACOSH -DHAVE_ASINH -DHAVE_ATANH)
+    3 | else(MSVC)
+    4 |     add_definitions(-DHAVE_LIMITS_H -DHAVE_CONFIG_H)
+    5 | endif(MSVC)
+    6 | 
+    7 | add_definitions(-DYAML_CPP_STATIC_DEFINE)
+    8 | 
+    9 | if(BUILD_MATERIAL_EXTERNAL)
+   10 |     add_definitions(-DBUILD_MATERIAL_EXTERNAL)
+   11 | endif(BUILD_MATERIAL_EXTERNAL)
+   12 | 
+   13 | include_directories(
+   14 |     ${CMAKE_BINARY_DIR}
+   15 |     ${CMAKE_BINARY_DIR}/src
+   16 |     ${CMAKE_SOURCE_DIR}/src
+   17 |     ${CMAKE_CURRENT_BINARY_DIR}
+   18 |     ${CMAKE_CURRENT_SOURCE_DIR}
+   19 | )
+   20 | 
+   21 | include_directories(
+   22 |     SYSTEM
+   23 |     ${YAML_CPP_INCLUDE_DIR}
+   24 | )
+   25 | link_directories(${YAML_CPP_LIBRARY_DIR})
+   26 | 
+   27 | if(BUILD_MATERIAL_EXTERNAL)
+   28 |     include_directories(
+   29 |         ${CMAKE_SOURCE_DIR}/src/3rdParty/lru-cache/include
+   30 |     )
+   31 | endif(BUILD_MATERIAL_EXTERNAL)
+   32 | 
+   33 | set(Materials_LIBS
+   34 |     FreeCADApp
+   35 | )
+   36 | 
+   37 | include_directories(
+   38 |     SYSTEM
+   39 |     ${QtConcurrent_INCLUDE_DIRS}
+   40 | )
+   41 | list(APPEND Materials_LIBS
+   42 |     ${QtConcurrent_LIBRARIES}
+   43 | )
+   44 | 
+   45 | if(yaml-cpp_VERSION VERSION_LESS 0.8.0)
+   46 |     list(APPEND Materials_LIBS
+   47 |         ${YAML_CPP_LIBRARIES}
+   48 |     )
+   49 | else()
+   50 |     list(APPEND Materials_LIBS
+   51 |         yaml-cpp::yaml-cpp
+   52 |     )
+   53 | endif()
+   54 | 
+   55 | generate_from_py(Array2D)
+   56 | generate_from_py(Array3D)
+   57 | generate_from_py(MaterialFilter)
+   58 | generate_from_py(MaterialFilterOptions)
+   59 | generate_from_py(MaterialLibrary)
+   60 | generate_from_py(MaterialManager)
+   61 | generate_from_py(Material)
+   62 | generate_from_py(ModelManager)
+   63 | generate_from_py(ModelProperty)
+   64 | generate_from_py(MaterialProperty)
+   65 | generate_from_py(Model)
+   66 | generate_from_py(UUIDs)
+   67 | 
+   68 | SET(MaterialsAPI_Files
+   69 |     MaterialAPI/__init__.py
+   70 |     MaterialAPI/MaterialManagerExternal.py
+   71 | )
+   72 | 
+   73 | SET(Python_SRCS
+   74 |     Exceptions.h
+   75 |     Array2D.pyi
+   76 |     Array2DPyImp.cpp
+   77 |     Array3D.pyi
+   78 |     Array3DPyImp.cpp
+   79 |     MaterialFilterOptions.pyi
+   80 |     MaterialFilterOptionsPyImp.cpp
+   81 |     MaterialFilter.pyi
+   82 |     MaterialFilterPyImp.cpp
+   83 |     MaterialLibrary.pyi
+   84 |     MaterialLibraryPyImp.cpp
+   85 |     MaterialManager.pyi
+   86 |     MaterialManagerPyImp.cpp
+   87 |     MaterialProperty.pyi
+   88 |     MaterialPropertyPyImp.cpp
+   89 |     Material.pyi
+   90 |     MaterialPyImp.cpp
+   91 |     ModelManager.pyi
+   92 |     ModelManagerPyImp.cpp
+   93 |     ModelProperty.pyi
+   94 |     ModelPropertyPyImp.cpp
+   95 |     Model.pyi
+   96 |     ModelPyImp.cpp
+   97 |     UUIDs.pyi
+   98 |     UUIDsPyImp.cpp
+   99 | )
+  100 | SOURCE_GROUP("Python" FILES ${Python_SRCS})
+  101 | 
+  102 | SET(Materials_SRCS
+  103 |     ${Python_SRCS}
+  104 |     AppMaterial.cpp
+  105 |     FolderTree.h
+  106 |     Library.cpp
+  107 |     Library.h
+  108 |     MaterialConfigLoader.cpp
+  109 |     MaterialConfigLoader.h
+  110 |     MaterialFilter.cpp
+  111 |     MaterialFilter.h
+  112 |     MaterialLibrary.cpp
+  113 |     MaterialLibrary.h
+  114 |     MaterialLoader.cpp
+  115 |     MaterialLoader.h
+  116 |     MaterialManager.cpp
+  117 |     MaterialManager.h
+  118 |     MaterialManagerLocal.cpp
+  119 |     MaterialManagerLocal.h
+  120 |     Materials.cpp
+  121 |     Materials.h
+  122 |     MaterialValue.cpp
+  123 |     MaterialValue.h
+  124 |     Model.cpp
+  125 |     Model.h
+  126 |     ModelLibrary.cpp
+  127 |     ModelLibrary.h
+  128 |     ModelLoader.cpp
+  129 |     ModelLoader.h
+  130 |     ModelManager.cpp
+  131 |     ModelManager.h
+  132 |     ModelManagerLocal.cpp
+  133 |     ModelManagerLocal.h
+  134 |     ModelUuids.cpp
+  135 |     ModelUuids.h
+  136 |     PreCompiled.cpp
+  137 |     PreCompiled.h
+  138 |     PropertyMaterial.cpp
+  139 |     PropertyMaterial.h
+  140 |     PyVariants.cpp
+  141 |     PyVariants.h
+  142 |     trim.h
+  143 | )
+  144 | if(BUILD_MATERIAL_EXTERNAL)
+  145 |     list(APPEND Materials_SRCS
+  146 |         ExternalManager.cpp
+  147 |         ExternalManager.h
+  148 |         ModelManagerExternal.cpp
+  149 |         ModelManagerExternal.h
+  150 |     )
+  151 | endif(BUILD_MATERIAL_EXTERNAL)
+  152 | 
+  153 | if(FREECAD_USE_PCH)
+  154 |     add_definitions(-D_PreComp_)
+  155 |     GET_MSVC_PRECOMPILED_SOURCE("PreCompiled.cpp" PCH_SRCS ${Materials_SRCS})
+  156 |     ADD_MSVC_PRECOMPILED_HEADER(Materials PreCompiled.h PreCompiled.cpp PCH_SRCS)
+  157 | endif(FREECAD_USE_PCH)
+  158 | 
+  159 | add_library(Materials SHARED ${Materials_SRCS})
+  160 | target_link_libraries(Materials ${Materials_LIBS})
+  161 | if (FREECAD_WARN_ERROR)
+  162 |     target_compile_warn_error(Materials)
+  163 | endif()
+  164 | 
+  165 | SET_BIN_DIR(Materials Materials /Mod/Material)
+  166 | SET_PYTHON_PREFIX_SUFFIX(Materials)
+  167 | 
+  168 | INSTALL(TARGETS Materials DESTINATION ${CMAKE_INSTALL_LIBDIR})
+  169 | 
+  170 | ADD_CUSTOM_TARGET(MaterialsAPILib ALL
+  171 |     SOURCES ${MaterialsAPI_Files} ${Material_QRC_SRCS}
+  172 | )
+  173 | 
+  174 | fc_target_copy_resource(MaterialsAPILib
+  175 |     ${CMAKE_CURRENT_SOURCE_DIR}
+  176 |     ${CMAKE_BINARY_DIR}/Mod/Material
+  177 |     ${MaterialsAPI_Files})
+  178 | 
+  179 | INSTALL(FILES ${MaterialsAPI_Files} DESTINATION Mod/Material/MaterialAPI)
+```
+
+### File: `src/Mod/Material/App/ExternalManager.cpp` (at 870d7f5385af)
+```
+    1 | /***************************************************************************
+    2 |  *   Copyright (c) 2024 David Carter <dcarter@david.carter.ca>             *
+    3 |  *                                                                         *
+    4 |  *   This file is part of FreeCAD.                                         *
+    5 |  *                                                                         *
+    6 |  *   FreeCAD is free software: you can redistribute it and/or modify it    *
+    7 |  *   under the terms of the GNU Lesser General Public License as           *
+    8 |  *   published by the Free Software Foundation, either version 2.1 of the  *
+    9 |  *   License, or (at your option) any later version.                       *
+   10 |  *                                                                         *
+   11 |  *   FreeCAD is distributed in the hope that it will be useful, but        *
+   12 |  *   WITHOUT ANY WARRANTY; without even the implied warranty of            *
+   13 |  *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU      *
+   14 |  *   Lesser General Public License for more details.                       *
+   15 |  *                                                                         *
+   16 |  *   You should have received a copy of the GNU Lesser General Public      *
+   17 |  *   License along with FreeCAD. If not, see                               *
+   18 |  *   <https://www.gnu.org/licenses/>.                                      *
+   19 |  *                                                                         *
+   20 |  **************************************************************************/
+   21 | 
+   22 | #include "PreCompiled.h"
+   23 | #ifndef _PreComp_
+   24 | #endif
+   25 | 
+   26 | #include <Python.h>
+   27 | #include <QMutex>
+   28 | #include <QMutexLocker>
+   29 | 
+   30 | #include <App/Application.h>
+   31 | #include <Base/Console.h>
+   32 | #include <Base/Interpreter.h>
+   33 | #include <CXX/Objects.hxx>
+   34 | 
+   35 | #include "Exceptions.h"
+   36 | #include "ExternalManager.h"
+   37 | #include "MaterialLibrary.h"
+   38 | #include "MaterialLibraryPy.h"
+   39 | #include "MaterialPy.h"
+   40 | #include "ModelLibrary.h"
+   41 | #include "ModelPy.h"
+   42 | #include "MaterialFilterPy.h"
+   43 | #include "MaterialFilterOptionsPy.h"
+   44 | 
+   45 | 
+   46 | using namespace Materials;
+   47 | 
+   48 | /* TRANSLATOR Material::Materials */
+   49 | 
+   50 | ExternalManager* ExternalManager::_manager = nullptr;
+   51 | QMutex ExternalManager::_mutex;
+   52 | 
+   53 | ExternalManager::ExternalManager()
+   54 |     : _instantiated(false)
+   55 | {
+   56 |     _hGrp = App::GetApplication().GetParameterGroupByPath(
+   57 |         "User parameter:BaseApp/Preferences/Mod/Material/ExternalInterface");
+   58 |     _hGrp->Attach(this);
+   59 | 
+   60 |     getConfiguration();
+   61 | }
+   62 | 
+   63 | ExternalManager::~ExternalManager()
+   64 | {
+   65 |     _hGrp->Detach(this);
+   66 | }
+   67 | 
+   68 | void ExternalManager::OnChange(ParameterGrp::SubjectType& /*rCaller*/, ParameterGrp::MessageType Reason)
+   69 | {
+   70 |     if (std::strncmp(Reason, "Current", 7) == 0) {
+   71 |         if (_instantiated) {
+   72 |             // The old manager object will be deleted when reconnecting
+   73 |             _instantiated = false;
+   74 |         }
+   75 |         getConfiguration();
+   76 |     }
+   77 | }
+   78 | 
+   79 | void ExternalManager::getConfiguration()
+   80 | {
+   81 |     // _hGrp = App::GetApplication().GetParameterGroupByPath(
+   82 |     //     "User parameter:BaseApp/Preferences/Mod/Material/ExternalInterface");
+   83 |     auto current = _hGrp->GetASCII("Current", "None");
+   84 |     if (current == "None") {
+   85 |         _moduleName = "";
+   86 |         _className = "";
+   87 |     }
+   88 |     else {
+   89 |         auto groupName =
+   90 |             "User parameter:BaseApp/Preferences/Mod/Material/ExternalInterface/Interfaces/"
+   91 |             + current;
+   92 |         auto hGrp = App::GetApplication().GetParameterGroupByPath(groupName.c_str());
+   93 |         _moduleName = hGrp->GetASCII("Module", "");
+   94 |         _className = hGrp->GetASCII("Class", "");
+   95 |     }
+   96 | }
+   97 | 
+   98 | void ExternalManager::instantiate()
+   99 | {
+  100 |     _instantiated = false;
+  101 |     Base::Console().Log("Loading external manager...\n");
+  102 | 
+  103 |     if (_moduleName.empty() || _className.empty()) {
+  104 |         Base::Console().Log("External module not defined\n");
+  105 |         return;
+  106 |     }
+  107 | 
+  108 |     try {
+  109 |         Base::PyGILStateLocker lock;
+  110 |         Py::Module mod(PyImport_ImportModule(_moduleName.c_str()), true);
+  111 | 
+  112 |         if (mod.isNull()) {
+  113 |             Base::Console().Log(" failed\n");
+  114 |             return;
+  115 |         }
+  116 | 
+  117 |         Py::Callable managerClass(mod.getAttr(_className));
+  118 |         _managerObject = managerClass.apply();
+  119 |         if (!_managerObject.isNull() && _managerObject.hasAttr("APIVersion")) {
+  120 |             _instantiated = true;
+  121 |         }
+  122 | 
+  123 |         if (_instantiated) {
+  124 |             Base::Console().Log("done\n");
+  125 |         }
+  126 |         else {
+  127 |             Base::Console().Log("failed\n");
+  128 |         }
+  129 |     }
+  130 |     catch (Py::Exception& e) {
+  131 |         Base::Console().Log("failed\n");
+  132 |         e.clear();
+  133 |     }
+  134 | }
+  135 | 
+  136 | void ExternalManager::connect()
+  137 | {
+  138 |     if (!_instantiated) {
+  139 |         instantiate();
+  140 | 
+  141 |         if (!_instantiated) {
+  142 |             throw ConnectionError();
+  143 |         }
+  144 |     }
+  145 | }
+  146 | 
+  147 | void ExternalManager::initManager()
+  148 | {
+  149 |     QMutexLocker locker(&_mutex);
+  150 | 
+  151 |     if (!_manager) {
+  152 |         _manager = new ExternalManager();
+  153 |     }
+  154 | }
+  155 | 
+  156 | ExternalManager* ExternalManager::getManager()
+  157 | {
+  158 |     initManager();
+  159 | 
+  160 |     return _manager;
+  161 | }
+  162 | 
+  163 | //=====
+  164 | //
+  165 | // Library management
+  166 | //
+  167 | //=====
+  168 | 
+  169 | bool ExternalManager::checkMaterialLibraryType(const Py::Object& entry)
+  170 | {
+  171 |     return entry.hasAttr("name") && entry.hasAttr("icon") && entry.hasAttr("readOnly")
+  172 |         && entry.hasAttr("timestamp");
+  173 | }
+  174 | 
+  175 | std::shared_ptr<Library>
+  176 | ExternalManager::libraryFromObject(const Py::Object& entry)
+  177 | {
+  178 |     if (!checkMaterialLibraryType(entry)) {
+  179 |         throw InvalidLibrary();
+  180 |     }
+  181 | 
+  182 |     Py::String pyName(entry.getAttr("name"));
+  183 |     Py::Bytes pyIcon(entry.getAttr("icon"));
+  184 |     Py::Boolean pyReadOnly(entry.getAttr("readOnly"));
+  185 |     Py::String pyTimestamp(entry.getAttr("timestamp"));
+  186 | 
+  187 |     QString libraryName;
+  188 |     if (!pyName.isNone()) {
+  189 |         libraryName = QString::fromStdString(pyName.as_string());
+  190 |     }
+  191 | 
+  192 |     QString icon;
+  193 |     if (!pyIcon.isNone()) {
+  194 |         icon = QString::fromStdString(pyIcon.as_string());
+  195 |     }
+  196 | 
+  197 |     bool readOnly = pyReadOnly.as_bool();
+  198 | 
+  199 |     QString timestamp;
+  200 |     if (!pyTimestamp.isNone()) {
+  201 |         timestamp = QString::fromStdString(pyTimestamp.as_string());
+  202 |     }
+  203 | 
+  204 |     auto library = std::make_shared<Library>(libraryName, icon, readOnly, timestamp);
+  205 |     return library;
+  206 | }
+  207 | 
+  208 | bool ExternalManager::checkMaterialObjectType(const Py::Object& entry)
+  209 | {
+  210 |     return entry.hasAttr("UUID") && entry.hasAttr("path") && entry.hasAttr("name");
+  211 | }
+  212 | 
+  213 | std::tuple<QString, QString, QString>
+  214 | ExternalManager::materialObjectTypeFromObject(const Py::Object& entry)
+  215 | {
+  216 |     QString uuid;
+  217 |     auto pyUUID = entry.getAttr("UUID");
+  218 |     if (!pyUUID.isNone()) {
+  219 |         uuid = QString::fromStdString(pyUUID.as_string());
+  220 |     }
+  221 | 
+  222 |     QString path;
+  223 |     auto pyPath = entry.getAttr("path");
+  224 |     if (!pyPath.isNone()) {
+  225 |         path = QString::fromStdString(pyPath.as_string());
+  226 |     }
+  227 | 
+  228 |     QString name;
+  229 |     auto pyName = entry.getAttr("name");
+  230 |     if (!pyName.isNone()) {
+  231 |         name = QString::fromStdString(pyName.as_string());
+  232 |     }
+  233 | 
+  234 |     return std::tuple<QString, QString, QString>(uuid, path, name);
+  235 | }
+  236 | 
+  237 | std::shared_ptr<std::vector<std::shared_ptr<Library>>>
+  238 | ExternalManager::libraries()
+  239 | {
+  240 |     auto libList = std::make_shared<std::vector<std::shared_ptr<Library>>>();
+  241 | 
+  242 |     connect();
+  243 | 
+  244 |     Base::PyGILStateLocker lock;
+  245 |     try {
+  246 |         if (_managerObject.hasAttr("libraries")) {
+  247 |             Py::Callable libraries(_managerObject.getAttr("libraries"));
+  248 |             Py::List list(libraries.apply());
+  249 |             for (auto lib : list) {
+  250 |                 auto library = libraryFromObject(Py::Object(lib));
+  251 |                 libList->push_back(library);
+  252 |             }
+  253 |         }
+  254 |         else {
+  255 |             Base::Console().Log("\tlibraries() not found\n");
+  256 |             throw ConnectionError();
+  257 |         }
+  258 |     }
+  259 |     catch (Py::Exception& e) {
+  260 |         Base::PyException e1;  // extract the Python error text
+  261 |         throw LibraryNotFound(e1.what());
+  262 |     }
+  263 | 
+  264 |     return libList;
+  265 | }
+  266 | 
+  267 | std::shared_ptr<std::vector<std::shared_ptr<Library>>> ExternalManager::modelLibraries()
+  268 | {
+  269 |     auto libList = std::make_shared<std::vector<std::shared_ptr<Library>>>();
+  270 | 
+  271 |     connect();
+  272 | 
+  273 |     Base::PyGILStateLocker lock;
+  274 |     try {
+  275 |         if (_managerObject.hasAttr("modelLibraries")) {
+  276 |             Py::Callable libraries(_managerObject.getAttr("modelLibraries"));
+  277 |             Py::List list(libraries.apply());
+  278 |             for (auto lib : list) {
+  279 |                 auto library = libraryFromObject(Py::Tuple(lib));
+  280 |                 libList->push_back(library);
+  281 |             }
+  282 |         }
+  283 |         else {
+  284 |             Base::Console().Log("\tmodelLibraries() not found\n");
+  285 |             throw ConnectionError();
+  286 |         }
+  287 |     }
+  288 |     catch (Py::Exception& e) {
+  289 |         Base::PyException e1;  // extract the Python error text
+  290 |         throw LibraryNotFound(e1.what());
+  291 |     }
+  292 | 
+  293 |     return libList;
+  294 | }
+  295 | 
+  296 | std::shared_ptr<std::vector<std::shared_ptr<Library>>> ExternalManager::materialLibraries()
+  297 | {
+  298 |     auto libList = std::make_shared<std::vector<std::shared_ptr<Library>>>();
+  299 | 
+  300 |     connect();
+  301 | 
+  302 |     Base::PyGILStateLocker lock;
+  303 |     try {
+  304 |         if (_managerObject.hasAttr("materialLibraries")) {
+  305 |             Py::Callable libraries(_managerObject.getAttr("materialLibraries"));
+  306 |             Py::List list(libraries.apply());
+  307 |             for (auto lib : list) {
+  308 |                 auto library = libraryFromObject(Py::Tuple(lib));
+  309 |                 libList->push_back(library);
+  310 |             }
+  311 |         }
+  312 |         else {
+  313 |             Base::Console().Log("\tmaterialLibraries() not found\n");
+  314 |             throw ConnectionError();
+  315 |         }
+  316 |     }
+  317 |     catch (Py::Exception& e) {
+  318 |         Base::PyException e1;  // extract the Python error text
+  319 |         throw LibraryNotFound(e1.what());
+  320 |     }
+  321 | 
+  322 |     return libList;
+  323 | }
+  324 | 
+  325 | std::shared_ptr<Library> ExternalManager::getLibrary(const QString& name)
+  326 | {
+  327 |     // throw LibraryNotFound("Not yet implemented");
+  328 |     connect();
+  329 | 
+  330 |     Base::

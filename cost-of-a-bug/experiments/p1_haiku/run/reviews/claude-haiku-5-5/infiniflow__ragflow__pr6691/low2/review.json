@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "graphrag/entity_resolution.py",
+   "start_line": 113,
+   "end_line": 115,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The lambda passed to nursery.start_soon closes over the loop variable `merging_nodes`, which Python late-binds. The merge tasks run after the loop finishes, so every task sees the value from the final iteration. The same component is merged repeatedly and the other components are never merged, which corrupts the graph during entity resolution. Bind the value at creation time, for example with `lambda nodes=merging_nodes: self._merge_graph_nodes(graph, nodes, change)` or with a helper function that takes the nodes as an argument. The same pattern appears in `Extractor.__call__` (lines 118, 128 in extractor.py)."
+  },
+  {
+   "path": "graphrag/utils.py",
+   "start_line": 442,
+   "end_line": 442,
+   "side": "right",
+   "category": "Performance",
+   "severity": "medium",
+   "comment": "The change replaces `nursery.start_soon(...)` with `await trio.to_thread.run_sync(...)` inside the loop. Each awaited delete now finishes before the next one starts, so the removed-edge deletions run sequentially instead of concurrently, which slows large graph updates. The nursery is also left with no tasks, so it no longer does anything. Either restore concurrent scheduling by starting each delete in the nursery with a bound lambda, or document why serialization is required. The indentation of this line is also inconsistent with the surrounding block (17 spaces where the loop body uses 16)."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 10174,
+ "output_tokens": 1719
+}

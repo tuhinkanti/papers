@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "packages/cli/src/controllers/folder.controller.ts",
+   "start_line": 111,
+   "end_line": 115,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The delete flow is not atomic. `flattenAndArchive` archives and deactivates each workflow, then moves them to the project root, and only after that runs `folderService.deleteFolder`. If `deleteFolder` fails (validation, DB error, or a permission issue), the request returns an error but the workflows are already archived, deactivated, and detached from the folder. The user sees a failed delete with irreversible side effects on their workflows. The archive loop in `flattenAndArchive` also has no transaction, so a failure partway through leaves some workflows archived and others not. Consider wrapping the archive, move, and folder delete in a single transaction, or performing the folder deletion first and running the archive steps only after it succeeds."
+  },
+  {
+   "path": "packages/cli/src/workflows/workflow.service.ts",
+   "start_line": 488,
+   "end_line": 504,
+   "side": "right",
+   "category": "Performance",
+   "severity": "medium",
+   "comment": "`flattenAndArchive` calls `this.archive` sequentially for every workflow in the folder hierarchy. Each call performs a permission lookup, a status check, and, for active workflows, deactivation. This is an N+1 pattern that scales linearly with folder size and can exceed request timeouts for large folders. Because `archive` is called with `skipArchived=true`, a single permission failure on any workflow aborts the loop midway, which again leaves a partially processed folder. Batch the permission check and the status update, and handle per-workflow failures explicitly rather than letting the first error abort the operation."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 13832,
+ "output_tokens": 1584
+}

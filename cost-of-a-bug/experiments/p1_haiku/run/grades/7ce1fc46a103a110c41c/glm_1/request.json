@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: vllm-project__vllm#pr15998\n\n=== REFERENCE COMMENTS (4) ===\n[REF 0] path=benchmarks/README.md lines=196-196 cat=Maintainability and Readability note=Inconsistent script path prefix: This example uses `vllm/benchmarks/benchmark_serving.py` while the throughput benchmark example at line 301 uses `benchmarks/benchmark_throughput.py` (without the `vllm/` prefix).\n\nFor consistency and to avoid user confusion, both examples should use the same path convention. Based on the actual file structure and the throughput example, this should likely be `benchmarks/benchmark_serving.py` (without the `vllm/` prefix).\n\n```\nFix benchmarks/README.md:196: Remove 'vllm/' prefix from the script path to match the convention used in other examples throughout the document\n```\n[REF 1] path=benchmarks/benchmark_throughput.py lines=335-338 cat=Code Defect note=The AIMODataset condition hardcodes dataset_split to 'train' while other dataset types use args.hf_split. This inconsistency may limit flexibility when users want to use different splits for AIMODataset. Consider using args.hf_split like other dataset types for consistency.\n\n[REF 2] path=benchmarks/README.md lines=306-306 cat=Code Defect note=The added benchmark command for the AI-MO/aimo-validation-aime dataset includes an unnecessary `--hf-split train` argument that should be removed.\n[REF 3] path=benchmarks/benchmark_throughput.py lines=337-337 cat=Code Defect note=AIMODataset does not require dataset subsets; set `common_kwargs['dataset_subset']` to None instead of `args.hf_subset` to prevent potential errors from passing unnecessary arguments.\n\n=== CANDIDATE FINDINGS (2) ===\n[FINDING 0] path=benchmarks/benchmark_throughput.py lines=338-338 cat=Code Defect comment=The AIMO branch hardcodes `common_kwargs['dataset_split'] = \"train\"`, so a user-supplied `--hf-split` is silently ignored for AIMO datasets. Other HF branches pass `args.hf_split` through, so this is inconsistent. A user who passes a different split (for example, a validation split) gets the train split with no warning, which can make benchmark results look valid while measuring different data. Use `args.hf_split` with a default of \"train\" when it is unset, or reject unsupported splits explicitly.\n[FINDING 1] path=benchmarks/benchmark_throughput.py lines=335-337 cat=Code Defect comment=The new dispatch relies on `AIMODataset.SUPPORTED_DATASET_PATHS`, but `AIMODataset` is not defined in the packet. The README advertises three paths (`AI-MO/aimo-validation-aime`, `AI-MO/NuminaMath-1.5`, `AI-MO/NuminaMath-CoT`), yet only the first has a runnable example and the packet does not show that the other two are in the supported set. If they are missing, `validate_args` rejects them with a generic error. Verify that the class's supported-path list matches the documented datasets.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "c5aeff152e791c542d4c935569a91d5fd1bef93c129c6ab770b261fed701b0fe",
+  "transport": "opencode-go-http"
+}

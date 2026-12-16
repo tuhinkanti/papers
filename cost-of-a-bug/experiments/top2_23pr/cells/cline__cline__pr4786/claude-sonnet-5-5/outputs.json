@@ -1,0 +1,43 @@
+{
+ "one_low": [
+  {
+   "path": "src/extension.ts",
+   "start_line": 310,
+   "end_line": 322,
+   "side": "right",
+   "category": "Security Vulnerability",
+   "severity": "high",
+   "comment": "The state (nonce) check no longer blocks anything. On a mismatch, the code only shows a warning dialog. Any other result than \"Cancel\" continues, and that includes dismissing the dialog, because the dialog returns undefined in that case. A crafted vscode:// auth URI can therefore make a user store an attacker-supplied token (login CSRF / account-substitution). The confirmation text, `Store token returned from ${uri.path}`, doesn't say whose token it is or where it came from. It also shows only the URI path, which is always /auth. The default should be to deny. Continue only when the user explicitly picks \"Store\"."
+  },
+  {
+   "path": "src/core/controller/index.ts",
+   "start_line": 460,
+   "end_line": 461,
+   "side": "right",
+   "category": "Security Vulnerability",
+   "severity": "medium",
+   "comment": "The nonce is now generated once per AuthService instance and is never cleared or rotated. `validateAuthState` no longer consumes it, so the same state value stays valid for the whole session and can be replayed. It also removes the one-time-use guarantee the previous code gave. The comparison uses plain `===` on a secret, and it accepts a null state. That is harmless here only because the nonce is never null. The nonce should be regenerated for each auth request and cleared after it is validated."
+  }
+ ],
+ "one_high": [
+  {
+   "path": "src/extension.ts",
+   "start_line": 310,
+   "end_line": 322,
+   "side": "right",
+   "category": "Security Vulnerability",
+   "severity": "high",
+   "comment": "The state (nonce) check is now only a confirmation prompt. On a mismatch, any URI handler call (a link from a web page or another app) shows a warning dialog, and the user can click 'Store' to accept an attacker-supplied token. This is a login-CSRF/token-injection path: the victim's extension ends up signed in to the attacker's account. The prompt text is also weak: `Store token returned from ${uri.path}` shows only the local path, which is always `/auth`. It doesn't say where the token came from or what it will do. Closing the dialog with Escape returns `undefined`, not 'Cancel', so the code carries on and stores the token anyway. Only an explicit 'Cancel' aborts. The check should fail closed: abort unless the user explicitly picks 'Store'. If out-of-extension sign-in must be supported, the callback should use a stronger binding than a user click."
+  },
+  {
+   "path": "src/services/auth/AuthService.ts",
+   "start_line": 33,
+   "end_line": 33,
+   "side": "right",
+   "category": "Security Vulnerability",
+   "severity": "medium",
+   "comment": "The auth nonce is now a single `readonly` value created once when the AuthService is constructed. It is never rotated or cleared. `Controller.validateAuthState` no longer calls `resetAuthNonce()`, and that method was removed. The same state value is therefore reused for every sign-in request and stays valid for the whole session. Once it leaks (a logged URL, browser history, or referrer), it can be replayed any number of times, which defeats the point of a one-time anti-CSRF state. It is also sent in the clear in each auth URL. A fresh nonce should be generated per `createAuthRequest` and invalidated after a successful callback."
+  }
+ ],
+ "two_low": null
+}

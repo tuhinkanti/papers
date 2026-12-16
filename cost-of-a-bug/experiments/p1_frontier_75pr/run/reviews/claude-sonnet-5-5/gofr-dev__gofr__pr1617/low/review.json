@@ -1,0 +1,33 @@
+{
+ "model": "claude-sonnet-5-5",
+ "instance_id": "gofr-dev__gofr#pr1617",
+ "arm": "low",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "pkg/gofr/datasource/pubsub/nats/client.go",
+   "start_line": 71,
+   "end_line": 99,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "retryConnect runs in a background goroutine and writes c.connManager, c.streamManager and c.subManager with no synchronization, while Publish, Subscribe, CreateTopic and the other methods read those fields concurrently (checkClient reads c.connManager). This is a data race. Because c.connManager is assigned before streamManager and subManager are set, a caller can see a non-nil, connected connManager while streamManager or subManager is still nil, and then hit a nil pointer dereference, for example in CreateTopic or Subscribe. Guard these fields with a mutex, or assign them only after all three are fully initialized."
+  },
+  {
+   "path": "pkg/gofr/datasource/pubsub/nats/client.go",
+   "start_line": 49,
+   "end_line": 62,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "On a connection failure, Connect launches go c.retryConnect() and returns the error. If connManager.Connect() succeeds but c.connManager.jetStream() fails, Connect returns the error without starting a retry, and c.connManager stays set to a manager with no usable JetStream. That path is inconsistent with the failure path above it and leaves the client permanently half-initialized, with nil streamManager and subManager. Separately, Close calls c.subManager.Close() unconditionally, which panics with a nil pointer if the initial connection failed and the retry has not yet succeeded."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 22932,
+ "output_tokens": 548,
+ "reasoning_tokens": 0,
+ "cost_usd_reported": 0.097204,
+ "seconds": 5.0,
+ "missing_usage": false
+}

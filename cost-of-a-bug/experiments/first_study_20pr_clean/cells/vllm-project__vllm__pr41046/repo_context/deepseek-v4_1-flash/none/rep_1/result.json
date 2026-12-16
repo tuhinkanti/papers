@@ -1,0 +1,45 @@
+{
+  "cost_usd_reported": 0.01243095,
+  "effort": "none",
+  "elapsed_seconds": 19.759,
+  "finish_reason": "stop",
+  "http_status": 200,
+  "input_tokens": 75169,
+  "model": "deepseek-v4.1-flash",
+  "output_tokens": 1926,
+  "reason": null,
+  "reasoning_text": "",
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-11-30T05:50:51.983770Z",
+  "reported_model": "deepseek-v4.1-flash",
+  "status": "DELIVERED",
+  "text": "{\"findings\": [{\"path\": \"vllm/model_executor/layers/fused_moe/layer.py\", \"start_line\": 521, \"end_line\": 541, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"update_expert_map_info registers buffers named '_expert_map', 'expert_mask', etc. via register_buffer on every update() call. In the original code, update_expert_map also re-registered these buffers, but here update_expert_map_info is called both during __init__ and from update_expert_map. If update_expert_map is invoked more than once (e.g. repeated elastic reconfiguration), register_buffer is fine to call repeatedly for existing names, but the newly created tensor from ExpertMapManager is a fresh tensor each time; this is acceptable. However, update_expert_map_info also registers routing-table buffers conditionally. If the placement strategy changes such that routing_tables later becomes None, the previously-registered 'expert_global_to_physical' buffer stays on the module, and _expert_routing_tables() will still return the stale tables rather than None, because it only checks hasattr(self, 'expert_global_to_physical'). This yields incorrect routing tables after a topology change.\"}, {\"path\": \"vllm/model_executor/layers/fused_moe/expert_map_manager.py\", \"start_line\": 367, \"end_line\": 397, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"update() derives the device from the old _expert_map/_expert_mask and raises AssertionError when both are None. But when EP is disabled (ep_size == 1), determine_expert_map returns (global_num_experts, None, None), so both are None. The original FusedMoE.update_expert_map asserted self._expert_map is not None too, but here the error path is a hard failure in the manager rather than a guarded update. More importantly, this raises for the common non-EP case if update is ever called from update_expert_map; update_expert_map calls expert_map_manager.update unconditionally, so any dynamic update while EP is disabled now crashes with AssertionError instead of being a no-op.\"}, {\"path\": \"vllm/model_executor/layers/fused_moe/expert_map_manager.py\", \"start_line\": 392, \"end_line\": 397, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"Using `with device:` to scope tensor creation relies on torch.device as a context manager to set the default device. This only works for CUDA-style device objects and does not apply to 'cpu' devices; additionally torch.device's __enter__ requires the device be a valid accelerator context. The prior code did the same thing, but here the device is fetched from an existing tensor, which could be CPU (e.g. during unit tests or CPU builds), causing the context manager to fail. Also, tensors created inside _calculate_expert_maps and _init_round_robin_expert_routing_tables are constructed without explicit device= arguments, so correctness depends entirely on this implicit default-device mechanism, which can silently place routing tables on the wrong device.\"}, {\"path\": \"vllm/model_executor/layers/fused_moe/expert_map_manager.py\", \"start_line\": 513, \"end_line\": 514, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"local_global is truncated to self._local_num_experts, but _local_num_experts was already incremented by num_fused_shared_experts in _calculate_expert_maps. For round_robin, a nonzero num_fused_shared_experts is asserted to be zero in _init_round_robin_expert_routing_tables, so this specific path is safe; however the numel comparison uses the shared-expert-augmented count. If the assertion were ever relaxed or if the truncation logic is reused for linear placement, local_global would be incorrectly sized. The truncation can also silently mask a mismatch between arange sizing and expected local expert count instead of erroring.\"}, {\"path\": \"vllm/model_executor/layers/fused_moe/layer.py\", \"start_line\": 524, \"end_line\": 541, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"In __init__, the ExpertMapManager is constructed and _init_aiter_shared_experts_topK_buffer is now called inside it before self.top_k is set on the FusedMoE (top_k is set later at line 536). The manager receives top_k as a constructor arg, so its own use is fine, but the ordering means that at the moment the AITER buffer is initialized, other FusedMoE attributes may not yet be populated. If init_aiter_topK_meta_data depends on global process groups that are set up relative to the layer, this changes initialization order. More concretely, the original code called _init_aiter_shared_experts_topK_buffer with an explicit vllm_config and dp_size_ derived in __init__; the manager now derives dp_size from moe_parallel_config.dp_size, which may differ from the prior dp_size_ (get_dp_group world size) used previously.\"}, {\"path\": \"vllm/model_executor/layers/fused_moe/expert_map_manager.py\", \"start_line\": 237, \"end_line\": 241, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"low\", \"comment\": \"The expert_mask assertion uses a message saying it only supports expert_map with 0 and 1s, but the prior code checked the same thing. Not a new defect, but the assertion is now placed after _init_aiter_shared_experts_topK_buffer inside the manager constructor, meaning a failure here happens after side effects (AITER meta-data init), leaving partially-initialized global state. Moving the assert before side-effecting initialization would be safer.\"}, {\"path\": \"vllm/model_executor/layers/fused_moe/expert_map_manager.py\", \"start_line\": 272, \"end_line\": 274, \"side\": \"right\", \"category\": \"Maintainability and Readability\", \"severity\": \"low\", \"comment\": \"The `use_ep` property is annotated `-> int` but returns a boolean (`moe_parallel_config.use_ep`). The wrong annotation is misleading and could trip type checkers; should be `-> bool`.\"}, {\"path\": \"vllm/model_executor/layers/fused_moe/expert_map_manager.py\", \"start_line\": 457, \"end_line\": 475, \"side\": \"right\", \"category\": \"Maintainability and Readability\", \"severity\": \"low\", \"comment\": \"The docstring for the private _init_routing_tables claims it is a public method and idempotent/safe to call multiple times, but the method is private and is used as a one-shot builder in __init__ and update. The stale docstring (left over from ensure_round_robin_expert_routing_tables) is confusing and should be corrected.\"}, {\"path\": \"vllm/model_executor/layers/fused_moe/expert_map_manager.py\", \"start_line\": 336, \"end_line\": 352, \"side\": \"right\", \"category\": \"Maintainability and Readability\", \"severity\": \"low\", \"comment\": \"map_global_to_local is documented as raising ValueError when the expert is not on this rank, but the implementation returns the raw expert_map entry (which is -1) without raising. Callers like FusedMoE._map_global_expert_id_to_local_expert_id may now silently receive -1 where the docstring promises an error, which is a behavioral/documentation mismatch.\"}, {\"path\": \"vllm/model_executor/layers/fused_moe/layer.py\", \"start_line\": 550, \"end_line\": 561, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"_expert_routing_tables now only returns cached buffers if the module has 'expert_global_to_physical'. The previous _maybe_init_expert_routing_tables would lazily create/register the tables and return them. Now lazy initialization responsibility has been removed from this method, and update_expert_map_info only registers tables when the manager already reported them non-None. If the manager computed routing tables before device placement or the placement strategy changed at runtime, callers (many quant methods calling layer._expert_routing_tables() during process_weights_after_loading) will receive None and silently lose the round-robin routing tables.\"}]}",
+  "trace_visibility": "exposed",
+  "transport": "opencode-go-http",
+  "usage_raw": {
+    "completion_tokens": 1926,
+    "completion_tokens_details": {
+      "reasoning_tokens": 0
+    },
+    "cost": 0,
+    "opencode": {
+      "allowance": 0.00745857,
+      "billing_source": "go",
+      "list_cost": 0.01243095,
+      "tokens": {
+        "cache_read": 0,
+        "cache_write_1h": 0,
+        "cache_write_5m": 0,
+        "input": 75169,
+        "output": 1926,
+        "reasoning": 0
+      }
+    },
+    "prompt_tokens": 75169,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 77095
+  }
+}

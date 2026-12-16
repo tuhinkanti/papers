@@ -1,0 +1,392 @@
+diff --git a/enterprise/backend/src/metabase_enterprise/advanced_config/file.clj b/enterprise/backend/src/metabase_enterprise/advanced_config/file.clj
+index d2a5e174c193..e9544745d165 100644
+--- a/enterprise/backend/src/metabase_enterprise/advanced_config/file.clj
++++ b/enterprise/backend/src/metabase_enterprise/advanced_config/file.clj
+@@ -305,10 +305,14 @@
+ 
+ (defenterprise boot-initialize!
+   "Read the config file from disk and run [[initialize!]] on it with `{{env VAR}}` templates expanded.
+-  Does nothing when there is no config file, except the startup step for the removed `instance-workspace` setting
+-  ([[ws/translate-instance-workspace-setting!]]). That step runs first, so that a `workspace` section naming the
+-  schemas the old setting held finds them stored, and keeps their remap rows."
++  Does nothing when there is no config file, except two startup steps:
++
++  - [[ws/translate-instance-workspace-setting!]], for the removed `instance-workspace` setting, runs before the file is
++    read, so that a `workspace` section naming the schemas the old setting held finds them stored, and keeps their remap
++    rows.
++  - [[ws/name-remapping-source-databases!]] runs after it, so that it reads the connection details that the file sets."
+   :feature :none
+   []
+   (ws/translate-instance-workspace-setting!)
+-  (initialize! (config-from-disk) {:expand-templates? true}))
++  (u/prog1 (initialize! (config-from-disk) {:expand-templates? true})
++    (ws/name-remapping-source-databases!)))
+diff --git a/enterprise/backend/src/metabase_enterprise/workspaces/core.clj b/enterprise/backend/src/metabase_enterprise/workspaces/core.clj
+index dfb920ebf47d..dfb8dbbf4746 100644
+--- a/enterprise/backend/src/metabase_enterprise/workspaces/core.clj
++++ b/enterprise/backend/src/metabase_enterprise/workspaces/core.clj
+@@ -289,6 +289,22 @@
+       (ws.settings/instance-workspace! nil)))
+   nil)
+ 
++(defn name-remapping-source-databases!
++  "Startup step for TableRemappings stored without the name of their source database, which an earlier version did on a
++  Database that names it `:dbname` in its details, such as a MySQL one made in the admin form. Store the name, so that
++  the remapping stands for that table only, and so that another run of the transform finds it.
++
++  A Database for which this fails, such as one whose driver is not installed, keeps its remappings as they are: that is
++  logged, and does not stop the startup."
++  []
++  (doseq [database (ws.db/databases (vec (ws.db/table-remapping-database-ids)))]
++    (try
++      (let [source-database (:db (engine-namespace-positions database))]
++        (when-not (str/blank? source-database)
++          (table-remapping/set-source-database! (:id database) source-database)))
++      (catch Exception e
++        (log/warnf e "Cannot store the source database of the table remappings of Database %d" (:id database))))))
++
+ (defenterprise workspace-mode?
+   "EE impl: true iff this instance is a workspace (the `workspaces-enabled` setting
+    is on). Single source of truth for gating features that conflict with workspace
+diff --git a/enterprise/backend/src/metabase_enterprise/workspaces/db.clj b/enterprise/backend/src/metabase_enterprise/workspaces/db.clj
+index 929dddc57431..0b5790c335ca 100644
+--- a/enterprise/backend/src/metabase_enterprise/workspaces/db.clj
++++ b/enterprise/backend/src/metabase_enterprise/workspaces/db.clj
+@@ -77,6 +77,15 @@
+   [database-id :- ::lib.schema.id/database]
+   (t2/select-fn-set :schema :model/Table :db_id database-id :active true))
+ 
++(mu/defn active-table-names-in-schema
++  "The set of those of `table-names` that name an active Table of the Database with `database-id` in `schema`."
++  [database-id :- ::lib.schema.id/database
++   schema      :- :string
++   table-names :- [:sequential :string]]
++  (set (app-db/select-batched-set #(t2/select-fn-set :name :model/Table
++                                                     :db_id database-id :schema schema :active true :name [:in %])
++                                  table-names)))
++
+ (mu/defn sample-database-exists?
+   "Whether the sample Database exists."
+   []
+@@ -339,6 +348,13 @@
+        (when (not= to-columns (select-keys existing (keys to-columns)))
+          to-columns)))))
+ 
++(mu/defn set-source-database-of-table-remappings!
++  "Set `from_db` to `source-database` on the TableRemappings of the Database with `database-id` that have none. Returns
++  the number of rows updated."
++  [database-id     :- ::lib.schema.id/database
++   source-database :- :string]
++  (t2/update! :model/TableRemapping {:database_id database-id :from_db ""} {:from_db source-database}))
++
+ (mu/defn delete-table-remapping!
+   "Delete the TableRemapping of the Database with `database-id` whose source is `from-spec`. Returns the number of
+   rows deleted."
+@@ -350,6 +366,11 @@
+               :from_schema     (:schema from-spec)
+               :from_table_name (:table from-spec)))
+ 
++(mu/defn delete-table-remappings-by-id!
++  "Delete the TableRemappings with `ids`. Returns the number of rows deleted."
++  [ids :- [:sequential ms/PositiveInt]]
++  (app-db/sum-batched app-db/delete-partition-size #(t2/delete! :model/TableRemapping :id [:in %]) ids))
++
+ (mu/defn delete-table-remappings-of-database!
+   "Delete the TableRemappings of the Database with `database-id`. Returns the number of rows deleted."
+   [database-id :- ::lib.schema.id/database]
+diff --git a/enterprise/backend/src/metabase_enterprise/workspaces/models/table_remapping.clj b/enterprise/backend/src/metabase_enterprise/workspaces/models/table_remapping.clj
+index ff871fcd6370..e1a57ba312c8 100644
+--- a/enterprise/backend/src/metabase_enterprise/workspaces/models/table_remapping.clj
++++ b/enterprise/backend/src/metabase_enterprise/workspaces/models/table_remapping.clj
+@@ -113,6 +113,24 @@
+     (u/prog1 (ws.db/upsert-table-remapping! database-id from-spec to-spec)
+       (invalidate! [database-id]))))
+ 
++(mu/defn set-source-database!
++  "Set the source database of the TableRemappings of the Database with `database-id` that were stored without one to
++  `source-database`. One that repeats a TableRemapping stored with it is deleted. A MySQL app DB ignores case in the
++  unique index of the sources, so there one that repeats it in another case is too."
++  [database-id     :- ms/PositiveInt
++   source-database :- :string]
++  (t2/with-transaction [_conn]
++    (let [fold    (if (= :mysql (app-db/db-type)) u/lower-case-en identity)
++          source  (fn [{:keys [from_db from_schema from_table_name]}]
++                    (mapv fold [from_db from_schema from_table_name]))
++          {nameless true named false} (group-by #(= "" (:from_db %)) (ws.db/table-remappings-of-database database-id))
++          named?  (into #{} (map source) named)
++          repeats (filter #(named? (source (assoc % :from_db source-database))) nameless)]
++      (when (seq nameless)
++        (ws.db/delete-table-remappings-by-id! (mapv :id repeats))
++        (ws.db/set-source-database-of-table-remappings! database-id source-database)
++        (invalidate! [database-id])))))
++
+ (mu/defn delete-table-remapping!
+   "Delete the TableRemapping of the Database with `database-id` whose source is `from-spec`, returning the number of
+   rows deleted."
+diff --git a/enterprise/backend/src/metabase_enterprise/workspaces/query_processor/middleware.clj b/enterprise/backend/src/metabase_enterprise/workspaces/query_processor/middleware.clj
+index 00b944cd3509..81083ad588df 100644
+--- a/enterprise/backend/src/metabase_enterprise/workspaces/query_processor/middleware.clj
++++ b/enterprise/backend/src/metabase_enterprise/workspaces/query_processor/middleware.clj
+@@ -62,6 +62,7 @@
+      - Phase 2: ~150ms per query when remappings exist (SQLGlot via GraalPy roundtrip).
+        Amortized against query execution time, which is usually >150ms anyway."
+   (:require
++   [metabase-enterprise.workspaces.db :as ws.db]
+    [metabase-enterprise.workspaces.remapping.core :as ws.remapping]
+    [metabase-enterprise.workspaces.table-remapping :as ws.table-remapping]
+    [metabase.api.common :as api]
+@@ -183,9 +184,9 @@
+ (defn- rewrite-compiled-map
+   "Rewrite table references in a compiled query map ({:query sql, :params [...]}). Parses the
+    complete SQL, replaces production schema/table refs with workspace equivalents, re-emits."
+-  [driver compiled-map remappings]
++  [driver compiled-map replacements]
+   (let [sql       (:query compiled-map)
+-        rewritten (ws.table-remapping/rewrite-sql driver sql remappings)]
++        rewritten (ws.table-remapping/rewrite-sql driver sql replacements)]
+     (assoc compiled-map :query rewritten)))
+ 
+ (defn- rewrite-stages
+@@ -198,12 +199,12 @@
+    `:mbql-5-native-query-execution`, or converted with `[[lib/->legacy-native-query]]` otherwise,
+    which rebuilds the legacy top-level `:native` from `(get-in query [:stages -1 :native])`.
+    Either way, patching the stage is what reaches the driver."
+-  [driver stages remappings]
++  [driver stages replacements]
+   (mapv (fn [stage]
+           (cond-> stage
+             (and (= :mbql.stage/native (:lib/type stage))
+                  (string? (:native stage)))
+-            (update :native #(ws.table-remapping/rewrite-sql driver % remappings))
++            (update :native #(ws.table-remapping/rewrite-sql driver % replacements))
+ 
+             (seq (:joins stage))
+             (update :joins
+@@ -211,7 +212,7 @@
+                       (mapv (fn [join]
+                               (cond-> join
+                                 (seq (:stages join))
+-                                (update :stages #(rewrite-stages driver % remappings))))
++                                (update :stages #(rewrite-stages driver % replacements))))
+                             joins)))))
+         stages))
+ 
+@@ -262,7 +263,8 @@
+    alike. This is the only place native SQL is rewritten.
+ 
+    **Failure contract: fail closed.** On parse failure (via `rewrite-sql`) throws `ex-info`
+-   with `:type qp.error-type/qp`. The query does not execute. There is deliberately no
++   with `:type qp.error-type/qp`. The query does not execute. Nor does one that names a table
++   without its schema when that may be a table with a workspace copy. There is deliberately no
+    fallback to the original SQL — a silent pass-through would breach workspace isolation.
+ 
+    Short-circuits when `enabled-for-db?` is false (no remappings) or
+@@ -301,14 +303,15 @@
+         (if (empty? remappings)
+           (qp query rff)
+           (let [driver  driver/*driver*
+-                rewrite #(rewrite-compiled-map driver % remappings)
++                tables  (ws.table-remapping/table-replacements driver (ws.db/database database) remappings)
++                rewrite #(rewrite-compiled-map driver % tables)
+                 query   (cond-> query
+                           ;; Stage `:native` is the source of truth for native-origin
+                           ;; SQL. `qp.execute/run` hands the native stage to the driver
+                           ;; (as is, or converted to legacy `:native`), so this is the
+                           ;; patch that actually reaches the warehouse.
+                           (:lib/type query)
+-                          (update :stages #(rewrite-stages driver % remappings))
++                          (update :stages #(rewrite-stages driver % tables))
+ 
+                           ;; `:qp/compiled` is a compile-time snapshot, not re-derived
+                           ;; at execute time. Read by `add-native-form-to-result-metadata`
+diff --git a/enterprise/backend/src/metabase_enterprise/workspaces/table_remapping.clj b/enterprise/backend/src/metabase_enterprise/workspaces/table_remapping.clj
+index 0fabfe86cd51..7d4999b14cfe 100644
+--- a/enterprise/backend/src/metabase_enterprise/workspaces/table_remapping.clj
++++ b/enterprise/backend/src/metabase_enterprise/workspaces/table_remapping.clj
+@@ -26,7 +26,7 @@
+    | Driver                              | db          | schema       | table_name |
+    |-------------------------------------|-------------|--------------|------------|
+    | Postgres / Redshift / H2            | \"\"        | schema       | table      |
+-   | MySQL                               | \"\"        | \"\"         | table      |
++   | MySQL                               | database    | \"\"         | table      |
+    | ClickHouse                          | \"\"        | db-name      | table      |
+    | SQL Server                          | database    | schema       | table      |
+    | BigQuery                            | project     | dataset      | table      |
+@@ -46,12 +46,15 @@
+    right slots from a `:model/Database` and `:model/Table` row."
+   (:require
+    [clojure.set :as set]
++   [clojure.string :as str]
+    [metabase-enterprise.workspaces.core :as ws]
+    [metabase-enterprise.workspaces.db :as ws.db]
+    [metabase-enterprise.workspaces.models.table-remapping]
+    [metabase-enterprise.workspaces.remapping.core :as ws.remapping]
+    [metabase.driver :as driver]
+    [metabase.driver.connection :as driver.conn]
++   [metabase.driver.sql :as driver.sql]
++   [metabase.driver.sql.util :as sql.u]
+    [metabase.premium-features.core :refer [defenterprise]]
+    [metabase.query-processor.error-type :as qp.error-type]
+    [metabase.sql-tools.core :as sql-tools]
+@@ -271,25 +274,109 @@
+                 (table-spec->sqlglot-key to-spec)]))
+         remappings))
+ 
+-(defn rewrite-sql
+-  "Parse `sql` and rewrite every table reference whose `(schema, table)`, in any catalog, matches a
+-   `from-spec` key in `remappings` to its `to-spec` counterpart. Returns the rewritten SQL.
+-
+-   `remappings` is a `{from-spec to-spec}` map of `::table-spec`s. Caller is responsible for
+-   fetching it (typically `ws.remapping/remappings-for-db`).
+-
+-   Fail-closed: throws `ex-info` with `:type qp.error-type/qp` on parse failure. A workspace
+-   child must not silently pass canonical refs through to the warehouse."
+-  [driver sql remappings]
+-  (try
+-    (let [replacements {:tables (build-table-replacements remappings)}]
+-      (sql-tools/replace-names driver sql replacements {:allow-unused? true}))
+-    (catch Exception e
+-      (throw (ex-info "Workspace table remapping failed: cannot parse SQL"
+-                      {:type   qp.error-type/qp
+-                       :sql    sql
+-                       :driver driver}
+-                      e)))))
++(defn- unqualified-from-specs
++  "The from-specs of `remappings` that a table name without a namespace in front can name in `database`, as
++  `{:named [...] :unresolved [...]}`: such a name is certainly a table of `:named`, and may be one of `:unresolved`.
++
++  A name without a namespace is in the database that the connection opens for a driver without schemas, such as MySQL.
++  For any other driver it is in the default schema, but a warehouse can look in other schemas too (the `search_path` of
++  Postgres) when the default one has no table of that name. So a copied table of another schema is `:unresolved`,
++  unless Metabase knows an active Table of its name in the default schema. Every copied table is, when the default
++  schema is not known.
++
++  Case decides which table an unquoted name is, and how differs by warehouse: `orders` is never `Orders` on Postgres,
++  and always is on SQL Server. So when a copied table of the default schema and another copied table have names that
++  differ only in case, both are `:unresolved`. So is one of a schema that is the default one in another case."
++  [driver database remappings]
++  (if (= :table-qualification-style/db-table (driver.sql/table-qualification-style driver))
++    {:named (filter #(= (:db %) (driver.sql/db-slot-value driver database)) (keys remappings))}
++    (let [default-schema (:default_schema database)
++          default?       #(= default-schema (:schema %))
++          same-name      (->> (keys remappings)
++                              (remove #(= no-level (:schema %)))
++                              (group-by (comp u/lower-case-en :table))
++                              vals)
++          {defaults true others false} (group-by #(boolean (some default? %)) same-name)
++          {named true ambiguous false} (group-by #(apply = (map :table %)) defaults)
++          others         (apply concat others)
++          known          (if (and default-schema (seq others))
++                           (ws.db/active-table-names-in-schema (:id database) default-schema
++                                                               (into [] (comp (map :table) (distinct)) others))
++                           #{})
++          known-other?   (fn [{:keys [schema table]}]
++                           (and (contains? known table)
++                                (not= (u/lower-case-en schema) (u/lower-case-en default-schema))))]
++      {:named      (filter default? (apply concat named))
++       :unresolved (concat (apply concat ambiguous) (remove known-other? others))})))
++
++(mr/def ::replacements
++  "What [[rewrite-sql]] replaces in the SQL of one Database: see [[table-replacements]]."
++  [:map {:closed true}
++   [:tables     [:map-of :map :map]]
++   [:unresolved [:map-of :string [:sequential ::ws.db/table-spec]]]])
++
++(mu/defn table-replacements :- ::replacements
++  "What [[rewrite-sql]] needs to point the SQL that runs on `database` at the copies in `remappings`, a
++  `{from-spec to-spec}` map of `::table-spec`s (typically of `ws.remapping/remappings-for-db`):
++
+
+[... file diff clipped ...]
+diff --git a/enterprise/backend/src/metabase_enterprise/workspaces/transform_hooks.clj b/enterprise/backend/src/metabase_enterprise/workspaces/transform_hooks.clj
+index 03493363aa2c..995a4c6e8e19 100644
+--- a/enterprise/backend/src/metabase_enterprise/workspaces/transform_hooks.clj
++++ b/enterprise/backend/src/metabase_enterprise/workspaces/transform_hooks.clj
+@@ -2,6 +2,7 @@
+   "Enterprise hooks that integrate the transform execution path with workspace isolation."
+   (:require
+    [metabase-enterprise.workspaces.core :as ws]
++   [metabase-enterprise.workspaces.db :as ws.db]
+    [metabase-enterprise.workspaces.remapping.core :as ws.remapping]
+    [metabase-enterprise.workspaces.table-remapping :as ws.table-remapping]
+    [metabase.premium-features.core :refer [defenterprise]]
+@@ -94,4 +95,5 @@
+     (let [remappings (ws.remapping/remappings-for-db db-id)]
+       (if (empty? remappings)
+         sql
+-        (ws.table-remapping/rewrite-sql driver sql remappings)))))
++        (ws.table-remapping/rewrite-sql driver sql (ws.table-remapping/table-replacements
++                                                    driver (ws.db/database db-id) remappings))))))
+diff --git a/enterprise/backend/test/metabase_enterprise/advanced_config/file/workspace_test.clj b/enterprise/backend/test/metabase_enterprise/advanced_config/file/workspace_test.clj
+index 8c5a7f6c1e1e..32232b41ee03 100644
+--- a/enterprise/backend/test/metabase_enterprise/advanced_config/file/workspace_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/advanced_config/file/workspace_test.clj
+@@ -423,6 +423,22 @@
+               (setting/restore-cache!)
+               (t2/delete! :model/TableRemapping :database_id db-id))))))))
+ 
++(deftest boot-names-the-source-database-that-the-config-file-sets-test
++  (testing "remappings stored without their source database get the one that the config file names at this boot"
++    (mt/with-premium-features #{:config-text-file :workspaces}
++      (mt/with-temp [:model/Database {db-id :id db-name :name} {:engine :mysql :details {}}]
++        (t2/insert! :model/TableRemapping {:database_id   db-id
++                                           :from_table_name "t"
++                                           :to_db         "ws"
++                                           :to_table_name "__t"})
++        (with-redefs-fn {#'advanced-config.file/config-from-disk
++                         (constantly {:version 1
++                                      :config  {:databases [{:name    db-name
++                                                             :engine  "mysql"
++                                                             :details {:host "localhost" :dbname "appdata"}}]}})}
++          advanced-config.file/boot-initialize!)
++        (is (= ["appdata"] (t2/select-fn-vec :from_db :model/TableRemapping :database_id db-id)))))))
++
+ (deftest config-with-conflicting-schemas-is-refused-test
+   (testing "a config whose databases[].settings and :workspace section name different schemas for one database is
+             refused before anything is written, so no boot deletes the remap rows"
+diff --git a/enterprise/backend/test/metabase_enterprise/data_testing/action_api_test.clj b/enterprise/backend/test/metabase_enterprise/data_testing/action_api_test.clj
+index 5d52b74d767d..5168ce3595d9 100644
+--- a/enterprise/backend/test/metabase_enterprise/data_testing/action_api_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/data_testing/action_api_test.clj
+@@ -380,8 +380,8 @@
+         (thunk)))))
+ 
+ (defn- schema-qualified-action
+-  "The default query action, with its SQL naming the categories table with its schema: the workspace remapping rewrites
+-  only a name written with its schema."
++  "The default query action, with its SQL naming the categories table with its schema, which the workspace remapping
++  always rewrites."
+   []
+   (data-testing.test-util/query-action-with-sql
+    (data-testing.test-util/renames-category-sql (data-testing.test-util/qualified :categories) "\n" "")))
+@@ -410,11 +410,12 @@
+                   (testing "the run passes: the action's SQL ran on the temp table, not on the real table or its workspace copy"
+                     (is (=? {:status "passed" :expectations [{:status "passed"}]}
+                             (mt/user-http-request :crowberto :post 200 (str "ee/action-test/" (:id created) "/run")))))
+-                  (testing "the real table is not written"
+-                    (is (= [] (data-testing.test-util/renamed-categories "Wood Shop"))))
+                   (finally
+                     (t2/delete! :model/DataTestRun :test_type "action" :test_id (:id created))
+-                    (t2/delete! :model/ActionTest :id (:id created)))))))))))))
++                    (t2/delete! :model/ActionTest :id (:id created)))))))
++           ;; in workspace mode, a query of the table reads its copy
++           (testing "the real table is not written"
++             (is (= [] (data-testing.test-util/renamed-categories "Wood Shop"))))))))))
+ 
+ (defn- do-with-saved-test-and-no-permissions!
+   "Call `f` with the ids of a new collection, of an action in it that [[do-with-action!]] makes with `action-fn`, and of
+diff --git a/enterprise/backend/test/metabase_enterprise/workspaces/e2e_test.clj b/enterprise/backend/test/metabase_enterprise/workspaces/e2e_test.clj
+index 9e2b700484fc..aeb615391638 100644
+--- a/enterprise/backend/test/metabase_enterprise/workspaces/e2e_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/workspaces/e2e_test.clj
+@@ -605,34 +605,6 @@
+                                         (let [rows (set (mt/rows (mt/process-query (:dataset_query card))))]
+                                           (testing "querying the isolation table directly works like querying any other table"
+                                             (is (= #{[1 "a"] [2 "b"] [3 "c"]} rows)))))
+-                                      ;; INTENTIONALLY DISABLED (GHY-3580): bare-table-name SQL.
+-                                      ;;
+-                                      ;; The two `mt/with-temp` blocks immediately above and below this one cover
+
+[... file diff clipped ...]
+
+[Bounded packet: showing portions of 10 of 20 changed files.]

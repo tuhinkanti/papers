@@ -1,0 +1,34 @@
+{
+ "model": "claude-sonnet-5-5",
+ "instance_id": "timescale__timescaledb#pr7935",
+ "arm": "low2",
+ "effort": "low",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "tsl/src/hypercore/hypercore_handler.c",
+   "start_line": 99,
+   "end_line": 109,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The new helper `hypercore_open_compressed` takes a `mode` parameter but ignores it and always calls `table_open(..., AccessShareLock)`. Callers that pass RowExclusiveLock (index_delete_tuples, tuple_delete, decompress_update_segment), RowShareLock (tuple_lock) or AccessExclusiveLock (compress_and_swap_heap) now silently get only AccessShareLock. That weakens locking for writes, deletes and the heap swap, which risks concurrency problems and incorrect behavior. The fix is to pass `mode` to table_open."
+  },
+  {
+   "path": "tsl/src/hypercore/hypercore_handler.c",
+   "start_line": 2169,
+   "end_line": 2172,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "In compress_and_swap_heap, `hsinfo` was fetched earlier and `old_compressed_relid` was read from it. The helper now calls table_open, which can invalidate rd_amcache. Any later use of `hsinfo` in the function is then a potential use-after-free. This is the stale-pointer hazard the PR is meant to remove. The helper also re-reads the relid from the possibly invalidated cache instead of using the already saved `old_compressed_relid`. The combination with the ignored lock mode means AccessExclusiveLock is no longer taken here."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 7260,
+ "output_tokens": 539,
+ "reasoning_tokens": 0,
+ "cost_usd_reported": 0.034426,
+ "seconds": 5.1,
+ "missing_usage": false
+}

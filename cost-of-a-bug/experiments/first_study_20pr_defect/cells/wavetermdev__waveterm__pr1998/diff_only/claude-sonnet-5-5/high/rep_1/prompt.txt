@@ -1,0 +1,857 @@
+# Pull Request Under Review
+- Repository: wavetermdev/waveterm
+- Language: Go
+- PR Number: #1998
+- Title: Fix move & copy for prefix filesystems
+- Base Commit: ce9775c00c36ba290c7a6f5134c0ff7759def6eb
+- Review Commit: 4b7637fb17fb0f937d67f12a63f3f370a3343117
+
+## Unified Diff
+```diff
+diff --git a/frontend/app/store/wshclientapi.ts b/frontend/app/store/wshclientapi.ts
+index 9ca02a5..fba6519 100644
+--- a/frontend/app/store/wshclientapi.ts
++++ b/frontend/app/store/wshclientapi.ts
+@@ -293,7 +293,7 @@ class RpcApiType {
+     }
+ 
+     // command "remotefilecopy" [call]
+-    RemoteFileCopyCommand(client: WshClient, data: CommandFileCopyData, opts?: RpcOpts): Promise<void> {
++    RemoteFileCopyCommand(client: WshClient, data: CommandFileCopyData, opts?: RpcOpts): Promise<boolean> {
+         return client.wshRpcCall("remotefilecopy", data, opts);
+     }
+ 
+diff --git a/frontend/app/view/preview/directorypreview.tsx b/frontend/app/view/preview/directorypreview.tsx
+index 2a29c1e..02df998 100644
+--- a/frontend/app/view/preview/directorypreview.tsx
++++ b/frontend/app/view/preview/directorypreview.tsx
+@@ -48,7 +48,7 @@ type FileCopyStatus = {
+ 
+ declare module "@tanstack/react-table" {
+     interface TableMeta<TData extends RowData> {
+-        updateName: (path: string) => void;
++        updateName: (path: string, isDir: boolean) => void;
+         newFile: () => void;
+         newDirectory: () => void;
+     }
+@@ -291,7 +291,7 @@ function DirectoryTable({
+ 
+     const setEntryManagerProps = useSetAtom(entryManagerOverlayPropsAtom);
+ 
+-    const updateName = useCallback((path: string) => {
++    const updateName = useCallback((path: string, isDir: boolean) => {
+         const fileName = path.split("/").at(-1);
+         setEntryManagerProps({
+             entryManagerType: EntryManagerType.EditName,
+@@ -304,8 +304,12 @@ function DirectoryTable({
+                     console.log(`replacing ${fileName} with ${newName}: ${path}`);
+                     fireAndForget(async () => {
+                         try {
++                            let srcuri = await model.formatRemoteUri(path, globalStore.get);
++                            if (isDir) {
++                                srcuri += "/";
++                            }
+                             await RpcApi.FileMoveCommand(TabRpcClient, {
+-                                srcuri: await model.formatRemoteUri(path, globalStore.get),
++                                srcuri,
+                                 desturi: await model.formatRemoteUri(newPath, globalStore.get),
+                                 opts: {
+                                     recursive: true,
+@@ -547,7 +551,7 @@ function TableBody({
+                 {
+                     label: "Rename",
+                     click: () => {
+-                        table.options.meta.updateName(finfo.path);
++                        table.options.meta.updateName(finfo.path, finfo.isdir);
+                     },
+                 },
+                 {
+@@ -854,7 +858,7 @@ function DirectoryPreview({ model }: DirectoryPreviewProps) {
+     });
+ 
+     const handleDropCopy = useCallback(
+-        async (data: CommandFileCopyData, isDir) => {
++        async (data: CommandFileCopyData, isDir: boolean) => {
+             try {
+                 await RpcApi.FileCopyCommand(TabRpcClient, data, { timeout: data.opts.timeout });
+                 setCopyStatus(null);
+diff --git a/go.mod b/go.mod
+index b79c7fb..17d50db 100644
+--- a/go.mod
++++ b/go.mod
+@@ -34,6 +34,7 @@ require (
+ 	github.com/wavetermdev/htmltoken v0.2.0
+ 	golang.org/x/crypto v0.33.0
+ 	golang.org/x/mod v0.23.0
++	golang.org/x/sync v0.11.0
+ 	golang.org/x/sys v0.30.0
+ 	golang.org/x/term v0.29.0
+ 	google.golang.org/api v0.221.0
+@@ -95,7 +96,6 @@ require (
+ 	go.uber.org/atomic v1.7.0 // indirect
+ 	golang.org/x/net v0.35.0 // indirect
+ 	golang.org/x/oauth2 v0.26.0 // indirect
+-	golang.org/x/sync v0.11.0 // indirect
+ 	golang.org/x/text v0.22.0 // indirect
+ 	golang.org/x/time v0.10.0 // indirect
+ 	google.golang.org/genproto/googleapis/api v0.0.0-20241209162323-e6fa225c2576 // indirect
+diff --git a/pkg/remote/fileshare/fileshare.go b/pkg/remote/fileshare/fileshare.go
+index 9d1eed1..c4bb084 100644
+--- a/pkg/remote/fileshare/fileshare.go
++++ b/pkg/remote/fileshare/fileshare.go
+@@ -129,19 +129,11 @@ func Move(ctx context.Context, data wshrpc.CommandFileCopyData) error {
+ 		return fmt.Errorf("error creating fileshare client, could not parse destination connection %s", data.DestUri)
+ 	}
+ 	if srcConn.Host != destConn.Host {
+-		finfo, err := srcClient.Stat(ctx, srcConn)
+-		if err != nil {
+-			return fmt.Errorf("cannot stat %q: %w", data.SrcUri, err)
+-		}
+-		recursive := data.Opts != nil && data.Opts.Recursive
+-		if finfo.IsDir && data.Opts != nil && !recursive {
+-			return fmt.Errorf("cannot move directory %q to %q without recursive flag", data.SrcUri, data.DestUri)
+-		}
+-		err = destClient.CopyRemote(ctx, srcConn, destConn, srcClient, data.Opts)
++		srcIsDir, err := destClient.CopyRemote(ctx, srcConn, destConn, srcClient, data.Opts)
+ 		if err != nil {
+ 			return fmt.Errorf("cannot copy %q to %q: %w", data.SrcUri, data.DestUri, err)
+ 		}
+-		return srcClient.Delete(ctx, srcConn, recursive)
++		return srcClient.Delete(ctx, srcConn, srcIsDir)
+ 	} else {
+ 		return srcClient.MoveInternal(ctx, srcConn, destConn, data.Opts)
+ 	}
+@@ -158,9 +150,11 @@ func Copy(ctx context.Context, data wshrpc.CommandFileCopyData) error {
+ 		return fmt.Errorf("error creating fileshare client, could not parse destination connection %s", data.DestUri)
+ 	}
+ 	if srcConn.Host != destConn.Host {
+-		return destClient.CopyRemote(ctx, srcConn, destConn, srcClient, data.Opts)
++		_, err := destClient.CopyRemote(ctx, srcConn, destConn, srcClient, data.Opts)
++		return err
+ 	} else {
+-		return srcClient.CopyInternal(ctx, srcConn, destConn, data.Opts)
++		_, err := srcClient.CopyInternal(ctx, srcConn, destConn, data.Opts)
++		return err
+ 	}
+ }
+ 
+diff --git a/pkg/remote/fileshare/fstype/fstype.go b/pkg/remote/fileshare/fstype/fstype.go
+index cc67dde..4fa02ca 100644
+--- a/pkg/remote/fileshare/fstype/fstype.go
++++ b/pkg/remote/fileshare/fstype/fstype.go
+@@ -40,10 +40,10 @@ type FileShareClient interface {
+ 	Mkdir(ctx context.Context, conn *connparse.Connection) error
+ 	// Move moves the file within the same connection
+ 	MoveInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) error
+-	// Copy copies the file within the same connection
+-	CopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) error
+-	// CopyRemote copies the file between different connections
+-	CopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient FileShareClient, opts *wshrpc.FileCopyOpts) error
++	// Copy copies the file within the same connection. Returns whether the copy source was a directory
++	CopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) (bool, error)
++	// CopyRemote copies the file between different connections. Returns whether the copy source was a directory
++	CopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient FileShareClient, opts *wshrpc.FileCopyOpts) (bool, error)
+ 	// Delete deletes the entry at the given path
+ 	Delete(ctx context.Context, conn *connparse.Connection, recursive bool) error
+ 	// Join joins the given parts to the connection path
+diff --git a/pkg/remote/fileshare/fsutil/fsutil.go b/pkg/remote/fileshare/fsutil/fsutil.go
+index a6b6660..025ddca 100644
+--- a/pkg/remote/fileshare/fsutil/fsutil.go
++++ b/pkg/remote/fileshare/fsutil/fsutil.go
+@@ -28,7 +28,7 @@ func GetParentPath(conn *connparse.Connection) string {
+ 
+ func GetParentPathString(hostAndPath string) string {
+ 	if hostAndPath == "" || hostAndPath == fspath.Separator {
+-		return fspath.Separator
++		return ""
+ 	}
+ 
+ 	// Remove trailing slash if present
+@@ -38,73 +38,17 @@ func GetParentPathString(hostAndPath string) string {
+ 
+ 	lastSlash := strings.LastIndex(hostAndPath, fspath.Separator)
+ 	if lastSlash <= 0 {
+-		return fspath.Separator
+-	}
+-	return hostAndPath[:lastSlash+1]
+-}
+-
+-const minURILength = 10 // Minimum length for a valid URI (e.g., "s3://bucket")
+-
+-func GetPathPrefix(conn *connparse.Connection) string {
+-	fullUri := conn.GetFullURI()
+-	if fullUri == "" {
+ 		return ""
+ 	}
+-	pathPrefix := fullUri
+-	lastSlash := strings.LastIndex(fullUri, fspath.Separator)
+-	if lastSlash > minURILength && lastSlash < len(fullUri)-1 {
+-		pathPrefix = fullUri[:lastSlash+1]
+-	}
+-	return pathPrefix
++	return hostAndPath[:lastSlash+1]
+ }
+ 
+-func PrefixCopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, c fstype.FileShareClient, opts *wshrpc.FileCopyOpts, listEntriesPrefix func(ctx context.Context, host string, path string) ([]string, error), copyFunc func(ctx context.Context, host string, path string) error) error {
++func PrefixCopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, c fstype.FileShareClient, opts *wshrpc.FileCopyOpts, listEntriesPrefix func(ctx context.Context, host string, path string) ([]string, error), copyFunc func(ctx context.Context, host string, path string) error) (bool, error) {
+ 	log.Printf("PrefixCopyInternal: %v -> %v", srcConn.GetFullURI(), destConn.GetFullURI())
+-	merge := opts != nil && opts.Merge
+-	overwrite := opts != nil && opts.Overwrite
+-	if overwrite && merge {
+-		return fmt.Errorf("cannot specify both overwrite and merge")
+-	}
+ 	srcHasSlash := strings.HasSuffix(srcConn.Path, fspath.Separator)
+-	srcPath, err := CleanPathPrefix(srcConn.Path)
+-	if err != nil {
+-		return fmt.Errorf("error cleaning source path: %w", err)
+-	}
+-	destHasSlash := strings.HasSuffix(destConn.Path, fspath.Separator)
+-	destPath, err := CleanPathPrefix(destConn.Path)
+-	if err != nil {
+-		return fmt.Errorf("error cleaning destination path: %w", err)
+-	}
+-	if !srcHasSlash {
+-		if !destHasSlash {
+-			destPath += fspath.Separator
+-		}
+-		destPath += fspath.Base(srcPath)
+-	}
+-	destConn.Path = destPath
+-	destInfo, err := c.Stat(ctx, destConn)
+-	destExists := err == nil && !destInfo.NotFound
+-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+-		return fmt.Errorf("error getting destination file info: %w", err)
+-	}
+-
+-	srcInfo, err := c.Stat(ctx, srcConn)
++	srcPath, destPath, srcInfo, err := DetermineCopyDestPath(ctx, srcConn, destConn, c, c, opts)
+ 	if err != nil {
+-		return fmt.Errorf("error getting source file info: %w", err)
+-	}
+-	if destExists {
+-		if overwrite {
+-			err = c.Delete(ctx, destConn, true)
+-			if err != nil {
+-				return fmt.Errorf("error deleting conflicting destination file: %w", err)
+-			}
+-		} else if destInfo.IsDir && srcInfo.IsDir {
+-			if !merge {
+-				return fmt.Errorf("destination and source are both directories, neither merge nor overwrite specified: %v", destConn.GetFullURI())
+-			}
+-		} else {
+-			return fmt.Errorf("destination already exists, overwrite not specified: %v", destConn.GetFullURI())
+-		}
++		return false, err
+ 	}
+ 	if srcInfo.IsDir {
+ 		if !srcHasSlash {
+@@ -114,7 +58,7 @@ func PrefixCopyInternal(ctx context.Context, srcConn, destConn *connparse.Connec
+ 		log.Printf("Copying directory: %v -> %v", srcPath, destPath)
+ 		entries, err := listEntriesPrefix(ctx, srcConn.Host, srcPath)
+ 		if err != nil {
+-			return fmt.Errorf("error listing source directory: %w", err)
++			return false, fmt.Errorf("error listing source directory: %w", err)
+ 		}
+ 
+ 		tree := pathtree.NewTree(srcPath, fspath.Separator)
+@@ -129,7 +73,7 @@ func PrefixCopyInternal(ctx context.Context, srcConn, destConn *connparse.Connec
+ 		if !srcHasSlash {
+ 			prefixToRemove = fspath.Dir(srcPath) + fspath.Separator
+ 		}
+-		return tree.Walk(func(path string, numChildren int) error {
++		return true, tree.Walk(func(path string, numChildren int) error {
+ 			// since this is a prefix filesystem, we only care about leafs
+ 			if numChildren > 0 {
+ 				return nil
+@@ -138,58 +82,23 @@ func PrefixCopyInternal(ctx context.Context, srcConn, destConn *connparse.Connec
+ 			return copyFunc(ctx, path, destFilePath)
+ 		})
+ 	} else {
+-		return copyFunc(ctx, srcPath, destPath)
++		return false, copyFunc(ctx, srcPath, destPath)
+ 	}
+ }
+ 
+-func PrefixCopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient, destClient fstype.FileShareClient, destPutFile func(host string, path string, size int64, reader io.Reader) error, opts *wshrpc.FileCopyOpts) error {
+-	merge := opts != nil && opts.Merge
+-	overwrite := opts != nil && opts.Overwrite
+-	if overwrite && merge {
+-		return fmt.Errorf("cannot specify both overwrite and merge")
+-	}
+-	srcHasSlash := strings.HasSuffix(srcConn.Path, fspath.Separator)
+-	destHasSlash := strings.HasSuffix(destConn.Path, fspath.Separator)
+-	destPath, err := CleanPathPrefix(destConn.Path)
++func PrefixCopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient, destClient fstype.FileShareClient, destPutFile func(host string, path string, size int64, reader io.Reader) error, opts *wshrpc.FileCopyOpts) (bool, error) {
++	// prefix to be used if the destination is a directory. The destPath returned in the following call only applies if the destination is not a directory.
++	destPathPrefix, err := CleanPathPrefix(destConn.Path)
+ 	if err != nil {
+-		return fmt.Errorf("error cleaning destination path: %w", err)
+-	}
+-	if !srcHasSlash {
+-		if !destHasSlash {
+-			destPath += fspath.Separator
+-		}
+-		destPath += fspath.Base(srcConn.Path)
+-	}
+-	destConn.Path = destPath
+-	destInfo, err := destClient.Stat(ctx, destConn)
+-	destExists := err == nil && !destInfo.NotFound
+-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+-		return fmt.Errorf("error getting destination file info: %w", err)
++		return false, fmt.Errorf("error cleaning destination path: %w", err)
+ 	}
++	destPathPrefix += fspath.Separator
+ 
+-	srcInfo, err := srcClient.Stat(ctx, srcConn)
++	_, destPath, srcInfo, err := DetermineCopyDestPath(ctx, srcConn, destConn, srcClient, destClient, opts)
+ 	if err != nil {
+-		return fmt.Errorf("error getting source file info: %w", err)
+-	}
+-	if destExists {
+-		if overwrite {
+-			err = destClient.Delete(ctx, destConn, true)
+-			if err != nil {
+-				return fmt.Errorf("error deleting conflicting destination file: %w", err)
+-			}
+-		} else if destInfo.IsDir && srcInfo.IsDir {
+-			if !merge {
+-				return fmt.Errorf("destination and source are both directories, neither merge nor overwrite specified: %v", destConn.GetFullURI())
+-			}
+-		} else {
+-			return fmt.Errorf("destination already exists, overwrite not specified: %v", destConn.GetFullURI())
+-		}
+-	}
+-	if err != nil {
+-		if !errors.Is(err, fs.ErrNotExist) {
+-			return err
+-		}
++		return false, err
+ 	}
++
+ 	log.Printf("Copying: %v -> %v", srcConn.GetFullURI(), destConn.GetFullURI())
+ 	readCtx, cancel := context.WithCancelCause(ctx)
+ 	defer cancel(nil)
+@@ -201,9 +110,9 @@ func PrefixCopyRemote(ctx context.Context, srcConn, destConn *connparse.Connecti
+ 		if singleFile && srcInfo.IsDir {
+ 			return fmt.Errorf("protocol error: source is a directory, but only a single file is being copied")
+ 		}
+-		fileName, err := CleanPathPrefix(fspath.Join(destPath, next.Name))
+-		if singleFile && !destHasSlash {
+-			fileName, err = CleanPathPrefix(destConn.Path)
++		fileName, err := CleanPathPrefix(fspath.Join(destPathPrefix, next.Name))
++		if singleFile {
++			fileName = destPath
+ 		}
+ 		if err != nil {
+ 			return fmt.Errorf("error cleaning path: %w", err)
+@@ -213,15 +122,70 @@ func PrefixCopyRemote(ctx context.Context, srcConn, destConn *connparse.Connecti
+ 	})
+ 	if err != nil {
+ 		cancel(err)
+-		return err
++		return false, err
++	}
++	return srcInfo.IsDir, nil
++}
++
++func DetermineCopyDestPath(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient, destClient fstype.FileShareClient, opts *wshrpc.FileCopyOpts) (srcPath, destPath string, srcInfo *wshrpc.FileInfo, err error) {
++	merge := opts != nil && opts.Merge
++	overwrite := opts != nil && opts.Overwrite
++	if overwrite && merge {
++		return "", "", nil, fmt.Errorf("cannot specify both overwrite and merge")
++	}
++
++	srcHasSlash := strings.HasSuffix(srcConn.Path, fspath.Separator)
++	srcPath = srcConn.Path
++	destHasSlash := strings.HasSuffix(destConn.Path, fspath.Separator)
++	destPath, err = CleanPathPrefix(destConn.Path)
++	if err != nil {
++		return "", "", nil, fmt.Errorf("error cleaning destination path: %w", err)
++	}
++
++	srcInfo, err = srcClient.Stat(ctx, srcConn)
++	if err != nil {
++		return "", "", nil, fmt.Errorf("error getting source file info: %w", err)
++	}
++	destInfo, err := destClient.Stat(ctx, destConn)
++	destExists := err == nil && !destInfo.NotFound
++	if err != nil && !errors.Is(err, fs.ErrNotExist) {
++		return "", "", nil, fmt.Errorf("error getting destination file info: %w", err)
++	}
++	originalDestPath := destPath
++	if !srcHasSlash {
++		if destInfo.IsDir || (!destExists && !destHasSlash && srcInfo.IsDir) {
++			destPath = fspath.Join(destPath, fspath.Base(srcConn.Path))
++		}
++	}
++	destConn.Path = destPath
++	if originalDestPath != destPath {
++		destInfo, err = destClient.Stat(ctx, destConn)
++		destExists = err == nil && !destInfo.NotFound
++		if err != nil && !errors.Is(err, fs.ErrNotExist) {
++			return "", "", nil, fmt.Errorf("error getting destination file info: %w", err)
++		}
++	}
++	if destExists {
++		if overwrite {
++			err = destClient.Delete(ctx, destConn, destInfo.IsDir)
++			if err != nil {
++				return "", "", nil, fmt.Errorf("error deleting conflicting destination file: %w", err)
++			}
++		} else if destInfo.IsDir && srcInfo.IsDir {
++			if !merge {
++				return "", "", nil, fmt.Errorf("destination and source are both directories, neither merge nor overwrite specified: %v", destConn.GetFullURI())
++			}
++		} else {
++			return "", "", nil, fmt.Errorf("destination already exists, overwrite not specified: %v", destConn.GetFullURI())
++		}
+ 	}
+-	return nil
++	return srcPath, destPath, srcInfo, nil
+ }
+ 
+ // CleanPathPrefix corrects paths for prefix filesystems (i.e. ones that don't have directories)
+ func CleanPathPrefix(path string) (string, error) {
+ 	if path == "" {
+-		return "", fmt.Errorf("path is empty")
++		return "", nil
+ 	}
+ 	if strings.HasPrefix(path, fspath.Separator) {
+ 		path = path[1:]
+diff --git a/pkg/remote/fileshare/pathtree/pathtree.go b/pkg/remote/fileshare/pathtree/pathtree.go
+index 5d4918f..f4dbb92 100644
+--- a/pkg/remote/fileshare/pathtree/pathtree.go
++++ b/pkg/remote/fileshare/pathtree/pathtree.go
+@@ -35,6 +35,7 @@ func NewTree(path string, delimiter string) *Tree {
+ 		log.Printf("Warning: multi-character delimiter '%s' may cause unexpected behavior", delimiter)
+ 	}
+ 	if path != "" && !strings.HasSuffix(path, delimiter) {
++		log.Printf("Warning: path '%s' does not end with delimiter '%s'", path, delimiter)
+ 		path += delimiter
+ 	}
+ 	return &Tree{
+@@ -60,6 +61,7 @@ func (t *Tree) Add(path string) {
+ 		relativePath = strings.TrimPrefix(path, t.RootPath)
+ 
+ 		// If the path is not a child of the root path, ignore it
++		log.Printf("relativePath: %s", relativePath)
+ 		if relativePath == path {
+ 			return
+ 		}
+@@ -68,6 +70,7 @@ func (t *Tree) Add(path string) {
+ 
+ 	// If the path is already in the tree, ignore it
+ 	if t.nodes[relativePath] != nil {
++		log.Printf("path already in tree: %s", relativePath)
+ 		return
+ 	}
+ 
+@@ -75,15 +78,18 @@ func (t *Tree) Add(path string) {
+ 	// Validate path components
+ 	for _, component := range components {
+ 		if component == "" || component == "." || component == ".." {
++			log.Printf("invalid path component: %s", component)
+ 			return // Skip invalid paths
+ 		}
+ 	}
+ 
+ 	// Quick check to see if the parent path is already in the tree, in which case we can skip the loop
+ 	if parent := t.tryAddToExistingParent(components); parent {
++		log.Printf("added to existing parent: %s", strings.Join(components, t.delimiter))
+ 		return
+ 	}
+ 
++	log.Printf("adding new path: %s", strings.Join(components, t.delimiter))
+ 	t.addNewPath(components)
+ }
+ 
+diff --git a/pkg/remote/fileshare/s3fs/s3fs.go b/pkg/remote/fileshare/s3fs/s3fs.go
+index aef9404..26c90d7 100644
+--- a/pkg/remote/fileshare/s3fs/s3fs.go
++++ b/pkg/remote/fileshare/s3fs/s3fs.go
+@@ -207,6 +207,7 @@ func (c S3Client) ReadTarStream(ctx context.Context, conn *connparse.Connection,
+ 			tarPathPrefix = bucket
+ 		}
+ 	} else if singleFile || includeDir {
++		log.Printf("singleFile or includeDir; tarPathPrefix: %v", tarPathPrefix)
+ 		// if we're including the directory itself, we need to remove the last part of the path
+ 		tarPathPrefix = fsutil.GetParentPathString(tarPathPrefix)
+ 	}
+@@ -295,6 +296,7 @@ func (c S3Client) ReadTarStream(ctx context.Context, conn *connparse.Connection,
+ 
+ 		// Walk the tree and write the tar entries
+ 		if err := tree.Walk(func(path string, numChildren int) error {
++			log.Printf("writing %v", path)
+ 			mapEntry, isFile := objMap[path]
+ 
+ 			// default vals assume entry is dir, since mapEntry might not exist
+@@ -644,20 +646,20 @@ func (c S3Client) Mkdir(ctx context.Context, conn *connparse.Connection) error {
+ }
+ 
+ func (c S3Client) MoveInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) error {
+-	err := c.CopyInternal(ctx, srcConn, destConn, opts)
++	isDir, err := c.CopyInternal(ctx, srcConn, destConn, opts)
+ 	if err != nil {
+ 		return err
+ 	}
+-	return c.Delete(ctx, srcConn, true)
++	return c.Delete(ctx, srcConn, isDir)
+ }
+ 
+-func (c S3Client) CopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient fstype.FileShareClient, opts *wshrpc.FileCopyOpts) error {
++func (c S3Client) CopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient fstype.FileShareClient, opts *wshrpc.FileCopyOpts) (bool, error) {
+ 	if srcConn.Scheme == connparse.ConnectionTypeS3 && destConn.Scheme == connparse.ConnectionTypeS3 {
+ 		return c.CopyInternal(ctx, srcConn, destConn, opts)
+ 	}
+ 	destBucket := destConn.Host
+ 	if destBucket == "" || destBucket == fspath.Separator {
+-		return fmt.Errorf("destination bucket must be specified")
++		return false, fmt.Errorf("destination bucket must be specified")
+ 	}
+ 	return fsutil.PrefixCopyRemote(ctx, srcConn, destConn, srcClient, c, func(bucket, path string, size int64, reader io.Reader) error {
+ 		_, err := c.client.PutObject(ctx, &s3.PutObjectInput{
+@@ -670,11 +672,11 @@ func (c S3Client) CopyRemote(ctx context.Context, srcConn, destConn *connparse.C
+ 	}, opts)
+ }
+ 
+-func (c S3Client) CopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) error {
++func (c S3Client) CopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) (bool, error) {
+ 	srcBucket := srcConn.Host
+ 	destBucket := destConn.Host
+ 	if srcBucket == "" || srcBucket == fspath.Separator || destBucket == "" || destBucket == fspath.Separator {
+-		return fmt.Errorf("source and destination bucket must be specified")
++		return false, fmt.Errorf("source and destination bucket must be specified")
+ 	}
+ 	return fsutil.PrefixCopyInternal(ctx, srcConn, destConn, c, opts, func(ctx context.Context, bucket, prefix string) ([]string, error) {
+ 		var entries []string
+@@ -697,66 +699,53 @@ func (c S3Client) CopyInternal(ctx context.Context, srcConn, destConn *connparse
+ 	})
+ }
+ 
+-func (c S3Client) listFilesPrefix(ctx context.Context, input *s3.ListObjectsV2Input, fileCallback func(*types.Object) (bool, error)) error {
+-	var err error
+-	var output *s3.ListObjectsV2Output
+-	objectPaginator := s3.NewListObjectsV2Paginator(c.client, input)
+-	for objectPaginator.HasMorePages() {
+-		output, err = objectPaginator.NextPage(ctx)
+-		if err != nil {
+-			var noBucket *types.NoSuchBucket
+-			if !awsconn.CheckAccessDeniedErr(&err) && errors.As(err, &noBucket) {
+-				err = noBucket
+-			}
+-			return err
+-		} else {
+-			for _, obj := range output.Contents {
+-				if cont, err := fileCallback(&obj); err != nil {
+-					return err
+-				} else if !cont {
+-					return nil
+-				}
+-			}
+-		}
+-	}
+-	return nil
+-}
+-
+ func (c S3Client) Delete(ctx context.Context, conn *connparse.Connection, recursive bool) error {
++	log.Printf("s3fs.Delete: %v", conn.GetFullURI())
+ 	bucket := conn.Host
+ 	objectKey := conn.Path
+ 	if bucket == "" || bucket == fspath.Separator {
++		log.Printf("Delete: bucket must be specified")
+ 		return errors.Join(errors.ErrUnsupported, fmt.Errorf("bucket must be specified"))
+ 	}
+ 	if objectKey == "" || objectKey == fspath.Separator {
++		log.Printf("Delete: object key must be specified")
+ 		return errors.Join(errors.ErrUnsupported, fmt.Errorf("object key must be specified"))
+ 	}
+ 	if recursive {
++		log.Printf("Deleting objects with prefix %v:%v", bucket, objectKey)
+ 		if !strings.HasSuffix(objectKey, fspath.Separator) {
+ 			objectKey = objectKey + fspath.Separator
+ 		}
+-		entries, err := c.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
++		objects := make([]types.ObjectIdentifier, 0)
++		err := c.listFilesPrefix(ctx, &s3.ListObjectsV2Input{
+ 			Bucket: aws.String(bucket),
+ 			Prefix: aws.String(objectKey),
++		}, func(obj *types.Object) (bool, error) {
++			log.Printf("Deleting object %v:%v", bucket, *obj.Key)
++			objects = append(objects, types.ObjectIdentifier{Key: obj.Key})
++			return true, nil
+ 		})
+ 		if err != nil {
++			log.Printf("Error listing objects: %v", err)
+ 			return err
+ 		}
+-		if len(entries.Contents) == 0 {
++		if len(objects) == 0 {
++			log.Printf("No objects found with prefix %v:%v", bucket, objectKey)
+ 			return nil
+ 		}
+-		objects := make([]types.ObjectIdentifier, 0, len(entries.Contents))
+-		for _, obj := range entries.Contents {
+-			objects = append(objects, types.ObjectIdentifier{Key: obj.Key})
+-		}
++		log.Printf("Deleting %d objects with prefix %v:%v", len(objects), bucket, objectKey)
+ 		_, err = c.client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+ 			Bucket: aws.String(bucket),
+ 			Delete: &types.Delete{
+ 				Objects: objects,
+ 			},
+ 		})
++		if err != nil {
++			log.Printf("Error deleting objects: %v", err)
++		}
+ 		return err
+ 	}
++	log.Printf("Deleting object %v:%v", bucket, objectKey)
+ 	_, err := c.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+ 		Bucket: aws.String(bucket),
+ 		Key:    aws.String(objectKey),
+@@ -764,6 +753,31 @@ func (c S3Client) Delete(ctx context.Context, conn *connparse.Connection, recurs
+ 	return err
+ }
+ 
++func (c S3Client) listFilesPrefix(ctx context.Context, input *s3.ListObjectsV2Input, fileCallback func(*types.Object) (bool, error)) error {
++	var err error
++	var output *s3.ListObjectsV2Output
++	objectPaginator := s3.NewListObjectsV2Paginator(c.client, input)
++	for objectPaginator.HasMorePages() {
++		output, err = objectPaginator.NextPage(ctx)
++		if err != nil {
++			var noBucket *types.NoSuchBucket
++			if !awsconn.CheckAccessDeniedErr(&err) && errors.As(err, &noBucket) {
++				err = noBucket
++			}
++			return err
++		} else {
++			for _, obj := range output.Contents {
++				if cont, err := fileCallback(&obj); err != nil {
++					return err
++				} else if !cont {
++					return nil
++				}
++			}
++		}
++	}
++	return nil
++}
++
+ func (c S3Client) Join(ctx context.Context, conn *connparse.Connection, parts ...string) (*wshrpc.FileInfo, error) {
+ 	var joinParts []string
+ 	if conn.Path == "" || conn.Path == fspath.Separator {
+diff --git a/pkg/remote/fileshare/wavefs/wavefs.go b/pkg/remote/fileshare/wavefs/wavefs.go
+index b30c4ba..fd372bd 100644
+--- a/pkg/remote/fileshare/wavefs/wavefs.go
++++ b/pkg/remote/fileshare/wavefs/wavefs.go
+@@ -422,16 +422,17 @@ func (c WaveClient) MoveInternal(ctx context.Context, srcConn, destConn *connpar
+ 	if srcConn.Host != destConn.Host {
+ 		return fmt.Errorf("move internal, src and dest hosts do not match")
+ 	}
+-	if err := c.CopyInternal(ctx, srcConn, destConn, opts); err != nil {
++	isDir, err := c.CopyInternal(ctx, srcConn, destConn, opts)
++	if err != nil {
+ 		return fmt.Errorf("error copying blockfile: %w", err)
+ 	}
+-	if err := c.Delete(ctx, srcConn, opts.Recursive); err != nil {
++	if err := c.Delete(ctx, srcConn, isDir); err != nil {
+ 		return fmt.Errorf("error deleting blockfile: %w", err)
+ 	}
+ 	return nil
+ }
+ 
+-func (c WaveClient) CopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) error {
++func (c WaveClient) CopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) (bool, error) {
+ 	return fsutil.PrefixCopyInternal(ctx, srcConn, destConn, c, opts, func(ctx context.Context, zoneId, prefix string) ([]string, error) {
+ 		entryList := make([]string, 0)
+ 		if err := listFilesPrefix(ctx, zoneId, prefix, func(wf *filestore.WaveFile) error {
+@@ -466,13 +467,13 @@ func (c WaveClient) CopyInternal(ctx context.Context, srcConn, destConn *connpar
+ 	})
+ }
+ 
+-func (c WaveClient) CopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient fstype.FileShareClient, opts *wshrpc.FileCopyOpts) error {
++func (c WaveClient) CopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, srcClient fstype.FileShareClient, opts *wshrpc.FileCopyOpts) (bool, error) {
+ 	if srcConn.Scheme == connparse.ConnectionTypeWave && destConn.Scheme == connparse.ConnectionTypeWave {
+ 		return c.CopyInternal(ctx, srcConn, destConn, opts)
+ 	}
+ 	zoneId := destConn.Host
+ 	if zoneId == "" {
+-		return fmt.Errorf("zoneid not found in connection")
++		return false, fmt.Errorf("zoneid not found in connection")
+ 	}
+ 	return fsutil.PrefixCopyRemote(ctx, srcConn, destConn, srcClient, c, func(zoneId, path string, size int64, reader io.Reader) error {
+ 		dataBuf := make([]byte, size)
+diff --git a/pkg/remote/fileshare/wshfs/wshfs.go b/pkg/remote/fileshare/wshfs/wshfs.go
+index ae0930e..41dfdd1 100644
+--- a/pkg/remote/fileshare/wshfs/wshfs.go
++++ b/pkg/remote/fileshare/wshfs/wshfs.go
+@@ -114,11 +114,11 @@ func (c WshClient) MoveInternal(ctx context.Context, srcConn, destConn *connpars
+ 	return wshclient.RemoteFileMoveCommand(RpcClient, wshrpc.CommandFileCopyData{SrcUri: srcConn.GetFullURI(), DestUri: destConn.GetFullURI(), Opts: opts}, &wshrpc.RpcOpts{Route: wshutil.MakeConnectionRouteId(destConn.Host), Timeout: timeout})
+ }
+ 
+-func (c WshClient) CopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, _ fstype.FileShareClient, opts *wshrpc.FileCopyOpts) error {
++func (c WshClient) CopyRemote(ctx context.Context, srcConn, destConn *connparse.Connection, _ fstype.FileShareClient, opts *wshrpc.FileCopyOpts) (bool, error) {
+ 	return c.CopyInternal(ctx, srcConn, destConn, opts)
+ }
+ 
+-func (c WshClient) CopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) error {
++func (c WshClient) CopyInternal(ctx context.Context, srcConn, destConn *connparse.Connection, opts *wshrpc.FileCopyOpts) (bool, error) {
+ 	if opts == nil {
+ 		opts = &wshrpc.FileCopyOpts{}
+ 	}
+diff --git a/pkg/wshrpc/wshclient/wshclient.go b/pkg/wshrpc/wshclient/wshclient.go
+index 1ded90d..243065b 100644
+--- a/pkg/wshrpc/wshclient/wshclient.go
++++ b/pkg/wshrpc/wshclient/wshclient.go
+@@ -356,9 +356,9 @@ func RecordTEventCommand(w *wshutil.WshRpc, data telemetrydata.TEvent, opts *wsh
+ }
+ 
+ // command "remotefilecopy", wshserver.RemoteFileCopyCommand
+-func RemoteFileCopyCommand(w *wshutil.WshRpc, data wshrpc.CommandFileCopyData, opts *wshrpc.RpcOpts) error {
+-	_, err := sendRpcRequestCallHelper[any](w, "remotefilecopy", data, opts)
+-	return err
++func RemoteFileCopyCommand(w *wshutil.WshRpc, data wshrpc.CommandFileCopyData, opts *wshrpc.RpcOpts) (bool, error) {
++	resp, err := sendRpcRequestCallHelper[bool](w, "remotefilecopy", data, opts)
++	return resp, err
+ }
+ 
+ // command "remotefiledelete", wshserver.RemoteFileDeleteCommand
+diff --git a/pkg/wshrpc/wshremote/wshremote.go b/pkg/wshrpc/wshremote/wshremote.go
+index da05953..4b83fa7 100644
+--- a/pkg/wshrpc/wshremote/wshremote.go
++++ b/pkg/wshrpc/wshremote/wshremote.go
+@@ -306,7 +306,7 @@ func (impl *ServerImpl) RemoteTarStreamCommand(ctx context.Context, data wshrpc.
+ 	return rtn
+ }
+ 
+-func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.CommandFileCopyData) error {
++func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.CommandFileCopyData) (bool, error) {
+ 	log.Printf("RemoteFileCopyCommand: src=%s, dest=%s\n", data.SrcUri, data.DestUri)
+ 	opts := data.Opts
+ 	if opts == nil {
+@@ -319,13 +319,13 @@ func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.C
+ 
+ 	destConn, err := connparse.ParseURIAndReplaceCurrentHost(ctx, destUri)
+ 	if err != nil {
+-		return fmt.Errorf("cannot parse destination URI %q: %w", srcUri, err)
++		return false, fmt.Errorf("cannot parse destination URI %q: %w", srcUri, err)
+ 	}
+ 	destPathCleaned := filepath.Clean(wavebase.ExpandHomeDirSafe(destConn.Path))
+ 	destinfo, err := os.Stat(destPathCleaned)
+ 	if err != nil {
+ 		if !errors.Is(err, fs.ErrNotExist) {
+-			return fmt.Errorf("cannot stat destination %q: %w", destPathCleaned, err)
++			return false, fmt.Errorf("cannot stat destination %q: %w", destPathCleaned, err)
+ 		}
+ 	}
+ 
+@@ -335,17 +335,17 @@ func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.C
+ 
+ 	if destExists && !destIsDir {
+ 		if !overwrite {
+-			return fmt.Errorf("file already exists at destination %q, use overwrite option", destPathCleaned)
++			return false, fmt.Errorf("file already exists at destination %q, use overwrite option", destPathCleaned)
+ 		} else {
+ 			err := os.Remove(destPathCleaned)
+ 			if err != nil {
+-				return fmt.Errorf("cannot remove file %q: %w", destPathCleaned, err)
++				return false, fmt.Errorf("cannot remove file %q: %w", destPathCleaned, err)
+ 			}
+ 		}
+ 	}
+ 	srcConn, err := connparse.ParseURIAndReplaceCurrentHost(ctx, srcUri)
+ 	if err != nil {
+-		return fmt.Errorf("cannot parse source URI %q: %w", srcUri, err)
++		return false, fmt.Errorf("cannot parse source URI %q: %w", srcUri, err)
+ 	}
+ 
+ 	copyFileFunc := func(path string, finfo fs.FileInfo, srcFile io.Reader) (int64, error) {
+@@ -417,15 +417,18 @@ func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.C
+ 		return finfo.Size(), nil
+ 	}
+ 
++	srcIsDir := false
++
+ 	if srcConn.Host == destConn.Host {
+ 		srcPathCleaned := filepath.Clean(wavebase.ExpandHomeDirSafe(srcConn.Path))
+ 
+ 		srcFileStat, err := os.Stat(srcPathCleaned)
+ 		if err != nil {
+-			return fmt.Errorf("cannot stat file %q: %w", srcPathCleaned, err)
++			return false, fmt.Errorf("cannot stat file %q: %w", srcPathCleaned, err)
+ 		}
+ 
+ 		if srcFileStat.IsDir() {
++			srcIsDir = true
+ 			var srcPathPrefix string
+ 			if destIsDir {
+ 				srcPathPrefix = filepath.Dir(srcPathCleaned)
+@@ -450,12 +453,12 @@ func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.C
+ 				return err
+ 			})
+ 			if err != nil {
+-				return fmt.Errorf("cannot copy %q to %q: %w", srcUri, destUri, err)
++				return false, fmt.Errorf("cannot copy %q to %q: %w", srcUri, destUri, err)
+ 			}
+ 		} else {
+ 			file, err := os.Open(srcPathCleaned)
+ 			if err != nil {
+-				return fmt.Errorf("cannot open file %q: %w", srcPathCleaned, err)
++				return false, fmt.Errorf("cannot open file %q: %w", srcPathCleaned, err)
+ 			}
+ 			defer utilfn.GracefulClose(file, "RemoteFileCopyCommand", srcPathCleaned)
+ 			var destFilePath string
+@@ -466,7 +469,7 @@ func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.C
+ 			}
+ 			_, err = copyFileFunc(destFilePath, srcFileStat, file)
+ 			if err != nil {
+-				return fmt.Errorf("cannot copy %q to %q: %w", srcUri, destUri, err)
++				return false, fmt.Errorf("cannot copy %q to %q: %w", srcUri, destUri, err)
+ 			}
+ 		}
+ 	} else {
+@@ -487,6 +490,7 @@ func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.C
+ 			numFiles++
+ 			nextpath := filepath.Join(destPathCleaned, next.Name)
+ 			log.Printf("RemoteFileCopyCommand: copying %q to %q\n", next.Name, nextpath)
++			srcIsDir = !singleFile
+ 			if singleFile && !destHasSlash {
+ 				// custom flag to indicate that the source is a single file, not a directory the contents of a directory
+ 				nextpath = destPathCleaned
+@@ -500,7 +504,7 @@ func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.C
+ 			return nil
+ 		})
+ 		if err != nil {
+-			return fmt.Errorf("cannot copy %q to %q: %w", srcUri, destUri, err)
++			return false, fmt.Errorf("cannot copy %q to %q: %w", srcUri, destUri, err)
+ 		}
+ 		totalTime := time.Since(copyStart).Seconds()
+ 		totalMegaBytes := float64(totalBytes) / 1024 / 1024
+@@ -510,7 +514,7 @@ func (impl *ServerImpl) RemoteFileCopyCommand(ctx context.Context, data wshrpc.C
+ 		}
+ 		log.Printf("RemoteFileCopyCommand: done; %d files copied in %.3fs, total of %.4f MB, %.2f MB/s, %d files skipped\n", numFiles, totalTime, totalMegaBytes, rate, numSkipped)
+ 	}
+-	return nil
++	return srcIsDir, nil
+ }
+ 
+ func (impl *ServerImpl) RemoteListEntriesCommand(ctx context.Context, data wshrpc.CommandRemoteListEntriesData) chan wshrpc.RespOrErrorUnion[wshrpc.CommandRemoteListEntriesRtnData] {
+diff --git a/pkg/wshrpc/wshrpctypes.go b/pkg/wshrpc/wshrpctypes.go
+index cc4ef1e..00be058 100644
+--- a/pkg/wshrpc/wshrpctypes.go
++++ b/pkg/wshrpc/wshrpctypes.go
+@@ -228,7 +228,7 @@ type WshRpcInterface interface {
+ 	// remotes
+ 	RemoteStreamFileCommand(ctx context.Context, data CommandRemoteStreamFileData) chan RespOrErrorUnion[FileData]
+ 	RemoteTarStreamCommand(ctx context.Context, data CommandRemoteStreamTarData) <-chan RespOrErrorUnion[iochantypes.Packet]
+-	RemoteFileCopyCommand(ctx context.Context, data CommandFileCopyData) error
++	RemoteFileCopyCommand(ctx context.Context, data CommandFileCopyData) (bool, error)
+ 	RemoteListEntriesCommand(ctx context.Context, data CommandRemoteListEntriesData) chan RespOrErrorUnion[CommandRemoteListEntriesRtnData]
+ 	RemoteFileInfoCommand(ctx context.Context, path string) (*FileInfo, error)
+ 	RemoteFileTouchCommand(ctx context.Context, path string) error
+
+```
+
+
+Review the Pull Request above and return ONLY the JSON object with your findings.

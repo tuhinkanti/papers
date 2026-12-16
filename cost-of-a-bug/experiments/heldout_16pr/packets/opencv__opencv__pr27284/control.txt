@@ -1,0 +1,757 @@
+# Pull Request Under Review
+- Repository: opencv/opencv
+- Language: C++
+- PR Number: #27284
+- Title: (unavailable)
+- Base Commit: 868fc5c581228f8f47bf4bc3ee84427acc99226a
+- Review Commit: 79afad939ecfaa332af0541db473fa94f8f425b6
+
+## Unified Diff
+```diff
+diff --git a/modules/java/generator/gen_java.py b/modules/java/generator/gen_java.py
+index 670d36c9..a77ca199 100755
+--- a/modules/java/generator/gen_java.py
++++ b/modules/java/generator/gen_java.py
+@@ -65,6 +65,7 @@ type_dict = {
+     "char"    : { "j_type" : "char", "jn_type" : "char", "jni_type" : "jchar", "suffix" : "C" },
+     "int"     : { "j_type" : "int", "jn_type" : "int", "jni_type" : "jint", "suffix" : "I" },
+     "long"    : { "j_type" : "int", "jn_type" : "int", "jni_type" : "jint", "suffix" : "I" },
++    "long long" : { "j_type" : "long", "jn_type" : "long", "jni_type" : "jlong", "suffix" : "J" },
+     "float"   : { "j_type" : "float", "jn_type" : "float", "jni_type" : "jfloat", "suffix" : "F" },
+     "double"  : { "j_type" : "double", "jn_type" : "double", "jni_type" : "jdouble", "suffix" : "D" },
+     "size_t"  : { "j_type" : "long", "jn_type" : "long", "jni_type" : "jlong", "suffix" : "J" },
+@@ -89,6 +90,13 @@ type_dict = {
+         'v_type': 'string',
+         'j_import': 'java.lang.String'
+     },
++    "byte[]": {
++        "j_type" : "byte[]",
++        "jn_type": "byte[]",
++        "jni_type": "jbyteArray",
++        "jni_name": "n_%(n)s",
++        "jni_var": "char* n_%(n)s = reinterpret_cast<char*>(env->GetByteArrayElements(%(n)s, NULL))",
++    },
+ }
+ 
+ # Defines a rule to add extra prefixes for names from specific namespaces.
+@@ -511,14 +519,14 @@ class JavaWrapperGenerator(object):
+ 
+         if classinfo.base:
+             classinfo.addImports(classinfo.base)
+-        type_dict.setdefault("Ptr_"+name, {}).update(
+-            { "j_type" : classinfo.jname,
+-              "jn_type" : "long", "jn_args" : (("__int64", ".getNativeObjAddr()"),),
+-              "jni_name" : "*((Ptr<"+classinfo.fullNameCPP()+">*)%(n)s_nativeObj)", "jni_type" : "jlong",
+-              "suffix" : "J",
+-              "j_import" : "org.opencv.%s.%s" % (self.module, classinfo.jname)
++        if ("Ptr_"+name) not in type_dict:
++            type_dict["Ptr_"+name] = {
++                "j_type" : classinfo.jname,
++                "jn_type" : "long", "jn_args" : (("__int64", ".getNativeObjAddr()"),),
++                "jni_name" : "*((Ptr<"+classinfo.fullNameCPP()+">*)%(n)s_nativeObj)", "jni_type" : "jlong",
++                "suffix" : "J",
++                "j_import" : "org.opencv.%s.%s" % (self.module, classinfo.jname)
+             }
+-        )
+         logging.info('ok: class %s, name: %s, base: %s', classinfo, name, classinfo.base)
+ 
+     def add_const(self, decl, enumType=None): # [ "const cname", val, [], [] ]
+diff --git a/modules/python/src2/cv2_convert.hpp b/modules/python/src2/cv2_convert.hpp
+index 979425c3..5ef81855 100644
+--- a/modules/python/src2/cv2_convert.hpp
++++ b/modules/python/src2/cv2_convert.hpp
+@@ -182,6 +182,29 @@ struct PyOpenCV_Converter
+     }
+ };
+ 
++// There is conflict between "long long" and "int64".
++// They are the same type on some 32-bit platforms.
++template<typename T>
++struct PyOpenCV_Converter
++    < T, typename std::enable_if< std::is_same<long long, T>::value && !std::is_same<long long, int64>::value >::type >
++{
++    static inline PyObject* from(const long long& value)
++    {
++        return PyLong_FromLongLong(value);
++    }
++
++    static inline bool to(PyObject* obj, long long& value, const ArgInfo& info)
++    {
++        CV_UNUSED(info);
++        if(!obj || obj == Py_None)
++            return true;
++        else if(PyLong_Check(obj))
++            value = PyLong_AsLongLong(obj);
++        else
++            return false;
++        return value != (long long)-1 || !PyErr_Occurred();
++    }
++};
+ 
+ // --- uchar
+ template<> bool pyopencv_to(PyObject* obj, uchar& value, const ArgInfo& info);
+diff --git a/modules/python/src2/hdr_parser.py b/modules/python/src2/hdr_parser.py
+index 27f0fe09..afcc390d 100755
+--- a/modules/python/src2/hdr_parser.py
++++ b/modules/python/src2/hdr_parser.py
+@@ -190,6 +190,8 @@ class CppHeaderParser(object):
+                 angle_stack[-1] += 1
+             elif arg_type == "struct":
+                 arg_type += " " + w
++            elif prev_w in ["signed", "unsigned", "short", "long"] and w in ["char", "short", "int", "long"]:
++                arg_type += " " + w
+             elif arg_type and arg_type != "~":
+                 arg_name = " ".join(word_list[wi:])
+                 break
+diff --git a/modules/python/src2/typing_stubs_generation/predefined_types.py b/modules/python/src2/typing_stubs_generation/predefined_types.py
+index df2fd3cc..6879d1a1 100644
+--- a/modules/python/src2/typing_stubs_generation/predefined_types.py
++++ b/modules/python/src2/typing_stubs_generation/predefined_types.py
+@@ -28,6 +28,7 @@ _PREDEFINED_TYPES = (
+     PrimitiveTypeNode.int_("uint32_t"),
+     PrimitiveTypeNode.int_("size_t"),
+     PrimitiveTypeNode.int_("int64_t"),
++    PrimitiveTypeNode.int_("long long"),
+     PrimitiveTypeNode.float_("float"),
+     PrimitiveTypeNode.float_("double"),
+     PrimitiveTypeNode.bool_("bool"),
+diff --git a/modules/videoio/include/opencv2/videoio.hpp b/modules/videoio/include/opencv2/videoio.hpp
+index 6b5c1b6c..21f1c079 100644
+--- a/modules/videoio/include/opencv2/videoio.hpp
++++ b/modules/videoio/include/opencv2/videoio.hpp
+@@ -727,7 +727,7 @@ public:
+     virtual ~IStreamReader();
+ 
+     /** @brief Read bytes from stream */
+-    virtual long long read(char* buffer, long long size) = 0;
++    CV_WRAP virtual long long read(char* buffer, long long size) = 0;
+ 
+     /** @brief Sets the stream position
+      *
+@@ -736,7 +736,7 @@ public:
+      *
+      * @see fseek
+      */
+-    virtual long long seek(long long offset, int origin) = 0;
++    CV_WRAP virtual long long seek(long long offset, int origin) = 0;
+ };
+ 
+ class IVideoCapture;
+diff --git a/modules/videoio/misc/java/filelist_common b/modules/videoio/misc/java/filelist_common
+new file mode 100644
+index 00000000..c19b6f83
+--- /dev/null
++++ b/modules/videoio/misc/java/filelist_common
+@@ -0,0 +1 @@
++misc/java/src/cpp/videoio_converters.hpp
+diff --git a/modules/videoio/misc/java/gen_dict.json b/modules/videoio/misc/java/gen_dict.json
+new file mode 100644
+index 00000000..37208928
+--- /dev/null
++++ b/modules/videoio/misc/java/gen_dict.json
+@@ -0,0 +1,23 @@
++{
++    "func_arg_fix" : {
++        "read": { "buffer": {"ctype" : "byte[]"} }
++    },
++    "type_dict": {
++        "Ptr_IStreamReader": {
++            "j_type": "IStreamReader",
++            "jn_type": "IStreamReader",
++            "jni_name": "n_%(n)s",
++            "jni_type": "jobject",
++            "jni_var": "auto n_%(n)s = makePtr<JavaStreamReader>(env, source)",
++            "j_import": "org.opencv.videoio.IStreamReader"
++        },
++        "vector_VideoCaptureAPIs": {
++            "j_type": "List<Integer>",
++            "jn_type": "List<Integer>",
++            "jni_type": "jobject",
++            "jni_var": "std::vector< cv::VideoCaptureAPIs > %(n)s",
++            "suffix": "Ljava_util_List",
++            "v_type": "vector_VideoCaptureAPIs"
++        }
++    }
++}
+diff --git a/modules/videoio/misc/java/src/cpp/videoio_converters.cpp b/modules/videoio/misc/java/src/cpp/videoio_converters.cpp
+new file mode 100644
+index 00000000..6761effb
+--- /dev/null
++++ b/modules/videoio/misc/java/src/cpp/videoio_converters.cpp
+@@ -0,0 +1,54 @@
++#include "videoio_converters.hpp"
++
++JavaStreamReader::JavaStreamReader(JNIEnv* _env, jobject _obj) : env(_env)
++{
++    obj = env->NewGlobalRef(_obj);
++    jclass cls = env->GetObjectClass(obj);
++    m_read = env->GetMethodID(cls, "read", "([BJ)J");
++    m_seek = env->GetMethodID(cls, "seek", "(JI)J");
++}
++
++JavaStreamReader::~JavaStreamReader()
++{
++    env->DeleteGlobalRef(obj);
++}
++
++long long JavaStreamReader::read(char* buffer, long long size)
++{
++    if (!m_read)
++        return 0;
++    jbyteArray jBuffer = env->NewByteArray(static_cast<jsize>(size));
++    if (!jBuffer)
++        return 0;
++    jlong res = env->CallLongMethod(obj, m_read, jBuffer, size);
++    env->GetByteArrayRegion(jBuffer, 0, static_cast<jsize>(size), reinterpret_cast<jbyte*>(buffer));
++    env->DeleteLocalRef(jBuffer);
++    return res;
++}
++
++long long JavaStreamReader::seek(long long offset, int way)
++{
++    if (!m_seek)
++        return 0;
++    return env->CallLongMethod(obj, m_seek, offset, way);
++}
++
++// Same as dnn::vector_Target_to_List
++jobject vector_VideoCaptureAPIs_to_List(JNIEnv* env, std::vector<cv::VideoCaptureAPIs>& vs)
++{
++    static jclass juArrayList   = ARRAYLIST(env);
++    static jmethodID m_create   = CONSTRUCTOR(env, juArrayList);
++    jmethodID m_add       = LIST_ADD(env, juArrayList);
++
++    static jclass jInteger = env->FindClass("java/lang/Integer");
++    static jmethodID m_create_Integer = env->GetMethodID(jInteger, "<init>", "(I)V");
++
++    jobject result = env->NewObject(juArrayList, m_create, vs.size());
++    for (size_t i = 0; i < vs.size(); ++i)
++    {
++        jobject element = env->NewObject(jInteger, m_create_Integer, vs[i]);
++        env->CallBooleanMethod(result, m_add, element);
++        env->DeleteLocalRef(element);
++    }
++    return result;
++}
+diff --git a/modules/videoio/misc/java/src/cpp/videoio_converters.hpp b/modules/videoio/misc/java/src/cpp/videoio_converters.hpp
+new file mode 100644
+index 00000000..70027df0
+--- /dev/null
++++ b/modules/videoio/misc/java/src/cpp/videoio_converters.hpp
+@@ -0,0 +1,25 @@
++#ifndef VIDEOIO_CONVERTERS_HPP
++#define VIDEOIO_CONVERTERS_HPP
++
++#include <jni.h>
++#include "opencv_java.hpp"
++#include "opencv2/core.hpp"
++#include "opencv2/videoio/videoio.hpp"
++
++class JavaStreamReader : public cv::IStreamReader
++{
++public:
++    JavaStreamReader(JNIEnv* env, jobject obj);
++    ~JavaStreamReader();
++    long long read(char* buffer, long long size) CV_OVERRIDE;
++    long long seek(long long offset, int way) CV_OVERRIDE;
++
++private:
++    JNIEnv* env;
++    jobject obj;
++    jmethodID m_read, m_seek;
++};
++
++jobject vector_VideoCaptureAPIs_to_List(JNIEnv* env, std::vector<cv::VideoCaptureAPIs>& vs);
++
++#endif
+diff --git a/modules/videoio/misc/java/test/VideoCaptureTest.java b/modules/videoio/misc/java/test/VideoCaptureTest.java
+index 9609a556..02d8ba55 100644
+--- a/modules/videoio/misc/java/test/VideoCaptureTest.java
++++ b/modules/videoio/misc/java/test/VideoCaptureTest.java
+@@ -1,27 +1,41 @@
+ package org.opencv.test.videoio;
+ 
+ import java.util.List;
++import java.io.File;
++import java.io.RandomAccessFile;
++import java.io.IOException;
++import java.io.FileNotFoundException;
+ 
++import org.opencv.core.Mat;
+ import org.opencv.core.Size;
++import org.opencv.core.MatOfInt;
+ import org.opencv.videoio.Videoio;
+ import org.opencv.videoio.VideoCapture;
++import org.opencv.videoio.IStreamReader;
+ 
+ import org.opencv.test.OpenCVTestCase;
+ 
+ public class VideoCaptureTest extends OpenCVTestCase {
++    private final static String ENV_OPENCV_TEST_DATA_PATH = "OPENCV_TEST_DATA_PATH";
+ 
+     private VideoCapture capture;
+     private boolean isOpened;
+     private boolean isSucceed;
++    private File testDataPath;
+ 
+     @Override
+     protected void setUp() throws Exception {
+         super.setUp();
+ 
+         capture = null;
+-        isTestCaseEnabled = false;
+         isSucceed = false;
+         isOpened = false;
++
++        String envTestDataPath = System.getenv(ENV_OPENCV_TEST_DATA_PATH);
++
++        if(envTestDataPath == null) throw new Exception(ENV_OPENCV_TEST_DATA_PATH + " has to be defined!");
++
++        testDataPath = new File(envTestDataPath);
+     }
+ 
+     public void testGrab() {
+@@ -61,4 +75,69 @@ public class VideoCaptureTest extends OpenCVTestCase {
+         assertNotNull(capture);
+     }
+ 
++    public void testConstructorStream() throws FileNotFoundException {
++        // Check backend is available
++        Integer apiPref = Videoio.CAP_ANY;
++        for (Integer backend : Videoio.getStreamBufferedBackends())
++        {
++            if (!Videoio.hasBackend(backend))
++                continue;
++            if (!Videoio.isBackendBuiltIn(backend))
++            {
++                int[] abi = new int[1], api = new int[1];
++                Videoio.getStreamBufferedBackendPluginVersion(backend, abi, api);
++                if (abi[0] < 1 || (abi[0] == 1 && api[0] < 2))
++                    continue;
++            }
++            apiPref = backend;
++            break;
++        }
++        if (apiPref == Videoio.CAP_ANY)
++        {
++            throw new TestSkipException();
++        }
++
++        RandomAccessFile f = new RandomAccessFile(new File(testDataPath, "cv/video/768x576.avi"), "r");
++
++        IStreamReader stream = new IStreamReader(0)
++        {
++            @Override
++            public long read(byte[] buffer, long size)
++            {
++                try
++                {
++                    return Math.max(f.read(buffer), 0);
++                }
++                catch (IOException e)
++                {
++                    System.out.println(e.getMessage());
++                    return 0;
++                }
++            }
++
++            @Override
++            public long seek(long offset, int origin)
++            {
++                try
++                {
++                    if (origin == 0)
++                        f.seek(offset);
++                    return f.getFilePointer();
++                }
++                catch (IOException e)
++                {
++                    System.out.println(e.getMessage());
++                    return 0;
++                }
++            }
++        };
++        capture = new VideoCapture(stream, apiPref, new MatOfInt());
++        assertNotNull(capture);
++        assertTrue(capture.isOpened());
++
++        Mat frame = new Mat();
++        assertTrue(capture.read(frame));
++        assertEquals(frame.rows(), 576);
++        assertEquals(frame.cols(), 768);
++    }
+ }
+
+```
+
+## Source excerpt: modules/core/include/opencv2/core/cuda/emulation.hpp (line 1)
+/*M///////////////////////////////////////////////////////////////////////////////////////
+//
+//  IMPORTANT: READ BEFORE DOWNLOADING, COPYING, INSTALLING OR USING.
+//
+//  By downloading, copying, installing or using the software you agree to this license.
+//  If you do not agree to this license, do not download, install,
+//  copy or use the software.
+//
+//
+//                           License Agreement
+//                For Open Source Computer Vision Library
+//
+// Copyright (C) 2000-2008, Intel Corporation, all rights reserved.
+// Copyright (C) 2009, Willow Garage Inc., all rights reserved.
+// Third party copyrights are property of their respective owners.
+//
+// Redistribution and use in source and binary forms, with or without modification,
+// are permitted provided that the following conditions are met:
+//
+//   * Redistribution's of source code must retain the above copyright notice,
+//     this list of conditions and the following disclaimer.
+//
+//   * Redistribution's in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * The name of the copyright holders may not be used to endorse or promote products
+//     derived from this software without specific prior written permission.
+//
+// This software is provided by the copyright holders and contributors "as is" and
+// any express or implied warranties, including, but not limited to, the implied
+// warranties of merchantability and fitness for a particular purpose are disclaimed.
+// In no event shall the Intel Corporation or contributors be liable for any direct,
+// indirect, incidental, special, exemplary, or consequential damages
+// (including, but not limited to, procurement of substitute goods or services;
+// loss of use, data, or profits; or business interruption) however caused
+// and on any theory of liability, whether in contract, strict liability,
+// or tort (including negligence or otherwise) arising in any way out of
+// the use of this software, even if advised of the possibility of such damage.
+//
+//M*/
+
+#ifndef OPENCV_CUDA_EMULATION_HPP_
+#define OPENCV_CUDA_EMULATION_HPP_
+
+#include "common.hpp"
+#include "warp_reduce.hpp"
+
+/** @file
+ * @deprecated Use @ref cudev instead.
+ */
+
+//! @cond IGNORED
+
+namespace cv { namespace cuda { namespace device
+{
+    struct Emulation
+    {
+
+        static __device__ __forceinline__ int syncthreadsOr(int pred)
+        {
+#if defined (__CUDA_ARCH__) && (__CUDA_ARCH__ < 200)
+                // just campilation stab
+                return 0;
+#else
+                return __syncthreads_or(pred);
+#endif
+        }
+
+        template<int CTA_SIZE>
+        static __forceinline__ __device__ int Ballot(int predicate)
+        {
+#if defined (__CUDA_ARCH__) && (__CUDA_ARCH__ >= 200)
+            return __ballot(predicate);
+#else
+            __shared__ volatile int cta_buffer[CTA_SIZE];
+
+            int tid = threadIdx.x;
+            cta_buffer[tid] = predicate ? (1 << (tid & 31)) : 0;
+            return warp_reduce(cta_buffer);
+#endif
+        }
+
+        struct smem
+        {
+            enum { TAG_MASK = (1U << ( (sizeof(unsigned int) << 3) - 5U)) - 1U };
+
+            template<typename T>
+            static __device__ __forceinline__ T atomicInc(T* address, T val)
+            {
+#if defined (__CUDA_ARCH__) && (__CUDA_ARCH__ < 120)
+                T count;
+                unsigned int tag = threadIdx.x << ( (sizeof(unsigned int) << 3) - 5U);
+                do
+                {
+                    count = *address & TAG_MASK;
+                    count = tag | (count + 1);
+                    *address = count;
+                } while (*address != count);
+
+                return (count & TAG_MASK) - 1;
+#else
+                return ::atomicInc(address, val);
+#endif
+            }
+
+            template<typename T>
+            static __device__ __forceinline__ T atomicAdd(T* address, T val)
+            {
+#if defined (__CUDA_ARCH__) && (__CUDA_ARCH__ < 120)
+                T count;
+                unsigned int tag = threadIdx.x << ( (sizeof(unsigned int) << 3) - 5U);
+                do
+                {
+                    count = *address & TAG_MASK;
+                    count = tag | (count + val);
+                    *address = count;
+                } while (*address != count);
+
+                return (count & TAG_MASK) - val;
+#else
+                return ::atomicAdd(address, val);
+#endif
+            }
+
+            template<typename T>
+            static __device__ __forceinline__ T atomicMin(T* address, T val)
+            {
+#if defined (__CUDA_ARCH__) && (__CUDA_ARCH__ < 120)
+                T count = ::min(*address, val);
+                do
+                {
+                    *address = count;
+                } while (*address > count);
+
+                return count;
+#else
+                return ::atomicMin(address, val);
+#endif
+            }
+        }; // struct cmem
+
+        struct glob
+        {
+            static __device__ __forceinline__ int atomicAdd(int* address, int val)
+            {
+                return ::atomicAdd(address, val);
+            }
+            static __device__ __forceinline__ unsigned int atomicAdd(unsigned int* address, unsigned int val)
+            {
+                return ::atomicAdd(address, val);
+            }
+            static __device__ __forceinline__ float atomicAdd(float* address, float val)
+            {
+            #if __CUDA_ARCH__ >= 200
+                return ::atomicAdd(address, val);
+            #else
+                int* address_as_i = (int*) address;
+                int old = *address_as_i, assumed;
+                do {
+                    assumed = old;
+                    old = ::atomicCAS(address_as_i, assumed,
+                        __float_as_int(val + __int_as_float(assumed)));
+                } while (assumed != old);
+                return __int_as_float(old);
+            #endif
+            }
+## Source excerpt: modules/videoio/test/test_video_io.cpp (line 1)
+// This file is part of OpenCV project.
+// It is subject to the license terms in the LICENSE file found in the top-level directory
+// of this distribution and at http://opencv.org/license.html.
+
+#include "test_precomp.hpp"
+#include "opencv2/core/utils/filesystem.hpp"
+
+namespace opencv_test
+{
+
+class Videoio_Test_Base
+{
+protected:
+    string ext;
+    string video_file;
+    VideoCaptureAPIs apiPref;
+protected:
+    Videoio_Test_Base() {}
+    virtual ~Videoio_Test_Base() {}
+    virtual void writeVideo() {}
+    virtual void checkFrameContent(Mat &, int) {}
+    virtual void checkFrameCount(int &) {}
+    void checkFrameRead(int idx, VideoCapture & cap)
+    {
+        //int frameID = (int)cap.get(CAP_PROP_POS_FRAMES);
+        Mat img;
+        ASSERT_NO_THROW(cap >> img);
+        //std::cout << "idx=" << idx << " img=" << img.size() << " frameID=" << frameID << std::endl;
+        ASSERT_FALSE(img.empty()) << "idx=" << idx;
+        checkFrameContent(img, idx);
+    }
+    void checkFrameSeek(int idx, VideoCapture & cap)
+    {
+        bool canSeek = false;
+        ASSERT_NO_THROW(canSeek = cap.set(CAP_PROP_POS_FRAMES, idx));
+        if (!canSeek)
+        {
+            std::cout << "Seek to frame '" << idx << "' is not supported. SKIP." << std::endl;
+            return;
+        }
+        EXPECT_EQ(idx, (int)cap.get(CAP_PROP_POS_FRAMES));
+        checkFrameRead(idx, cap);
+    }
+public:
+    void doTest()
+    {
+        if (!videoio_registry::hasBackend(apiPref))
+            throw SkipTestException(cv::String("Backend is not available/disabled: ") + cv::videoio_registry::getBackendName(apiPref));
+        if (cvtest::skipUnstableTests && apiPref == CAP_MSMF && (ext == "h264" || ext == "h265" || ext == "mpg"))
+            throw SkipTestException("Unstable MSMF test");
+#ifdef __linux__
+        if (cvtest::skipUnstableTests && apiPref == CAP_GSTREAMER &&
+            (ext == "avi" || ext == "mkv") &&
+            (video_file.find("MPEG") != std::string::npos))
+        {
+            throw SkipTestException("Unstable GSTREAMER test");
+        }
+#endif
+        writeVideo();
+        VideoCapture cap;
+        ASSERT_NO_THROW(cap.open(video_file, apiPref));
+        if (!cap.isOpened())
+        {
+            std::cout << "SKIP test: backend " << apiPref << " can't open the video: " << video_file << std::endl;
+            return;
+        }
+        int n_frames = -1;
+        EXPECT_NO_THROW(n_frames = (int)cap.get(CAP_PROP_FRAME_COUNT));
+        if (n_frames > 0)
+        {
+            ASSERT_GT(n_frames, 0);
+            checkFrameCount(n_frames);
+        }
+        else
+        {
+            std::cout << "CAP_PROP_FRAME_COUNT is not supported by backend. Assume 50 frames." << std::endl;
+            n_frames = 50;
+        }
+        // GStreamer can't read frame count of big_buck_bunny.wmv
+        if (apiPref == CAP_GSTREAMER && ext == "wmv")
+        {
+            n_frames = 125;
+        }
+
+        {
+            SCOPED_TRACE("consecutive read");
+            if (apiPref == CAP_GSTREAMER)
+            {
+                // This workaround is for GStreamer 1.3.1.1 and older.
+                // Old Gstreamer has a bug which handles the total duration 1 frame shorter
+                // Old Gstreamer are used in Ubuntu 14.04, so the following code could be removed after it's EOL
+                n_frames--;
+            }
+            for (int k = 0; k < n_frames; ++k)
+            {
+                checkFrameRead(k, cap);
+                if (::testing::Test::HasFailure() && k % 10 == 0)
+                    break;
+            }
+        }
+        bool canSeek = false;
+        EXPECT_NO_THROW(canSeek = cap.set(CAP_PROP_POS_FRAMES, 0));
+        if (!canSeek)
+        {
+            std::cout << "Seek to frame '0' is not supported. SKIP all 'seek' tests." << std::endl;
+            return;
+        }
+
+        if (ext != "wmv" && ext != "h264" && ext != "h265")
+        {
+            SCOPED_TRACE("progressive seek");
+            bool res = false;
+            EXPECT_NO_THROW(res = cap.set(CAP_PROP_POS_FRAMES, 0));
+            ASSERT_TRUE(res);
+            for (int k = 0; k < n_frames; k += 20)
+            {
+                checkFrameSeek(k, cap);
+                if (::testing::Test::HasFailure() && k % 10 == 0)
+                    break;
+            }
+        }
+
+        if (ext != "mpg" && ext != "wmv" && ext != "h264" && ext != "h265")
+        {
+            SCOPED_TRACE("random seek");
+            bool res = false;
+            EXPECT_NO_THROW(res = cap.set(CAP_PROP_POS_FRAMES, 0));
+            ASSERT_TRUE(res);
+            for (int k = 0; k < 10; ++k)
+            {
+                checkFrameSeek(cvtest::TS::ptr()->get_rng().uniform(0, n_frames), cap);
+                if (::testing::Test::HasFailure() && k % 10 == 0)
+                    break;
+            }
+        }
+    }
+};
+
+//==================================================================================================
+typedef tuple<string, VideoCaptureAPIs> Backend_Type_Params;
+
+class videoio_bunny : public Videoio_Test_Base, public testing::TestWithParam<Backend_Type_Params>
+{
+    BunnyParameters bunny_param;
+public:
+    videoio_bunny()
+    {
+        ext = get<0>(GetParam());
+        apiPref = get<1>(GetParam());
+        video_file = BunnyParameters::getFilename(String(".") + ext);
+    }
+    void doFrameCountTest()
+    {
+        if (!videoio_registry::hasBackend(apiPref))
+            throw SkipTestException(cv::String("Backend is not available/disabled: ") + cv::videoio_registry::getBackendName(apiPref));
+        if (cvtest::skipUnstableTests && apiPref == CAP_MSMF && (ext == "h264" || ext == "h265" || ext == "mpg"))
+            throw SkipTestException("Unstable MSMF test");
+        VideoCapture cap;
+        EXPECT_NO_THROW(cap.open(video_file, apiPref));
+        if (!cap.isOpened())
+        {
+            std::cout << "SKIP test: backend " << apiPref << " can't open the video: " << video_file << std::endl;
+            return;
+        }
+
+        Size actual;
+        EXPECT_NO_THROW(actu
+## Source excerpt: modules/core/include/opencv2/core/cuda/detail/transform_detail.hpp (line 1)
+/*M///////////////////////////////////////////////////////////////////////////////////////
+//
+//  IMPORTANT: READ BEFORE DOWNLOADING, COPYING, INSTALLING OR USING.
+//
+//  By downloading, copying, installing or using the software you agree to this license.
+//  If you do not agree to this license, do not download, install,
+//  copy or use the software.
+//
+//
+//                           License Agreement
+//                For Open Source Computer Vision Library
+//
+// Copyright (C) 2000-2008, Intel Corporation, all rights reserved.
+// Copyright (C) 2009, Willow Garage Inc., all rights reserved.
+// Third party copyrights are property of their respective owners.
+//
+// Redistribution and use in source and binary forms, with or without modification,
+// are permitted provided that the following conditions are met:
+//
+//   * Redistribution's of source code must retain the above copyright notice,
+//     this list of conditions and the following disclaimer.
+//
+//   * Redistribution's in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * The name of the copyright holders may not be used to endorse or promote products
+//     derived from this software without specific prior written permission.
+//
+// This software is provided by the copyright holders and contributors "as is" and
+// any express or implied warranties, including, but not limited to, the implied
+// warranties of merchantability and fitness for a particular purpose are disclaimed.
+// In no event shall the Intel Corporation or contributors be liable for any direct,
+// indire

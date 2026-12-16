@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: cline__cline#pr5177\n\n=== REFERENCE COMMENTS (2) ===\n[REF 0] path=src/core/task/index.ts lines=1320-1320 cat=Maintainability and Readability note=The checkpoint process comment is overly verbose and difficult to parse; restructure it using bullet points or shorter comments for clarity.\n[REF 1] path=src/core/task/index.ts lines=1322-1322 cat=Code Defect note=Missing error handling for the asynchronous checkpoint commit operation may cause unhandled promise rejections and leave checkpoint messages without commit hashes on failure.\n\n=== CANDIDATE FINDINGS (1) ===\n[FINDING 0] path=src/core/task/index.ts lines=1318-1332 cat=Code Defect comment=The checkpoint commit is now fire-and-forget via an unawaited `.then()` with no `.catch()`. Any rejection from `commit()` or `updateClineMessage()` becomes an unhandled promise rejection, and the original code's 'silently fails' intent no longer holds. Also, the `checkpoint_created` message is emitted before the hash exists, so the UI briefly shows a checkpoint without `lastCheckpointHash`. The PR's own NOTE says attempt_completion requires the hash before returning, which this change does not guarantee for `saveCheckpoint(true)` callers, so the 'see new changes' logic may read a stale or missing hash. Add error handling and ensure the completion path awaits the commit.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "7e8f4008684ddab94994819254d7bf74aa59c3d083572ce5abeeeedef1a4c96c",
+  "transport": "opencode-go-http"
+}

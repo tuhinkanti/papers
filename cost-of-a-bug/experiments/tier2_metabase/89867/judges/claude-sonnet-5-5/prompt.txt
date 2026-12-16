@@ -1,0 +1,143 @@
+{"c1acd1447af1d1375": {"path": "src/metabase/collections/models/collection.clj", "start_line": 534, "end_line": 535, "side": "right", "category": "Code Defect", "severity": "medium", "comment": "This applies `remote-sync-writable?` to every root collection, including namespaces that are not in `remote-synced-namespaces`. In read-only mode that helper returns false for any root with a non-nil namespace, so roots outside the four always-synced namespaces are reported as non-writable even though remote sync does not sync them. This can incorrectly deny collection creation or other writes under those roots."}}
+
+Pinned diff
+diff --git a/docs/developers-guide/api-changelog.md b/docs/developers-guide/api-changelog.md
+index f59c6f0930a2..8060ef7decc7 100644
+--- a/docs/developers-guide/api-changelog.md
++++ b/docs/developers-guide/api-changelog.md
+@@ -33,6 +33,10 @@ summary: Breaking changes to the Metabase API, listed by release.
+     ranges of tables that it describes in full, and each of its entries has a `hash`.
+   - `POST /api/warehouse/metadata/apply` returns `more` and `progress` in place of `next`.
+ 
++- Where remote sync keeps synced content read-only, `POST /api/collection` returns `403 Forbidden` for a new
++  collection at the root of the `transforms`, `snippets`, `data-actions` or `data-apps` namespace, and the root of
++  these namespaces has `can_write` `false` in every response that includes it, such as `GET /api/collection/root`.
++
+ ## Metabase 0.66.0
+ 
+ - `GET /api/search` with `verified=true` needs the Content verification feature, and returns `402 Payment Required`
+diff --git a/enterprise/backend/test/metabase_enterprise/remote_sync/read_only_test.clj b/enterprise/backend/test/metabase_enterprise/remote_sync/read_only_test.clj
+index 71c9d4fd8bf3..03508340bb48 100644
+--- a/enterprise/backend/test/metabase_enterprise/remote_sync/read_only_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/remote_sync/read_only_test.clj
+@@ -98,6 +98,27 @@
+         (mt/user-http-request :crowberto :put 200 (str "card/" (:id other)) {:name "Renamed"})
+         (is (= "Renamed" (t2/select-one-fn :name :model/Card :id (:id other))))))))
+ 
++(deftest always-synced-namespace-root-test
++  (mt/with-model-cleanup [:model/Collection]
++    (let [root-can-write #(:can_write (apply mt/user-http-request :crowberto :get 200 "collection/root"
++                                             (when % [:namespace %])))
++          create-folder  #(mt/user-http-request :crowberto :post %1 "collection"
++                                                (cond-> {:name "New folder"} %2 (assoc :namespace %2)))]
++      (doseq [collection-namespace ["transforms" "snippets" "data-actions" "data-apps"]]
++        (testing (str "the root of the " collection-namespace " namespace")
++          (testing "is read-only where synced content is read-only"
++            (remote-sync.tu/with-remote-sync [url :read-only]
++              (is (false? (root-can-write collection-namespace)))
++              (create-folder 403 collection-namespace)))
++          (testing "is writable where synced content can be changed"
++            (remote-sync.tu/with-remote-sync [url :read-write]
++              (is (true? (root-can-write collection-namespace)))
++              (create-folder 200 collection-namespace)))))
++      (testing "the root of the default namespace stays writable where synced content is read-only"
++        (remote-sync.tu/with-remote-sync [url :read-only]
++          (is (true? (root-can-write nil)))
++          (create-folder 200 nil))))))
++
+ (deftest library-api-test
+   (collections.tu/with-library-synced
+     (remote-sync.tu/with-remote-sync [url :read-only]
+diff --git a/src/metabase/actions/models.clj b/src/metabase/actions/models.clj
+index 81bd6aa8e2f2..421a0818d308 100644
+--- a/src/metabase/actions/models.clj
++++ b/src/metabase/actions/models.clj
+@@ -231,10 +231,10 @@
+   (and (nil? model-id) (nil? collection-id)))
+ 
+ (defn- collection-writable-fn
+-  "A function from one of `actions` to whether the current user can write the Collection it goes in: its own or its
+-  model's, the default root for an Action of a model outside one, and otherwise the data actions root, whose Actions
+-  remote sync keeps read-only where synced content is read-only, with the models and Collections of `actions` read
+-  once, when first asked, and a missing one answered with a 404."
++  "A function from one of `actions` to whether the current user can write the Collection the Action goes in: its own
++  Collection or its model's; the root of the default namespace for an Action whose model is in no Collection; and
++  otherwise the root of the data actions namespace, which is read-only where synced content is read-only. Reads the
++  models and Collections of `actions` once, when first asked, and throws a 404 for a missing one."
+   [actions]
+   (let [loaded       (delay
+                        (let [model-ids   (into [] (comp (keep :model_id) (distinct)) actions)
+@@ -250,8 +250,7 @@
+                           :writable    (into #{} (comp (filter mi/can-write?) (map :id))
+                                              (t2/hydrate (vec (vals collections)) :can_write))}))
+         default-root (delay (collection/can-write-collection-or-root? nil {:root-namespace nil}))
+-        actions-root (delay (and (collection/can-write-collection-or-root? nil {:root-namespace collection/data-actions-ns})
+-                                 (not (remote-sync/current-worktree-read-only?))))]
++        actions-root (delay (collection/can-write-collection-or-root? nil {:root-namespace collection/data-actions-ns}))]
+     (fn [{model-id :model_id, own-collection-id :collection_id}]
+       (let [{:keys [models collections writable]} @loaded
+             collection-id (if model-id
+diff --git a/src/metabase/collections/models/collection.clj b/src/metabase/collections/models/collection.clj
+index 6a1cc90d5eb6..9d0ca4e8231f 100644
+--- a/src/metabase/collections/models/collection.clj
++++ b/src/metabase/collections/models/collection.clj
+@@ -378,18 +378,19 @@
+   #{data-apps-ns transforms-ns snippets-ns data-actions-ns})
+ 
+ (defn- remote-sync-writable?
+-  "Whether remote sync leaves `collection` writable: any Collection unless synced content is read-only here, and then
+-  one that isn't synced, which one of an always-synced namespace and one flagged `is_remote_synced`, as every
+-  Collection under a synced top-level one is, are."
++  "Whether remote sync leaves `collection` writable: true unless synced content is read-only here and `collection` is
++  synced. A Collection is synced when remote sync always syncs its namespace, a root Collection included, or when it
++  is flagged `is_remote_synced`, as every Collection under a synced top-level one is."
+   [{collection-namespace :namespace, :keys [is_remote_synced]}]
+   (not (and (remote-sync/current-worktree-read-only?)
+             (or (contains? remote-synced-namespaces (some-> collection-namespace keyword))
+                 (boolean is_remote_synced)))))
+ 
+ (defn remote-sync-writable-collection-ids
+-  "The ids among `collection-ids` of the Collections whose content remote sync leaves writable, a nil id, the root,
+-  included: all of them unless synced content is read-only here, and then, from one query, those of Collections that
+-  aren't synced."
++  "The ids among `collection-ids` of the Collections whose content remote sync leaves writable: all of them unless
++  synced content is read-only here, and then, from one query, those of Collections that aren't synced. A nil id is
++  always kept, since this function does not know its namespace; the root of an always-synced namespace is not
++  writable where synced content is read-only, which the caller checks."
+   [collection-ids]
+   (let [ids (into #{} (remove nil?) collection-ids)]
+     (cond-> (if (and (remote-sync/current-worktree-read-only?) (seq ids))
+@@ -517,9 +518,10 @@
+                                  (perms/collection-permission-at-least? (get permissions id) :read))))))))))
+ 
+ (defn- hydrate-can-write
+-  "Sets `:can_write` on each of `collections` to whether the current user writes it: not the
+-  audit Collection, the trash or anything in it, with write permission or open to everyone, and not kept read-only by
+-  remote sync. A root Collection among them answers for itself."
++  "Sets `:can_write` on each of `collections` to whether the current user writes it: not the audit Collection, the
++  trash or anything in it, with write permission or open to everyone, and not kept read-only by remote sync. A root
++  Collection among them answers for itself, and is read-only where synced content is read-only and remote sync always
++  syncs its namespace."
+   [collections]
+   (let [rows        (into [] (remove #(or (nil? %) (collection.root/is-root-collection? %))) collections)
+         _           (run! check-can-write-keys rows)
+@@ -532,7 +534,8 @@
+         nil
+ 
+         (collection.root/is-root-collection? collection)
+-        (assoc collection :can_write (get roots (:namespace collection)))
++        (assoc collection :can_write (and (get roots (:namespace collection))
++                                          (remote-sync-writable? collection)))
+ 
+         :else
+         (assoc collection :can_write
+@@ -579,7 +582,8 @@
+   "The ids among `collection-ids`, a nil id for the root Collection of the `:root-namespace` option included, of the
+   Collections whose content the current user writes, from one permission read and, where synced content is read-only,
+   one more: those they write, that remote sync leaves writable and, with the `:audit-rules?` option, as for Cards and
+-  Dashboards, that aren't the audit Collection."
++  Dashboards, that aren't the audit Collection. The nil id counts as left writable by remote sync for every
++  `:root-namespace`, an always-synced one included."
+   [collection-ids {:keys [audit-rules?] :as options}]
+   (let [permissions   (perms/collection-permissions-for-user (api/current-user-info) (vec collection-ids)
+                                                              (select-keys options [:root-namespace]))

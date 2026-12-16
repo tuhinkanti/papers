@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "src/networking.c",
+   "start_line": 2038,
+   "end_line": 2041,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "In writeToReplica's multiple-blocks path, the iov array is capped at min(IOV_MAX, c->conn->iovcnt), but the loop breaks only on last_node or iovcnt limit; if the iovec limit is hit before last_node, the remaining data is silently not written while c->nwritten is set to totwritten. postWriteToReplica then advances ref_repl_buf_node by that count, which is correct, but the partial-write path inside the while(iovcnt>0) loop mutates iov/iovcnt through a pointer that is never reset, so when connWritev returns a partial write the code correctly shifts iov, yet the single-block early-return path sets c->nwritten without clearing a previous value on the total_bytes==0 early return, leaving stale nwritten that postWriteToReplica will double-count into stat_net_repl_output_bytes and the ref block position."
+  },
+  {
+   "path": "src/networking.c",
+   "start_line": 2019,
+   "end_line": 2027,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "postWriteToReplica dereferences listNodeValue(curr) before checking that c->ref_repl_buf_node is non-NULL, and the loop assumes nwritten + ref_block_pos fits in the chain; if a replica client has an unset ref_repl_buf_node (e.g. freshly attached before any buffer block is assigned) and nwritten > 0, this is a NULL dereference. The function has no guard for a NULL ref_repl_buf_node, unlike the main-thread path which checks listLast for emptiness."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 27337,
+ "output_tokens": 589
+}

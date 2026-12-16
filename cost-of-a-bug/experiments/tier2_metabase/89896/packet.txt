@@ -1,0 +1,301 @@
+diff --git a/.claude/skills/_shared/clojure-style-guide.md b/.claude/skills/_shared/clojure-style-guide.md
+index c0ff16b484b6..0a6d71c4cd23 100644
+--- a/.claude/skills/_shared/clojure-style-guide.md
++++ b/.claude/skills/_shared/clojure-style-guide.md
+@@ -738,9 +738,9 @@ Other useful map ops:
+ - **Hand-rolled `(str/split host #":")` for origin/host comparison** — mis-handles IPv6. Use `mw.security/parse-url` (or `try-parse-url` for client-controlled input).
+ - **`(subs (pr-str huge) 0 N)` on a log path** — the multi-MB string is already allocated. Bind `*print-length*`/`*print-level*` around `pr-str` instead.
+ - **New retry loop / new "find this column" helper / new transform-source-type predicate** — search first. `metabase.util.retry/with-retry`, `metabase.lib.equality/find-matching-column`, and `metabase.transforms.feature-gating/any-transforms-enabled?` already exist (along with many others). Reviewers ask "isn't there already an X for this?" more than any single idiom.
+-- **Plain `defn` when the function has any real contract** — `mu/defn` (or `mu/defn-`) with `:- schema` on the return and each param is the house default; reserve plain `defn` for trivial dev/helper code.
++- **Plain `defn` or `defn-` in a source namespace** — use `mu/defn` in place of `defn`, and `mu/defn-` in place of `defn-`, with a `:- schema` on the return value and on each argument. This holds in every source namespace, `dev/` included, and also in a namespace that uses no `mu/defn` yet. Fall back to plain `defn` only when there is genuinely no contract to state. Helper functions in test namespaces may use plain `defn` and `defn-`.
+ - **`(:import (java.time …))` + `(LocalDate/now)`** in new code — use `[java-time.api :as t]` + `[metabase.util.date-2 :as u.date]`. Direct `java.time` interop only when a Java API genuinely needs the class.
+-- **Vanilla `defmethod`** — use `methodical/defmethod` (it takes a docstring; the codebase uses it uniformly).
++- **Vanilla `defmethod`** — use `mu/defmethod`, with schemas as for `mu/defn`. A method of a multimethod defined with `methodical/defmulti` is the exception: write it with `methodical/defmethod`, which such a multimethod needs. Do not use `methodical/defmethod` for a multimethod defined with plain `defmulti`.
+ - **`(when (premium/has-feature? :flag) …)` in code** — gate via `defenterprise` so OSS/EE bodies live in their respective namespaces; never sprinkle runtime feature checks.
+ - **`(set! *warn-on-reflection* true)` missing from a file that does Java interop, or present in one that does not** — the line is there to surface reflective calls, so it follows the interop, not the convention of neighbouring files. In `.cljc`, it is `#?(:clj (set! *warn-on-reflection* true))` when a `:clj` branch does interop. See the `*warn-on-reflection*` paragraph under "Code Organization".
+ - **`(ns … (:require [a :as a] [b :as b]))` on one line; `(:import java.io.File java.net.URI)` bare** — both wrong shapes. Requires one per line under `:require`, imports as `(Package Class)` lists.
+diff --git a/docs/developers-guide/api-changelog.md b/docs/developers-guide/api-changelog.md
+index 775ae016f6a0..d829762c9eb6 100644
+--- a/docs/developers-guide/api-changelog.md
++++ b/docs/developers-guide/api-changelog.md
+@@ -36,9 +36,24 @@ summary: Breaking changes to the Metabase API, listed by release.
+ - Endpoints that return a Card, such as `GET /api/card/:id` and `GET /api/card`, return `null` for the `dimensions`
+   and `dimension_mappings` of a Metric that stores no dimension list. Before, these endpoints returned a computed
+   list for a Metric created before 0.64. A Metric's list is now stored only when a user edits its dimensions or an
+-  import carries one: `GET /api/metric/:id` and the other readers of a Metric no longer store it. A list that one of
+-  those readers stored before this release stays stored. Use `GET /api/metric/:id` to get the dimensions of a Metric
+-  whether it stores a list or not.
++  import carries one: `GET /api/metric/:id` and the other readers of a Metric no longer store it. Use
++  `GET /api/metric/:id` to get the dimensions of a Metric whether it stores a list or not.
++
++- A Metric now stores the dimension list that a user edited as a list of curated dimensions, each naming its column,
++  in place of `dimensions` and `dimension_mappings`. Endpoints that return a Card do not return the curated list, and
++  return `null` for the `dimensions` and `dimension_mappings` of a Metric whose list was edited or imported in this
++  release or later. A list stored before this release is still returned by these endpoints until it is edited or
++  imported again. `GET /api/metric/:id` and `GET /api/metric/:id/dimension` return `dimensions` and
++  `dimension_mappings` in the same shape as before, computed from the curated list on each request:
++
++  - A dimension shows the display name of its column unless a user or an import gave it one, and the types, group
++    and field values setting that its column has now. Before, these were copies made when the list was stored. A
++    list stored before this release keeps the display names it stored until it is edited or imported again.
++  - With `include-orphaned=true`, a dimension whose column is gone or hidden has its `id`, `name`, `status` and
++    `status_message`, and the display name, description, default temporal unit and default flag that were set for
++    it. Its `effective_type` and `semantic_type` are `null`, it has no `sources` or `group`, and it has no entry in
++    `dimension_mappings`. Only admins get orphaned dimensions.
++  - `GET /api/metric/:id` and `GET /api/metric/:id/dimension` no longer write to the Metric.
+ 
+ - For a Metric that stores no dimension list, `GET /api/metric/:id` and `GET /api/metric/:id/dimension` return its
+   default dimensions, computed by one rule whatever the Metric's age: the columns of the Metric's own table and of the
+diff --git a/enterprise/backend/src/metabase_enterprise/data_apps/generate/schema/metric.clj b/enterprise/backend/src/metabase_enterprise/data_apps/generate/schema/metric.clj
+index 634956b79572..f6ea8b14aa54 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_apps/generate/schema/metric.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_apps/generate/schema/metric.clj
+@@ -6,10 +6,12 @@
+    [metabase-enterprise.data-apps.generate.schema.common :as schemas.common]
+    [metabase.lib-be.core :as lib-be]
+    [metabase.lib.core :as lib]
++   [metabase.lib.schema.id :as lib.schema.id]
+    [metabase.metabot.core :as metabot]
+    [metabase.metrics.core :as metrics]
+    [metabase.util :as u]
+-   [metabase.util.log :as log]))
++   [metabase.util.log :as log]
++   [metabase.util.malli :as mu]))
+ 
+ (set! *warn-on-reflection* true)
+ 
+@@ -149,12 +151,11 @@
+                                                    mapping-source-field-id)))
+           dimensions)))
+ 
+-(defn- sync-and-fetch-metric-dimensions!
+-  "Syncs the stored dimensions of the metrics with `metric-ids`, and returns, by metric id, the dimensions of each
+-  metric with mapping metadata: the list the metric stores, or its default list, computed and not stored, when it
+-  stores none. A metric whose default list cannot be computed is logged and has no dimensions."
+-  [metric-ids]
+-  (metrics/sync-dimensions! :metadata/metric metric-ids)
++(mu/defn- dimensions-by-metric-id :- [:map-of ::lib.schema.id/card [:sequential :map]]
++  "The dimensions of each of the metrics with `metric-ids`, by metric id, with mapping metadata: its curated list, or
++  its default list when it has none. The list is computed and not stored. A metric whose list cannot be computed is
++  logged and has no dimensions."
++  [metric-ids :- [:sequential ::lib.schema.id/card]]
+   (into {}
+         (map (fn [{:keys [id dimensions dimension_mappings]}]
+                [id (enrich-dimensions-with-mappings dimensions dimension_mappings)]))
+@@ -259,7 +260,7 @@
+   [database-id cards]
+   (let [metadata-provider (lib-be/application-database-metadata-provider database-id)
+         details           (metrics-details database-id cards)
+-        persisted         (sync-and-fetch-metric-dimensions! (mapv :id cards))
++        persisted         (dimensions-by-metric-id (mapv :id cards))
+         dimensions        (mapv #(metric-dimensions %1 (persisted (:id %2))) details cards)
+         field-table-ids   (field-table-ids (into [] cat dimensions))
+         pairs             (mapv #(metric-dimensions-with-table-ids %1 (source-card-id %2) field-table-ids) dimensions cards)
+diff --git a/enterprise/backend/test/metabase_enterprise/data_apps/api_test.clj b/enterprise/backend/test/metabase_enterprise/data_apps/api_test.clj
+index 1527bdbc4038..5865132b3c6d 100644
+--- a/enterprise/backend/test/metabase_enterprise/data_apps/api_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/data_apps/api_test.clj
+@@ -513,6 +513,38 @@
+                  (is (= (t2/with-call-count [call-count] (generate small) (call-count))
+                         (t2/with-call-count [call-count] (generate large) (call-count)))))))))))))
+ 
++(deftest generate-schema-of-unconverted-metric-writes-nothing-test
++  (testing "generating the schema of a metric that stores its dimension list in the earlier format writes nothing to it"
++    (mt/with-premium-features #{:data-apps}
++      (data-apps.tu/do-with-library!
++       (fn [{:keys [metrics-id]}]
++         (mt/with-temp [:model/Card {metric-id :id} {:name          "Venue count"
++                                                     :type          :metric
++                                                     :collection_id metrics-id
++                                                     :database_id   (mt/id)
++                                                     :dataset_query (metrics.tu/count-metric-query :venues)}]
++           (let [{:keys [dimensions]} (metrics.tu/store-every-reachable-dimension! metric-id)
++                 row                  #(t2/query-one {:select [:curated_dimensions :dimensions :dimension_mappings
++                                                               :updated_at]
++                                                      :from   [(t2/table-name :model/Card)]
++                                                      :where  [:= :id metric-id]})]
++             ;; The column of PRICE exists, so a generation that refreshes the stored status has something to write.
++             (t2/update! :model/Card :id metric-id
++                         {:dimensions (mapv #(cond-> % (= "PRICE" (:name %)) (assoc :status :status/orphaned))
++                                            dimensions)
++                          :updated_at #t "2000-01-01T00:00:00Z"})
++             (let [before (row)]
++               (testing "premise: the row stores a stale status and no curated list"
++                 (is (nil? (:curated_dimensions before)))
++                 (is (= #{:status/orphaned}
++                        (into #{}
++                              (comp (filter (comp #{"PRICE"} :name)) (map :status))
++                              (t2/select-one-fn :dimensions :model/Card :id metric-id)))))
++               (let [[{:keys [contents]}] (mt/user-http-request :crowberto :get 200 "ee/apps/generate/schema"
++                                                                :metric-ids metric-id)]
++                 (is (str/includes? contents (str "id: " metric-id ","))))
++               (is (= before (row)))))))))))
++
+ (deftest generate-queries-test
+   (mt/with-premium-features #{:data-apps}
+     (data-apps.tu/with-published-tables! [(mt/id :venues)]
+diff --git a/enterprise/backend/test/metabase_enterprise/dependencies/calculation_test.clj b/enterprise/backend/test/metabase_enterprise/dependencies/calculation_test.clj
+index 3ef2239533b0..2f7f3e638ce9 100644
+--- a/enterprise/backend/test/metabase_enterprise/dependencies/calculation_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/dependencies/calculation_test.clj
+@@ -75,26 +75,39 @@
+               :table #{checkins-id venues-id users-id}}
+              (calculate-deps :card card))))))
+ 
+-(deftest ^:parallel upstream-deps-metric-dimension-mappings-test
+-  (testing "a metric v2's dimension mappings contribute their columns' tables as dependencies, even
+-            when the base query doesn't reference them"
++(deftest ^:parallel upstream-deps-metric-curated-dimensions-test
++  (testing "the tables that the curated dimensions of a metric map to are dependencies, even when the base query
++            doesn't reference them"
+     (let [mp            (mt/metadata-provider)
+           venues-id     (mt/id :venues)
+           categories-id (mt/id :categories)
+           base-query    (-> (lib/query mp (lib.metadata/table mp venues-id))
+-                            (lib/aggregate (lib/count)))]
+-      (mt/with-temp [:model/Card metric {:type               :metric
+-                                         :dataset_query      base-query
+-                                         :dimension_mappings [{:type         :table
+-                                                               :dimension-id "550e8400-e29b-41d4-a716-446655440000"
+-                                                               :table-id     categories-id
+-                                                               :target       [:field {} (mt/id :categories :name)]}]}]
++                            (lib/aggregate (lib/count)))
++          dimension     (fn [curated-dimension]
++                          (assoc curated-dimension :id (str (random-uuid)), :name (:column curated-dimension)))]
++      (mt/with-temp [:model/Card curated {:type               :metric
++                                          :dataset_query      base-query
++                                          ;; `CATEGORIES.NAME` is reached through the foreign key `VENUES.CATEGORY_ID`.
++                                          :curated_dimensions [(dimension {:column "PRICE"})
++                                                               (dimension {:column "NAME", :fk "CATEGORY_ID"})]}
++                     :model/Card orphaned {:type               :metric
++                                           :dataset_query      base-query
++                                           :curated_dimensions [(dimension {:column "NO_SUCH_COLUMN"
++                                                                            :fk     "CATEGORY_ID"})]}
++                     :model/Card blank    {:type          :metric
++                                           :dataset_query base-query}]
+         (is (= {:card    #{}
+                 :measure #{}
+                 :segment #{}
+                 :table   #{venues-id categories-id}}
+-               (calculate-deps :card metric))
+-            "the mapped column's table (categories) is a dependency alongside the query's own table (venues)")))))
++               (calculate-deps :card curated))
++            "the mapped column's table (categories) is a dependency alongside the query's own table (venues)")
++        (testing "a dimension whose column is gone maps to no table"
++          (is (= #{venues-id}
++                 (:table (calculate-deps :card orphaned)))))
++        (testing "a metric with no curated dimensions depends on the tables of its query"
++          (is (= #{venues-id}
++                 (:table (calculate-deps :card blank)))))))))
+ 
+ (deftest ^:parallel upstream-deps-card-implicit-join-filter-test
+   (let [mp (mt/metadata-provider)
+diff --git a/enterprise/backend/test/metabase_enterprise/dependencies/task/dependency_test.clj b/enterprise/backend/test/metabase_enterprise/dependencies/task/dependency_test.clj
+index 18d5ee403661..c4804c133486 100644
+--- a/enterprise/backend/test/metabase_enterprise/dependencies/task/dependency_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/dependencies/task/dependency_test.clj
+@@ -891,14 +891,16 @@
+        (let [base (-> (lib/query mp (lib.metadata/table mp (mt/id :venues)))
+                       (lib/aggregate (lib/count)))]
+          (mt/with-temp [:model/Card {card-id :id} {:type :metric :dataset_query base}]
+-           ;; Set the mappings after insert: a freshly-inserted metric with nil `:dimensions` counts as
+-           ;; uncurated, so the after-insert dimension auto-sync would seed dimensions from the query and
+-           ;; overwrite mappings passed to with-temp. A plain update sticks — the after-update hook only
+-           ;; re-syncs when `:dataset_query` changes.
+-           (card/update-cards! [{:id card-id :dimension_mappings [{:type         :table
+-                                                                   :dimension-id "550e8400-e29b-41d4-a716-446655440000"
+-                                                                   :table-id     (mt/id :categories)
+-                                                                   :target       (lib/ref (lib.metadata/field mp (mt/id :categories :name)))}]}])
++           (deps.test/synchronously-run-dependency-job!)
++           (is (not (pending? :card card-id)))
++           (is (not (t2/exists? :model/Dependency :from_entity_type :card :from_entity_id card-id
++                                :to_entity_type :table :to_entity_id (mt/id :categories))))
++           ;; `CATEGORIES.NAME` is reached through the foreign key `VENUES.CATEGORY_ID`.
++           (card/update-cards! [{:id                 card-id
++                                 :curated_dimensions [{:id     "550e8400-e29b-41d4-a716-446655440000"
++                                                       :name   "NAME"
++                                                       :column "NAME"
++                                                       :fk     "CATEGORY_ID"}]}])
+            (assert-pending :card card-id)
+            (deps.test/synchronously-run-dependency-job!)
+            (is (t2/exists? :model/Dependency :from_entity_type :card :from_entity_id card-id
+diff --git a/enterprise/backend/test/metabase_enterprise/serialization/v2/e2e_test.clj b/enterprise/backend/test/metabase_enterprise/serialization/v2/e2e_test.clj
+index 88fba900babf..33d1a53b4992 100644
+--- a/enterprise/backend/test/metabase_enterprise/serialization/v2/e2e_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/serialization/v2/e2e_test.clj
+@@ -23,6 +23,7 @@
+    [metabase.lib-be.core :as lib-be]
+    [metabase.lib.core :as lib]
+    [metabase.lib.metadata :as lib.metadata]
++   [metabase.metrics.core :as metrics]
+    [metabase.model-persistence.settings :as model-persistence.settings]
+    [metabase.queries.card-schema :as card-schema]
+    [metabase.queries.models.card :as queries.card]
+@@ -965,48 +966,53 @@
+                           (t2/select-one :model/Card :name "Metric Consuming Question Card"))))))))))))
+ 
+ (deftest metric-dimensions-round-trip-test
+-  (testing "a metric's curated dimensions and mappings survive export to YAML files and import"
++  (testing "a metric's curated dimensions survive export to YAML files and import"
+     (ts/with-random-dump-dir [dump-dir "serdesv2-"]
+       (ts/with-dbs [source-db dest-db]
+         (ts/with-db source-db
+-          (let [dim-id "11111111-1111-4111-8111-111111111111"]
++          (let [dim-id  "11111111-1111-4111-8111-111111111111"
++                curated [{:id                    dim-id
++                          :name                  "CATEGORY"
++                          :column                "CATEGORY"
++                          :fk                    "PRODUCT_ID"
++                          :display-name          "Product category"
++                          :default               true}
++                         {:id                    "22222222-2222-4222-8222-222222222222"
++                          :name                  "CREATED_AT"
++                          :column                "CREATED_AT"
++                          :default-temporal-unit :month}]]
+             (mt/with-temp
+               [:model/Collection {coll-id :id} {:name "Collection"}
+                :model/Card       _metric       {:name               "Metric With Dimensions"
+                                                 :collection_id      coll-id
+                                                 :type               :metric
+                                                 :dataset_query      (mt/mbql-query orders {:aggregation [[:count]]})
+-                                                :dimensions         [{:id             dim-id
+-                                                                      :name           "CATEGORY"
+-                                                                      :display-name   "Category"
+-                                                                      :effective-type :type/Text
+-                                                                      :status         :status/active
+-                                                                      :sources        [{:type     :field
+-                                                                                        :field-id (mt/id :products :category)}]}]
+-                                                :dimension_mappings [{:type         :table
+-                                                                      :table-id     (mt/id :products)
+-                                                                      :dimension-id dim-id
+-                                                                      :target       [:field
+-                                                                                     {:lib/uuid     "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+-                                                                                      :source-field (mt/id :orders :product_id)}
+-                                                                                     (mt/id :products :category)]}]}]
++                                                :curated_dimensions curated}]
+               (let [extraction (into [] (extract/extract {:include-h2? true}))]
+                 (storage/store! (seq extraction) (storage.files/file-writer dump-dir)))
+               (ts/with-db dest-db
+                 (is (serdes.load/load-metabase! (ingest/ingest-yaml dump-dir))
+                     "successful")
+-                (is (=? {:dimensions         [{:id             dim-id
+-                                               :effective-type :type/Text
+-                                               :status         :status/active
+-                                               :sources        [{:type     :field
+-                                                                 :field-id (mt/id :products :category)}]}]
+-                         :dimension_mappings [{:type         :table
+-                                               :table-id     (mt/id :products)
+-                                               :dimension-id dim-id
+-                                               :target       [:field
+-                                                              {:source-field (mt/id :orders :product_id)}
+-                                                              (mt/id :products :category)]}]}
+-                        (t2/select-one :model/Card :name "Metric With Dimensions")))))))))))
++                (let [metric (t2/select-one :model/Card :name "Metric With Dimensions")]
++                  (is (= curated (:curated_dimensions metric)))
++                  (testing "a reader gets each dimension mapped to its column"
++                    (is (=? {:dimensions         [{:id             dim-id
++                                                   :display-name   "Product category"
+
+[... file diff clipped ...]
+
+[Bounded packet: showing portions of 7 of 56 changed files.]

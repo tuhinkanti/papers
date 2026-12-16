@@ -1,0 +1,2244 @@
+# Pull Request Under Review
+- Repository: linera-io/linera-protocol
+- Language: Rust
+- PR Number: #4639
+- Title: Add a limit for the number of received_log entries in a chain info response
+- Base Commit: c31634e52d719fdf60694f47812e2f007022ae26
+- Review Commit: 3535ddb83de7dfae5db1732a7f1535031d31380a
+
+## Unified Diff
+```diff
+diff --git a/linera-core/src/chain_worker/mod.rs b/linera-core/src/chain_worker/mod.rs
+index e956790..0b29d68 100644
+--- a/linera-core/src/chain_worker/mod.rs
++++ b/linera-core/src/chain_worker/mod.rs
+@@ -14,5 +14,5 @@ pub(crate) use self::state::CrossChainUpdateHelper;
+ pub(crate) use self::{
+     actor::{ChainWorkerActor, ChainWorkerRequest},
+     config::ChainWorkerConfig,
+-    state::BlockOutcome,
++    state::{BlockOutcome, CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES},
+ };
+diff --git a/linera-core/src/chain_worker/state.rs b/linera-core/src/chain_worker/state.rs
+index b3f0664..4edbfc3 100644
+--- a/linera-core/src/chain_worker/state.rs
++++ b/linera-core/src/chain_worker/state.rs
+@@ -48,6 +48,10 @@ use crate::{
+     worker::{NetworkActions, Notification, Reason, WorkerError},
+ };
+ 
++/// The maximum number of entries in a received_log included in a ChainInfo response.
++// TODO(#4638): Revisit the number.
++pub const CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES: usize = 1000;
++
+ /// The state of the chain worker.
+ pub(crate) struct ChainWorkerState<StorageClient>
+ where
+@@ -1411,7 +1415,9 @@ where
+         info.requested_sent_certificate_hashes = hashes;
+         if let Some(start) = query.request_received_log_excluding_first_n {
+             let start = usize::try_from(start).map_err(|_| ArithmeticError::Overflow)?;
+-            info.requested_received_log = chain.received_log.read(start..).await?;
++            let end = (start.saturating_add(CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES))
++                .min(chain.received_log.count());
++            info.requested_received_log = chain.received_log.read(start..end).await?;
+         }
+         if query.request_manager_values {
+             info.manager.add_values(&chain.manager);
+diff --git a/linera-core/src/client/mod.rs b/linera-core/src/client/mod.rs
+index db91a66..9fdbaa2 100644
+--- a/linera-core/src/client/mod.rs
++++ b/linera-core/src/client/mod.rs
+@@ -69,6 +69,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
+ use tracing::{debug, error, info, instrument, trace, warn, Instrument as _};
+ 
+ use crate::{
++    chain_worker::CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES,
+     data_types::{ChainInfo, ChainInfoQuery, ChainInfoResponse, ClientOutcome, RoundTimeout},
+     environment::Environment,
+     local_node::{LocalChainInfoExt as _, LocalNodeClient, LocalNodeError},
+@@ -842,9 +843,18 @@ impl<Env: Environment> Client<Env> {
+         let (max_epoch, committees) = self.admin_committees().await?;
+ 
+         // Retrieve the list of newly received certificates from this validator.
+-        let query = ChainInfoQuery::new(chain_id).with_received_log_excluding_first_n(tracker);
+-        let info = remote_node.handle_chain_info_query(query).await?;
+-        let remote_log = info.requested_received_log;
++        let mut remote_log = Vec::new();
++        let mut offset = tracker;
++        loop {
++            let query = ChainInfoQuery::new(chain_id).with_received_log_excluding_first_n(offset);
++            let info = remote_node.handle_chain_info_query(query).await?;
++            let received_entries = info.requested_received_log.len();
++            offset += received_entries as u64;
++            remote_log.extend(info.requested_received_log);
++            if received_entries < CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES {
++                break;
++            }
++        }
+         let remote_heights = Self::heights_per_chain(&remote_log);
+ 
+         // Obtain the next block height we need in the local node, for each chain.
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `linera-core/src/chain_worker/mod.rs` (at 3535ddb83de7)
+```
+    1 | // Copyright (c) Zefchain Labs, Inc.
+    2 | // SPDX-License-Identifier: Apache-2.0
+    3 | 
+    4 | //! A worker to handle a single chain.
+    5 | 
+    6 | mod actor;
+    7 | mod config;
+    8 | mod delivery_notifier;
+    9 | mod state;
+   10 | 
+   11 | pub(super) use self::delivery_notifier::DeliveryNotifier;
+   12 | #[cfg(test)]
+   13 | pub(crate) use self::state::CrossChainUpdateHelper;
+   14 | pub(crate) use self::{
+   15 |     actor::{ChainWorkerActor, ChainWorkerRequest},
+   16 |     config::ChainWorkerConfig,
+   17 |     state::{BlockOutcome, CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES},
+   18 | };
+```
+
+### File: `linera-core/src/chain_worker/state.rs` (at 3535ddb83de7)
+```
+    1 | // Copyright (c) Zefchain Labs, Inc.
+    2 | // SPDX-License-Identifier: Apache-2.0
+    3 | 
+    4 | //! The state and functionality of a chain worker.
+    5 | 
+    6 | use std::{
+    7 |     borrow::Cow,
+    8 |     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    9 |     iter,
+   10 |     sync::{self, Arc},
+   11 | };
+   12 | 
+   13 | use futures::future::Either;
+   14 | use linera_base::{
+   15 |     crypto::{CryptoHash, ValidatorPublicKey},
+   16 |     data_types::{
+   17 |         ApplicationDescription, ArithmeticError, Blob, BlockHeight, Epoch, Round, Timestamp,
+   18 |     },
+   19 |     ensure,
+   20 |     hashed::Hashed,
+   21 |     identifiers::{AccountOwner, ApplicationId, BlobId, BlobType, ChainId, EventId, StreamId},
+   22 | };
+   23 | use linera_chain::{
+   24 |     data_types::{
+   25 |         BlockExecutionOutcome, BlockProposal, IncomingBundle, MessageAction, MessageBundle,
+   26 |         OriginalProposal, ProposalContent, ProposedBlock,
+   27 |     },
+   28 |     manager,
+   29 |     types::{Block, ConfirmedBlockCertificate, TimeoutCertificate, ValidatedBlockCertificate},
+   30 |     ChainError, ChainExecutionContext, ChainStateView, ExecutionResultExt as _,
+   31 | };
+   32 | use linera_execution::{
+   33 |     system::EPOCH_STREAM_NAME, Committee, ExecutionStateView, Query, QueryOutcome,
+   34 |     ServiceRuntimeEndpoint,
+   35 | };
+   36 | use linera_storage::{Clock as _, ResultReadCertificates, Storage};
+   37 | use linera_views::{
+   38 |     context::{Context, InactiveContext},
+   39 |     views::{ClonableView, ReplaceContext as _, RootView as _, View as _},
+   40 | };
+   41 | use tokio::sync::{oneshot, OwnedRwLockReadGuard, RwLock, RwLockWriteGuard};
+   42 | use tracing::{debug, instrument, trace, warn};
+   43 | 
+   44 | use super::{ChainWorkerConfig, ChainWorkerRequest, DeliveryNotifier};
+   45 | use crate::{
+   46 |     data_types::{ChainInfo, ChainInfoQuery, ChainInfoResponse, CrossChainRequest},
+   47 |     value_cache::ValueCache,
+   48 |     worker::{NetworkActions, Notification, Reason, WorkerError},
+   49 | };
+   50 | 
+   51 | /// The maximum number of entries in a received_log included in a ChainInfo response.
+   52 | // TODO(#4638): Revisit the number.
+   53 | pub const CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES: usize = 1000;
+   54 | 
+   55 | /// The state of the chain worker.
+   56 | pub(crate) struct ChainWorkerState<StorageClient>
+   57 | where
+   58 |     StorageClient: Storage + Clone + Send + Sync + 'static,
+   59 | {
+   60 |     config: ChainWorkerConfig,
+   61 |     storage: StorageClient,
+   62 |     chain: ChainStateView<StorageClient::Context>,
+   63 |     shared_chain_view: Option<Arc<RwLock<ChainStateView<StorageClient::Context>>>>,
+   64 |     service_runtime_endpoint: Option<ServiceRuntimeEndpoint>,
+   65 |     block_values: Arc<ValueCache<CryptoHash, Hashed<Block>>>,
+   66 |     execution_state_cache: Arc<ValueCache<CryptoHash, ExecutionStateView<InactiveContext>>>,
+   67 |     tracked_chains: Option<Arc<sync::RwLock<HashSet<ChainId>>>>,
+   68 |     delivery_notifier: DeliveryNotifier,
+   69 |     knows_chain_is_active: bool,
+   70 | }
+   71 | 
+   72 | /// Whether the block was processed or skipped. Used for metrics.
+   73 | pub enum BlockOutcome {
+   74 |     Processed,
+   75 |     Preprocessed,
+   76 |     Skipped,
+   77 | }
+   78 | 
+   79 | impl<StorageClient> ChainWorkerState<StorageClient>
+   80 | where
+   81 |     StorageClient: Storage + Clone + Send + Sync + 'static,
+   82 | {
+   83 |     /// Creates a new [`ChainWorkerState`] using the provided `storage` client.
+   84 |     #[instrument(target = "telemetry_only", skip_all, fields(
+   85 |         chain_id = %chain_id
+   86 |     ))]
+   87 |     #[expect(clippy::too_many_arguments)]
+   88 |     pub(super) async fn load(
+   89 |         config: ChainWorkerConfig,
+   90 |         storage: StorageClient,
+   91 |         block_values: Arc<ValueCache<CryptoHash, Hashed<Block>>>,
+   92 |         execution_state_cache: Arc<ValueCache<CryptoHash, ExecutionStateView<InactiveContext>>>,
+   93 |         tracked_chains: Option<Arc<sync::RwLock<HashSet<ChainId>>>>,
+   94 |         delivery_notifier: DeliveryNotifier,
+   95 |         chain_id: ChainId,
+   96 |         service_runtime_endpoint: Option<ServiceRuntimeEndpoint>,
+   97 |     ) -> Result<Self, WorkerError> {
+   98 |         let chain = storage.load_chain(chain_id).await?;
+   99 | 
+  100 |         Ok(ChainWorkerState {
+  101 |             config,
+  102 |             storage,
+  103 |             chain,
+  104 |             shared_chain_view: None,
+  105 |             service_runtime_endpoint,
+  106 |             block_values,
+  107 |             execution_state_cache,
+  108 |             tracked_chains,
+  109 |             delivery_notifier,
+  110 |             knows_chain_is_active: false,
+  111 |         })
+  112 |     }
+  113 | 
+  114 |     /// Returns the [`ChainId`] of the chain handled by this worker.
+  115 |     fn chain_id(&self) -> ChainId {
+  116 |         self.chain.chain_id()
+  117 |     }
+  118 | 
+  119 |     /// Handles a request and applies it to the chain state.
+  120 |     #[instrument(skip_all, fields(chain_id = %self.chain_id()))]
+  121 |     pub(super) async fn handle_request(
+  122 |         &mut self,
+  123 |         request: ChainWorkerRequest<StorageClient::Context>,
+  124 |     ) {
+  125 |         tracing::trace!("Handling chain worker request: {request:?}");
+  126 |         // TODO(#2237): Spawn concurrent tasks for read-only operations
+  127 |         let responded = match request {
+  128 |             #[cfg(with_testing)]
+  129 |             ChainWorkerRequest::ReadCertificate { height, callback } => {
+  130 |                 callback.send(self.read_certificate(height).await).is_ok()
+  131 |             }
+  132 |             ChainWorkerRequest::GetChainStateView { callback } => {
+  133 |                 callback.send(self.chain_state_view().await).is_ok()
+  134 |             }
+  135 |             ChainWorkerRequest::QueryApplication { query, callback } => {
+  136 |                 callback.send(self.query_application(query).await).is_ok()
+  137 |             }
+  138 |             ChainWorkerRequest::DescribeApplication {
+  139 |                 application_id,
+  140 |                 callback,
+  141 |             } => callback
+  142 |                 .send(self.describe_application(application_id).await)
+  143 |                 .is_ok(),
+  144 |             ChainWorkerRequest::StageBlockExecution {
+  145 |                 block,
+  146 |                 round,
+  147 |                 published_blobs,
+  148 |                 callback,
+  149 |             } => callback
+  150 |                 .send(
+  151 |                     self.stage_block_execution(block, round, &published_blobs)
+  152 |                         .await,
+  153 |                 )
+  154 |                 .is_ok(),
+  155 |             ChainWorkerRequest::ProcessTimeout {
+  156 |                 certificate,
+  157 |                 callback,
+  158 |             } => callback
+  159 |                 .send(self.process_timeout(certificate).await)
+  160 |                 .is_ok(),
+  161 |             ChainWorkerRequest::HandleBlockProposal { proposal, callback } => callback
+  162 |                 .send(self.handle_block_proposal(proposal).await)
+  163 |                 .is_ok(),
+  164 |             ChainWorkerRequest::ProcessValidatedBlock {
+  165 |                 certificate,
+  166 |                 callback,
+  167 |             } => callback
+  168 |                 .send(self.process_validated_block(certificate).await)
+  169 |                 .is_ok(),
+  170 |             ChainWorkerRequest::ProcessConfirmedBlock {
+  171 |                 certificate,
+  172 |                 notify_when_messages_are_delivered,
+  173 |                 callback,
+  174 |             } => callback
+  175 |                 .send(
+  176 |                     self.process_confirmed_block(certificate, notify_when_messages_are_delivered)
+  177 |                         .await,
+  178 |                 )
+  179 |                 .is_ok(),
+  180 |             ChainWorkerRequest::ProcessCrossChainUpdate {
+  181 |                 origin,
+  182 |                 bundles,
+  183 |                 callback,
+  184 |             } => callback
+  185 |                 .send(self.process_cross_chain_update(origin, bundles).await)
+  186 |                 .is_ok(),
+  187 |             ChainWorkerRequest::ConfirmUpdatedRecipient {
+  188 |                 recipient,
+  189 |                 latest_height,
+  190 |                 callback,
+  191 |             } => callback
+  192 |                 .send(
+  193 |                     self.confirm_updated_recipient(recipient, latest_height)
+  194 |                         .await,
+  195 |                 )
+  196 |                 .is_ok(),
+  197 |             ChainWorkerRequest::HandleChainInfoQuery { query, callback } => callback
+  198 |                 .send(self.handle_chain_info_query(query).await)
+  199 |                 .is_ok(),
+  200 |             ChainWorkerRequest::DownloadPendingBlob { blob_id, callback } => callback
+  201 |                 .send(self.download_pending_blob(blob_id).await)
+  202 |                 .is_ok(),
+  203 |             ChainWorkerRequest::HandlePendingBlob { blob, callback } => {
+  204 |                 callback.send(self.handle_pending_blob(blob).await).is_ok()
+  205 |             }
+  206 |             ChainWorkerRequest::UpdateReceivedCertificateTrackers {
+  207 |                 new_trackers,
+  208 |                 callback,
+  209 |             } => callback
+  210 |                 .send(
+  211 |                     self.update_received_certificate_trackers(new_trackers)
+  212 |                         .await,
+  213 |                 )
+  214 |                 .is_ok(),
+  215 |         };
+  216 | 
+  217 |         if !responded {
+  218 |             warn!("Callback for `ChainWorkerActor` was dropped before a response was sent");
+  219 |         }
+  220 | 
+  221 |         // Roll back any unsaved changes to the chain state: If there was an error while trying
+  222 |         // to handle the request, the chain state might contain unsaved and potentially invalid
+  223 |         // changes. The next request needs to be applied to the chain state as it is in storage.
+  224 |         self.chain.rollback();
+  225 |     }
+  226 | 
+  227 |     /// Returns a read-only view of the [`ChainStateView`].
+  228 |     ///
+  229 |     /// The returned view holds a lock on the chain state, which prevents the worker from changing
+  230 |     /// it.
+  231 |     async fn chain_state_view(
+  232 |         &mut self,
+  233 |     ) -> Result<OwnedRwLockReadGuard<ChainStateView<StorageClient::Context>>, WorkerError> {
+  234 |         if self.shared_chain_view.is_none() {
+  235 |             self.shared_chain_view = Some(Arc::new(RwLock::new(self.chain.clone_unchecked())));
+  236 |         }
+  237 | 
+  238 |         Ok(self
+  239 |             .shared_chain_view
+  240 |             .as_ref()
+  241 |             .expect("`shared_chain_view` should be initialized above")
+  242 |             .clone()
+  243 |             .read_owned()
+  244 |             .await)
+  245 |     }
+  246 | 
+  247 |     /// Clears the shared chain view, and acquires and drops its write lock.
+  248 |     ///
+  249 |     /// This is the only place a write lock is acquired, and read locks are acquired in
+  250 |     /// the `chain_state_view` method, which has a `&mut self` receiver like this one.
+  251 |     /// That means that when this function returns, no readers will be waiting to acquire
+  252 |     /// the lock and it is safe to write the chain state to storage without any readers
+  253 |     /// having a stale view of it.
+  254 |     pub(super) async fn clear_shared_chain_view(&mut self) {
+  255 |         if let Some(shared_chain_view) = self.shared_chain_view.take() {
+  256 |             let _: RwLockWriteGuard<_> = shared_chain_view.write().await;
+  257 |         }
+  258 |     }
+  259 | 
+  260 |     /// Handles a [`ChainInfoQuery`], potentially voting on the next block.
+  261 |     #[tracing::instrument(level = "debug", skip(self))]
+  262 |     async fn handle_chain_info_query(
+  263 |         &mut self,
+  264 |         query: ChainInfoQuery,
+  265 |     ) -> Result<(ChainInfoResponse, NetworkActions), WorkerError> {
+  266 |         let create_network_actions = query.create_network_actions;
+  267 |         if let Some((height, round)) = query.request_leader_timeout {
+  268 |             self.vote_for_leader_timeout(height, round).await?;
+  269 |         }
+  270 |         if query.request_fallback {
+  271 |             self.vote_for_fallback().await?;
+  272 |         }
+  273 |         let response = self.prepare_chain_info_response(query).await?;
+  274 |         // Trigger any outgoing cross-chain messages that haven't been confirmed yet.
+  275 |         let actions = if create_network_actions {
+  276 |             self.create_network_actions(None).await?
+  277 |         } else {
+  278 |             NetworkActions::default()
+  279 |         };
+  280 |         Ok((response, actions))
+  281 |     }
+  282 | 
+  283 |     /// Returns the requested blob, if it belongs to the current locking block or pending proposal.
+  284 |     #[instrument(target = "telemetry_only", skip_all, fields(
+  285 |         chain_id = %self.chain_id(),
+  286 |         blob_id = %blob_id
+  287 |     ))]
+  288 |     async fn download_pending_blob(&self, blob_id: BlobId) -> Result<Blob, WorkerError> {
+  289 |         if let Some(blob) = self.chain.manager.pending_blob(&blob_id).await? {
+  290 |             return Ok(blob);
+  291 |         }
+  292 |         let blob = self.storage.read_blob(blob_id).await?;
+  293 |         blob.ok_or(WorkerError::BlobsNotFound(vec![blob_id]))
+  294 |     }
+  295 | 
+  296 |     /// Reads the blobs from the chain manager or from storage. Returns an error if any are
+  297 |     /// missing.
+  298 |     #[instrument(target = "telemetry_only", skip_all, fields(
+  299 |         chain_id = %self.chain_id()
+  300 |     ))]
+  301 |     async fn get_required_blobs(
+  302 |         &self,
+  303 |         required_blob_ids: impl IntoIterator<Item = BlobId>,
+  304 |         created_blobs: &BTreeMap<BlobId, Blob>,
+  305 |     ) -> Result<BTreeMap<BlobId, Blob>, WorkerError> {
+  306 |         let maybe_blobs = self
+  307 |             .maybe_get_required_blobs(required_blob_ids, Some(created_blobs))
+  308 |             .await?;
+  309 |         let not_found_blob_ids = missing_blob_ids(&maybe_blobs);
+  310 |         ensure!(
+  311 |             not_found_blob_ids.is_empty(),
+  312 |             WorkerError::BlobsNotFound(not_found_blob_ids)
+  313 |         );
+  314 |         Ok(maybe_blobs
+  315 |             .into_iter()
+  316 |             .filter_map(|(blob_id, maybe_blob)| Some((blob_id, maybe_blob?)))
+  317 |             .collect())
+  318 |     }
+  319 | 
+  320 |     /// Tries to read the blobs from the chain manager or storage. Returns `None` if not found.
+  321 |     #[instrument(target = "telemetry_only", skip_all, fields(
+  322 |         chain_id = %self.chain_id()
+  323 |     ))]
+  324 |     async fn maybe_get_required_blobs(
+  325 |         &self,
+  326 |         blob_ids: impl IntoIterator<Item = BlobId>,
+  327 |         created_blobs: Option<&BTreeMap<BlobId, Blob>>,
+  328 |     ) -> Result<BTreeMap<BlobId, Option<Blob>>, WorkerError> {
+  329 |         let mut maybe_blobs = BTreeMap::from_iter(blob_ids.into_iter().zip(iter::repeat(None)));
+  330 | 
+  331 |         for (blob_id, maybe_blob) in &mut maybe_blobs {
+  332 |             if let Some(blob) = created_blobs.and_then(|blob_map| blob_map.get(blob_id)) {
+  333 |                 *maybe_blob = Some(blob.clone());
+  334 |             } else if let Some(blob) = self.chain.manager.pending_blob(blob_id).await? {
+  335 |                 *maybe_blob = Some(blob);
+  336 |             } else if let Some(blob) = self.chain.pending_validated_blobs.get(blob_id).await? {
+  337 |                 *maybe_blob = Some(blob);
+  338 |             } else {
+  339 |                 for (_, pending_blobs) in self
+  340 |                     .chain
+  341 |                     .pending_proposed_blobs
+  342 |                     .try_load_all_entries()
+  343 |                     .await?
+  344 |                 {
+  345 |                     if let Some(blob) = pending_blobs.get(blob_id).await? {
+  346 |                         *maybe_blob = Some(blob);
+  347 |                         break;
+  348 |                     }
+  349 |                 }
+  350 |             }
+  351 |         }
+  352 |         let missing_blob_ids = missing_blob_ids(&maybe_blobs);
+  353 |         let blobs_from_storage = self.storage.read_blobs(&missing_blob_ids).await?;
+  354 |         for (blob_id, maybe_blob) in missing_blob_ids.into_iter().zip(blobs_from_storage) {
+  355 |             maybe_blobs.insert(blob_id, maybe_blob);
+  356 |         }
+  357 |         Ok(maybe_blobs)
+  358 |     }
+  359 | 
+  360 |     /// Adds any newly created chains to the set of `tracked_chains`, if the parent chain is
+  361 |     /// also tracked.
+  362 |     ///
+  363 |     /// Chains that are not tracked are usually processed only because they sent some message
+  364 |     /// to one of the tracked chains. In most use cases, their children won't be of interest.
+  365 |     fn track_newly_created_chains(
+  366 |         &self,
+  367 |         proposed_block: &ProposedBlock,
+  368 |         outcome: &BlockExecutionOutcome,
+  369 |     ) {
+  370 |         if let Some(tracked_chains) = self.tracked_chains.as_ref() {
+  371 |             if !tracked_chains
+  372 |                 .read()
+  373 |                 .expect("Panics should not happen while holding a lock to `tracked_chains`")
+  374 |                 .contains(&proposed_block.chain_id)
+  375 |             {
+  376 |                 return; // The parent chain is not tracked; don't track the child.
+  377 |             }
+  378 |             let new_chain_ids = outcome
+  379 |                 .created_blobs_ids()
+  380 |                 .into_iter()
+  381 |                 .filter(|blob_id| blob_id.blob_type == BlobType::ChainDescription)
+  382 |                 .map(|blob_id| ChainId(blob_id.hash));
+  383 | 
+  384 |             tracked_chains
+  385 |                 .write()
+  386 |                 .expect("Panics should not happen while holding a lock to `tracked_chains`")
+  387 |                 .extend(new_chain_ids);
+  388 |         }
+  389 |     }
+  390 | 
+  391 |     /// Loads pending cross-chain requests, and adds `NewRound` notifications where appropriate.
+  392 |     #[instrument(target = "telemetry_only", skip_all, fields(
+  393 |         chain_id = %self.chain_id()
+  394 |     ))]
+  395 |     async fn create_network_actions(
+  396 |         &self,
+  397 |         old_round: Option<Round>,
+  398 |     ) -> Result<NetworkActions, WorkerError> {
+  399 |         let mut heights_by_recipient = BTreeMap::<_, Vec<_>>::new();
+  400 |         let mut targets = self.chain.nonempty_outbox_chain_ids();
+  401 |         if let Some(tracked_chains) = self.tracked_chains.as_ref() {
+  402 |             let tracked_chains = tracked_chains
+  403 |                 .read()
+  404 |                 .expect("Panics should not happen while holding a lock to `tracked_chains`");
+  405 |             targets.retain(|target| tracked_chains.contains(target));
+  406 |         }
+  407 |         let outboxes = self.chain.load_outboxes(&targets).await?;
+  408 |         for (target, outbox) in targets.into_iter().zip(outboxes) {
+  409 |             let heights = outbox.queue.elements().await?;
+  410 |             heights_by_recipient.insert(target, heights);
+  411 |         }
+  412 |         let cross_chain_requests = self
+  413 |             .create_cross_chain_requests(heights_by_recipient)
+  414 |             .await?;
+  415 |         let mut notifications = Vec::new();
+  416 |         if let Some(old_round) = old_round {
+  417 |             let round = self.chain.manager.current_round();
+  418 |             if round > old_round {
+  419 |                 let height = self.chain.tip_state.get().next_block_height;
+  420 |                 notifications.push(Notification {
+  421 |                     chain_id: self.chain_id(),
+  422 |                     reason: Reason::NewRound { height, round },
+  423 |                 });
+  424 |             }
+  425 |         }
+  426 |         Ok(NetworkActions {
+  427 |             cross_chain_requests,
+  428 |             notifications,
+  429 |         })
+  430 |     }
+  431 | 
+  432 |     #[instrument(target = "telemetry_only", skip_all, fields(
+  433 |         chain_id = %self.chain_id(),
+  434 |         num_recipients = %heights_by_recipient.len()
+  435 |     ))]
+  436 |     async fn create_cross_chain_requests(
+  437 |         &self,
+  438 |         heights_by_recipient: BTreeMap<ChainId, Vec<BlockHeight>>,
+  439 |     ) -> Result<Vec<CrossChainRequest>, WorkerError> {
+  440 |         // Load all the certificates we will need, regardless of the medium.
+  441 |         let heights = BTreeSet::from_iter(heights_by_recipient.values().flatten().copied());
+  442 |         let next_block_height = self.chain.tip_state.get().next_block_height;
+  443 |         let log_heights = heights
+  444 |             .range(..next_block_height)
+  445 |             .copied()
+  446 |             .map(usize::try_from)
+  447 |             .collect::<Result<Vec<_>, _>>()?;
+  448 |         let mut hashes = self
+  449 |             .chain
+  450 |             .confirmed_log
+  451 |             .multi_get(log_heights)
+  452 |             .await?
+  453 |             .into_iter()
+  454 |             .zip(&heights)
+  455 |             .map(|(maybe_hash, height)| {
+  456 |                 maybe_hash.ok_or_else(|| WorkerError::ConfirmedLogEntryNotFound {
+  457 |                     height: *height,
+  458 |                     chain_id: self.chain_id(),
+  459 |                 })
+  460 |             })
+  461 |             .collect::<Result<Vec<_>, _>>()?;
+  462 |         for height in heights.range(next_block_height..) {
+  463 |             hashes.push(
+  464 |                 self.chain
+  465 |                     .preprocessed_blocks
+  466 |                     .get(height)
+  467 |                     .await?
+  468 |                     .ok_or_else(|| WorkerError::PreprocessedBlocksEntryNotFound {
+  469 |                         height: *height,
+  470 |                         chain_id: self.chain_id(),
+  471 |                     })?,
+  472 |             );
+  473 |         }
+  474 |         let certificates = self.storage.read_certificates(hashes.clone()).await?;
+  475 |         let certificates = match ResultReadCertificates::new(certificates, hashes) {
+  476 |             ResultReadCertificates::Certificates(certificates) => certificates,
+  477 |             ResultReadCertificates::InvalidHashes(hashes) => {
+  478 |                 return Err(WorkerError::ReadCertificatesError(hashes))
+  479 |             }
+  480 |         };
+  481 |         let certificates = heights
+  482 |             .into_iter()
+  483 |             .zip(certificates)
+  484 |             .collect::<HashMap<_, _>>();
+  485 |         // For each medium, select the relevant messages.
+  486 |         let mut cross_chain_requests = Vec::new();
+  487 |         for (recipient, heights) in heights_by_recipient {
+  488 |             let mut bundles = Vec::new();
+  489 |             for height in heights {
+  490 |                 let cert = certificates
+  491 |                     .get(&height)
+  492 |                     .ok_or_else(|| ChainError::InternalError("missing certificates".to_string()))?;
+  493 |                 bundles.extend(cert.message_bundles_for(recipient));
+  494 |             }
+  495 |             let request = CrossChainRequest::UpdateRecipient {
+  496 |                 sender: self.chain.chain_id(),
+  497 |                 recipient,
+  498 |                 bundles,
+  499 |             };
+  500 |             cross_chain_requests.push(request);
+  501 |         }
+  502 |         Ok(cross_chain_requests)
+  503 |     }
+  504 | 
+  505 |     /// Returns true if there are no more outgoing messages in flight up to the given
+  506 |     /// block height.
+  507 |     #[instrument(target = "telemetry_only", skip_all, fields(
+  508 |         chain_id = %self.chain_id(),
+  509 |         height = %height
+  510 |     ))]
+  511 |     async fn all_messages_to_tracked_chains_delivered_up_to(
+  512 |         &self,
+  513 |         height: BlockHeight,
+  514 |     ) -> Result<bool, WorkerError> {
+  515 |         if self.chain.all_messages_delivered_up_to(height) {
+  516 |             return Ok(true);
+  517 |         }
+  518 |         let Some(tracked_chains) = self.tracked_chains.as_ref() else {
+  519 |             return Ok(false);
+  520 |         };
+  521 |         let mut targets = self.chain.nonempty_outbox_chain_ids();
+  522 |         {
+  523 |             let tracked_chains = tracked_chains.read().unwrap();
+  524 |             targets.retain(|target| tracked_chains.contains(target));
+  525 |         }
+  526 |         let outboxes = self.chain.load_outboxes(&targets).await?;
+  527 |         for outbox in outboxes {
+  528 |             let front = outbox.queue.front();
+  529 |             if front.is_some_and(|key| *key <= height) {
+  530 |                 return Ok(false);
+  531 |             }
+  532 |         }
+  533 |         Ok(true)
+  534 |     }
+  535 | 
+  536 |     /// Processes a leader timeout issued for this multi-owner chain.
+  537 |     #[instrument(target = "telemetry_only", skip_all, fields(
+  538 |         chain_id = %self.chain_id(),
+  539 |         height = %certificate.inner().height()
+  540 |     ))]
+  541 |     async fn process_timeout(
+  542 |         &mut self,
+  543 |         certificate: TimeoutCertificate,
+  544 |     ) -> Result<(ChainInfoResponse, NetworkActions), WorkerError> {
+  545 |         // Check that the chain is active and ready for this timeout.
+  546 |         // Verify the certificate. Returns a catch-all error to make client code more robust.
+  547 |         self.ensure_is_active().await?;
+  548 |         let (chain_epoch, committee) = self.chain.current_committee()?;
+  549 |         ensure!(
+  550 |             certificate.inner().epoch() == chain_epoch,
+  551 |             WorkerError::InvalidEpoch {
+  552 |                 chain_id: certificate.inner().chain_id(),
+  553 |                 chain_epoch,
+  554 |                 epoch: certificate.inner().epoch()
+  555 |             }
+  556 |         );
+  557 |         certificate.check(committee)?;
+  558 |         if self
+  559 |             .chain
+  560 |             .tip_state
+  561 |             .get()
+  562 |             .already_validated_block(certificate.inner().height())?
+  563 |         {
+  564 |             return Ok((self.chain_info_response(), NetworkActions::default()));
+  565 |         }
+  566 |         let old_round = self.chain.manager.current_round();
+  567 |         self.chain
+  568 |             .manager
+  569 |             .handle_timeout_certificate(certificate, self.storage.clock().current_time());
+  570 |         self.save().await?;
+  571 |         let actions = self.create_network_actions(Some(old_round)).await?;
+  572 |         Ok((self.chain_info_response(), actions))
+  573 |     }
+  574 | 
+  575 |     /// Tries to load all blobs published in this proposal.
+  576 |     ///
+  577 |     /// If they cannot be found, it creates an entry in `pending_proposed_blobs` so they can be
+  578 |     /// submitted one by one.
+  579 |     #[instrument(target = "telemetry_only", skip_all, fields(
+  580 |         chain_id = %self.chain_id(),
+  581 |         block_height = %proposal.content.block.height
+  582 |     ))]
+  583 |     async fn load_proposal_blobs(
+  584 |         &mut self,
+  585 |         proposal: &BlockProposal,
+  586 |     ) -> Result<Vec<Blob>, WorkerError> {
+  587 |         let owner = proposal.owner();
+  588 |         let BlockProposal {
+  589 |             content:
+  590 |                 ProposalContent {
+  591 |                     block,
+  592 |                     round,
+  593 |                     outcome: _,
+  594 |                 },
+  595 |             original_proposal,
+  596 |             signature: _,
+  597 |         } = proposal;
+  598 | 
+  599 |         let mut maybe_blobs = self
+  600 |             .maybe_get_required_blobs(proposal.required_blob_ids(), None)
+  601 |             .await?;
+  602 |         let missing_blob_ids = missing_blob_ids(&maybe_blobs);
+  603 |         if !missing_blob_ids.is_empty() {
+  604 |             let chain = &mut self.chain;
+  605 |             if chain.ownership().open_multi_leader_rounds {
+  606 |                 // TODO(#3203): Allow multiple pending proposals on permissionless chains.
+  607 |                 chain.pending_proposed_blobs.clear();
+  608 |             }
+  609 |             let validated = matches!(original_proposal, Some(OriginalProposal::Regular { .. }));
+  610 |             chain
+  611 |                 .pending_proposed_blobs
+  612 |                 .try_load_entry_mut(&owner)
+  613 |                 .await?
+  614 |                 .update(*round, validated, maybe_blobs)?;
+  615 |             self.save().await?;
+  616 |             return Err(WorkerError::BlobsNotFound(missing_blob_ids));
+  617 |         }
+  618 |         let published_blobs = block
+  619 |             .published_blob_ids()
+  620 |             .iter()
+  621 |             .filter_map(|blob_id| maybe_blobs.remove(blob_id).flatten())
+  622 |             .collect::<Vec<_>>();
+  623 |         Ok(published_blobs)
+  624 |     }
+  625 | 
+  626 |     /// Processes a validated block issued for this multi-owner chain.
+  627 |     #[instrument(target = "telemetry_only", skip_all, fields(
+  628 |         chain_id = %self.chain_id(),
+  629 |         block_height = %certificate.block().header.height
+  630 |     ))]
+  631 |     async fn process_validated_block(
+  632 |         &mut self,
+  633 |         certificate: ValidatedBlockCertificate,
+  634 |     ) -> Result<(ChainInfoResponse, NetworkActions, BlockOutcome), WorkerError> {
+  635 |         let block = certificate.block();
+  636 | 
+  637 |         let header = &block.header;
+  638 |         let height = header.height;
+  639 |         // Check that the chain is active and ready for this validated block.
+  640 |         // Verify the certificate. Returns a catch-all error to make client code more robust.
+  641 |         self.ensure_is_active().await?;
+  642 |         let (epoch, committee) = self.chain.current_committee()?;
+  643 |         check_block_epoch(epoch, header.chain_id, header.epoch)?;
+  644 |         certificate.check(committee)?;
+  645 |         let already_committed_block = self.chain.tip_state.get().already_validated_block(height)?;
+  646 |         let should_skip_validated_block = || {
+  647 |             self.chain
+  648 |                 .manager
+  649 |                 .check_validated_block(&certificate)
+  650 |                 .map(|outcome| outcome == manager::Outcome::Skip)
+  651 |         };
+  652 |         if already_committed_block || should_skip_validated_block()? {
+  653 |             // If we just processed the same pending block, return the chain info unchanged.
+  654 |             return Ok((
+  655 |                 self.chain_info_response(),
+  656 |                 NetworkActions::default(),
+  657 |                 BlockOutcome::Skipped,
+  658 |             ));
+  659 |         }
+  660 | 
+  661 |         self.block_values
+  662 |             .insert(Cow::Borrowed(certificate.inner().inner()));
+  663 |         let required_blob_ids = block.required_blob_ids();
+  664 |         let maybe_blobs = self
+  665 |             .maybe_get_required_blobs(required_blob_ids, Some(&block.created_blobs()))
+  666 |             .await?;
+  667 |         let missing_blob_ids = missing_blob_ids(&maybe_blobs);
+  668 |         if !missing_blob_ids.is_empty() {
+  669 |             self.chain
+  670 |                 .pending_validated_blobs
+  671 |                 .update(certificate.round, true, maybe_blobs)?;
+  672 |             self.save().await?;
+  673 |             return Err(WorkerError::BlobsNotFound(missing_blob_ids));
+  674 |         }
+  675 |         let blobs = maybe_blobs
+  676 |             .into_iter()
+  677 |             .filter_map(|(blob_id, maybe_blob)| Some((blob_id, maybe_blob?)))
+  678 |             .collect();
+  679 |         let old_round = self.chain.manager.current_round();
+  680 |         self.chain.manager.create_final_vote(
+  681 |             certificate,
+  682 |             self.config.key_pair(),
+  683 |             self.storage.clock().current_time(),
+  684 |             blobs,
+  685 |         )?;
+  686 |         self.save().await?;
+  687 |         let actions = self.create_network_actions(Some(old_round)).await?;
+  688 |         Ok((self.chain_info_response(), actions, BlockOutcome::Processed))
+  689 |     }
+  690 | 
+  691 |     /// Processes a confirmed block (aka a commit).
+  692 |     #[instrument(skip_all, fields(
+  693 |         chain_id = %certificate.block().header.chain_id,
+  694 |         height = %certificate.block().header.height,
+  695 |         block_hash = %certificate.hash(),
+  696 |     ))]
+  697 |     async fn process_confirmed_block(
+  698 |         &mut self,
+  699 |         certificate: ConfirmedBlockCertificate,
+  700 |         notify_when_messages_are_delivered: Option<oneshot::Sender<()>>,
+  701 |     ) -> Result<(ChainInfoResponse, NetworkActions, BlockOutcome), WorkerError> {
+  702 |         let block = certificate.block();
+  703 |         let height = block.header.height;
+  704 |         let chain_id = block.header.chain_id;
+  705 | 
+  706 |         // Check that the chain is active and ready for this confirmation.
+  707 |         let tip = self.chain.tip_state.get().clone();
+  708 |         if tip.next_block_height > height {
+  709 |             // We already processed this block.
+  710 |             let actions = self.create_network_actions(None).await?;
+  711 |             self.register_delivery_notifier(height, &actions, notify_when_messages_are_delivered)
+  712 |                 .await;
+  713 |             return Ok((self.chain_info_response(), actions, BlockOutcome::Skipped));
+  714 |         }
+  715 | 
+  716 |         // We haven't processed the block - verify the certificate first
+  717 |         let epoch = block.header.epoch;
+  718 |         // Get the committee for the block's epoch from storage.
+  719 |         if let Some(committee) = self
+  720 |             .chain
+  721 |             .execution_state
+  722 |             .system
+  723 |             .committees
+  724 |             .get()
+  725 |             .get(&epoch)
+  726 |         {
+  727 |             certificate.check(committee)?;
+  728 |         } else {
+  729 |             let committees = self.storage.committees_for(epoch..=epoch).await?;
+  730 |             let Some(committee) = committees.get(&epoch) else {
+  731 |                 let net_description = self
+  732 |                     .storage
+  733 |                     .read_network_description()
+  734 |                     .await?
+  735 |                     .ok_or_else(|| WorkerError::MissingNetworkDescription)?;
+  736 |                 return Err(WorkerError::EventsNotFound(vec![EventId {
+  737 |                     chain_id: net_description.admin_chain_id,
+  738 |                     stream_id: StreamId::system(EPOCH_STREAM_NAME),
+  739 |                     index: epoch.0,
+  740 |                 }]));
+  741 |             };
+  742 |             // This line is duplicated, but this avoids cloning and a lifetimes error.
+  743 |             certificate.check(committee)?;
+  744 |         }
+  745 | 
+  746 |         // Certificate check passed - which means the blobs the block requires are legitimate and
+  747 |         // we can take note of it, so that if any are missing, we will accept them when the client
+  748 |         // sends them.
+  749 |         let required_blob_ids = block.required_blob_ids();
+  750 |         let created_blobs: BTreeMap<_, _> = block.iter_created_blobs().collect();
+  751 |         let blobs_result = self
+  752 |             .get_required_blobs(required_blob_ids.iter().copied(), &created_blobs)
+  753 |             .await
+  754 |             .map(|blobs| blobs.into_values().collect::<Vec<_>>());
+  755 | 
+  756 |         if let Ok(blobs) = &blobs_result {
+  757 |             self.storage
+  758 |                 .write_blobs_and_certificate(blobs, &certificate)
+  759 |                 .await?;
+  760 |             let events = block
+  761 |                 .body
+  762 |                 .events
+  763 |                 .iter()
+  764 |                 .flatten()
+  765 |                 .map(|event| (event.id(chain_id), event.value.clone()));
+  766 |             self.storage.write_events(events).await?;
+  767 |         }
+  768 | 
+  769 |         // Update the blob state with last used certificate hash.
+  770 |         let blob_state = certificate.value().to_blob_state(blobs_result.is_ok());
+  771 |         let blob_ids = required_blob_ids.into_iter().collect::<Vec<_>>();
+  772 |         self.storage
+  773 |             .maybe_write_blob_states(&blob_ids, blob_state)
+  774 |             .await?;
+  775 | 
+  776 |         let mut blobs = blobs_result?
+  777 |             .into_iter()
+  778 |             .map(|blob| (blob.id(), blob))
+  779 |             .collect::<BTreeMap<_, _>>();
+  780 | 
+  781 |         // If this block is higher than the next expected block in this chain, we're going
+  782 |         // to have a gap: do not execute this block, only update the outboxes and return.
+  783 |         if tip.next_block_height < height {
+  784 |             // Update the outboxes and event streams.
+  785 |             let updated_event_streams = self.chain.preprocess_block(certificate.value()).await?;
+  786 |             // Persist chain.
+  787 |             self.save().await?;
+  788 |             let mut actions = self.create_network_actions(None).await?;
+  789 |             if !updated_event_streams.is_empty() {
+  790 |                 actions.notifications.push(Notification {
+  791 |                     chain_id,
+  792 |                     reason: Reason::NewEvents {
+  793 |                         height,
+  794 |                         hash: certificate.hash(),
+  795 |                         event_streams: updated_event_streams,
+  796 |                     },
+  797 |                 });
+  798 |             }
+  799 |             trace!("Preprocessed confirmed block {height} on chain {chain_id:.8}");
+  800 |             self.register_delivery_notifier(height, &actions, notify_when_messages_are_delivered)
+  801 |                 .await;
+  802 |             return Ok((
+  803 |                 self.chain_info_response(),
+  804 |                 actions,
+  805 |                 BlockOutcome::Preprocessed,
+  806 |             ));
+  807 |         }
+  808 | 
+  809 |         // This should always be true for valid certificates.
+  810 |         ensure!(
+  811 |             tip.block_hash == block.header.previous_block_hash,
+  812 |             WorkerError::InvalidBlockChaining
+  813 |         );
+  814 | 
+  815 |         // If we got here, `height` is equal to `tip.next_block_height` and the block is
+  816 |         // properly chained. Verify that the chain is active and that the epoch we used for
+  817 |         // verifying the certificate is actually the active one on the chain.
+  818 |         self.ensure_is_active().await?;
+  819 |         let (epoch, _) = self.chain.current_committee()?;
+  820 |         check_block_epoch(epoch, chain_id, block.header.epoch)?;
+  821 | 
+  822 |         let published_blobs = block
+  823 |             .published_blob_ids()
+  824 |             .iter()
+  825 |             .filter_map(|blob_id| blobs.remove(blob_id))
+  826 |             .collect::<Vec<_>>();
+  827 | 
+  828 |         // If height is zero, we haven't initialized the chain state or verified the epoch before -
+  829 |         // do it now.
+  830 |         // This will fail if the chain description blob is still missing - but that's alright,
+  831 |         // because we already wrote the blob state above, so the client can now upload the
+  832 |         // blob, which will get accepted, and retry.
+  833 |         if height == BlockHeight::ZERO {
+  834 |             self.ensure_is_active().await?;
+  835 |             let (epoch, _) = self.chain.current_committee()?;
+  836 |             check_block_epoch(epoch, chain_id, block.header.epoch)?;
+  837 |         }
+  838 | 
+  839 |         // Execute the block and update inboxes.
+  840 |         let local_time = self.storage.clock().current_time();
+  841 |         let chain = &mut self.chain;
+  842 |         chain
+  843 |             .remove_bundles_from_inboxes(block.header.timestamp, block.body.incoming_bundles())
+  844 |             .await?;
+  845 |         let oracle_responses = Some(block.body.oracle_responses.clone());
+  846 |         let (proposed_block, outcome) = block.clone().into_proposal();
+  847 |         let verified_outcome = if let Some(mut execution_state) =
+  848 |             self.execution_state_cache.remove(&outcome.state_hash)
+  849 |         {
+  850 |             chain.execution_state = execution_state
+  851 |                 .with_context(|ctx| {
+  852 |                     chain
+  853 |                         .execution_state
+  854 |                         .context()
+  855 |                         .clone_with_base_key(ctx.base_key().bytes.clone())
+  856 |                 })
+  857 |                 .await;
+  858 |             outcome.clone()
+  859 |         } else {
+  860 |             chain
+  861 |                 .execute_block(
+  862 |                     &proposed_block,
+  863 |                     local_time,
+  864 |                     None,
+  865 |                     &published_blobs,
+  866 |                     oracle_responses,
+  867 |                 )
+  868 |                 .await?
+  869 |         };
+  870 |         // We should always agree on the messages and state hash.
+  871 |         ensure!(
+  872 |             outcome == verified_outcome,
+  873 |             WorkerError::IncorrectOutcome {
+  874 |                 submitted: Box::new(outcome),
+  875 |                 computed: Box::new(verified_outcome),
+  876 |             }
+  877 |         );
+  878 | 
+  879 |         // Update the rest of the chain state.
+  880 |         let updated_streams = chain
+  881 |             .apply_confirmed_block(certificate.value(), local_time)
+  882 |             .await?;
+  883 |         self.track_newly_created_chains(&proposed_block, &outcome);
+  884 |         let mut actions = self.create_network_actions(None).await?;
+  885 |         trace!("Processed confirmed block {height} on chain {chain_id:.8}");
+  886 |         let hash = certificate.hash();
+  887 |         actions.notifications.push(Notification {
+  888 |             chain_id,
+  889 |             reason: Reason::NewBlock { height, hash },
+  890 |         });
+  891 |         if !updated_streams.is_empty() {
+  892 |             actions.notifications.push(Notification {
+  893 |                 chain_id,
+  894 |                 reason: Reason::NewEvents {
+  895 |                     height,
+  896 |                     hash,
+  897 |                     event_streams: updated_streams,
+  898 |                 },
+  899 |             });
+  900 |         }
+  901 |         // Persist chain.
+  902 |         self.save().await?;
+  903 | 
+  904 |         self.block_values
+  905 |             .insert(Cow::Owned(certificate.into_inner().into_inner()));
+  906 | 
+  907 |         self.register_delivery_notifier(height, &actions, notify_when_messages_are_delivered)
+  908 |             .await;
+  909 | 
+  910 |         Ok((self.chain_info_response(), actions, BlockOutcome::Processed))
+  911 |     }
+  912 | 
+  913 |     /// Schedules a notification for when cross-chain messages are delivered up to the given
+  914 |     /// `height`.
+  915 |     #[instrument(level = "trace", skip(self, notify_when_messages_are_delivered))]
+  916 |     async fn register_delivery_notifier(
+  917 |         &mut self,
+  918 |         height: BlockHeight,
+  919 |         actions: &NetworkActions,
+  920 |         notify_when_messages_are_delivered: Option<oneshot::Sender<()>>,
+  921 |     ) {
+  922 |         if let Some(notifier) = notify_when_messages_are_delivered {
+  923 |             if actions
+  924 |                 .cross_chain_requests
+  925 |                 .iter()
+  926 |                 .any(|request| request.has_messages_lower_or_equal_than(height))
+  927 |             {
+  928 |                 self.delivery_notifier.register(height, notifier);
+  929 |             } else {
+  930 |                 // No need to wait. Also, cross-chain requests may not trigger the
+  931 |                 // notifier later, even if we register it.
+  932 |                 if let Err(()) = notifier.send(()) {
+  933 |                     warn!("Failed to notify message delivery to caller");
+  934 |                 }
+  935 |             }
+  936 |         }
+  937 |     }
+  938 | 
+  939 |     /// Updates the chain's inboxes, receiving messages from a cross-chain update.
+  940 |     #[instrument(level = "trace", target = "telemetry_only", skip(self, bundles))]
+  941 |     async fn process_cross_chain_update(
+  942 |         &mut self,
+  943 |         origin: ChainId,
+  944 |         bundles: Vec<(Epoch, MessageBundle)>,
+  945 |     ) -> Result<Option<BlockHeight>, WorkerError> {
+  946 |         // Only process certificates with relevant heights and epochs.
+  947 |         let next_height_to_receive = self.chain.next_block_height_to_receive(&origin).await?;
+  948 |         let last_anticipated_block_height =
+  949 |             self.chain.last_anticipated_block_height(&origin).await?;
+  950 |         let helper = CrossChainUpdateHelper::new(&self.config, &self.chain);
+  951 |         let recipient = self.chain_id();
+  952 |         let bundles = helper.select_message_bundles(
+  953 |             &origin,
+  954 |             recipient,
+  955 |             next_height_to_receive,
+  956 |             last_anticipated_block_height,
+  957 |             bundles,
+  958 |         )?;
+  959 |         let Some(last_updated_height) = bundles.last().map(|bundle| bundle.height) else {
+  960 |             return Ok(None);
+  961 |         };
+  962 |         // Process the received messages in certificates.
+  963 |         let local_time = self.storage.clock().current_time();
+  964 |         let mut previous_height = None;
+  965 |         for bundle in bundles {
+  966 |             let add_to_received_log = previous_height != Some(bundle.height);
+  967 |             previous_height = Some(bundle.height);
+  968 |             // Update the staged chain state with the received block.
+  969 |             self.chain
+  970 |                 .receive_message_bundle(&origin, bundle, local_time, add_to_received_log)
+  971 |                 .await?;
+  972 |         }
+  973 |         if !self.config.allow_inactive_chains && !self.chain.is_active() {
+  974 |             // Refuse to create a chain state if the chain is still inactive by
+  975 |             // now. Accordingly, do not send a confirmation, so that the
+  976 |             // cross-chain update is retried later.
+  977 |             warn!(
+  978 |                 "Refusing to deliver messages to {recipient:?} from {origin:?} \
+  979 |                 at height {last_updated_height} because the recipient is still inactive",
+  980 |             );
+  981 |             return Ok(None);
+  982 |         }
+  983 |         // Save the chain.
+  984 |         self.save().await?;
+  985 |         Ok(Some(last_updated_height))
+  986 |     }
+  987 | 
+  988 |     /// Handles the cross-chain request confirming that the recipient was updated.
+  989 |     #[instrument(target = "telemetry_only", skip_all, fields(
+  990 |         chain_id = %self.chain_id(),
+  991 |         recipient = %recipient,
+  992 |         latest_height = %latest_height
+  993 |     ))]
+  994 |     async fn confirm_updated_recipient(
+  995 |         &mut self,
+  996 |         recipient: ChainId,
+  997 |         latest_height: BlockHeight,
+  998 |     ) -> Result<(), WorkerError> {
+  999 |         let fully_delivered = self
+ 1000 |             .chain
+ 1001 |             .mark_messages_as_received(&recipient, latest_height)
+ 1002 |             .await?
+ 1003 |             && self
+ 1004 |                 .all_messages_to_tracked_chains_delivered_up_to(latest_height)
+ 1005 |                 .await?;
+ 1006 | 
+ 1007 |         self.save().await?;
+ 1008 | 
+ 1009 |         if fully_delivered {
+ 1010 |             self.delivery_notifier.notify(latest_height);
+ 1011 |         }
+ 1012 | 
+ 1013 |         Ok(())
+ 1014 |     }
+ 1015 | 
+ 1016 |     #[instrument(target = "telemetry_only", skip_all, fields(
+ 1017 |         chain_id = %self.chain_id(),
+ 1018 |         num_trackers = %new_trackers.len()
+ 1019 |     ))]
+ 1020 |     async fn update_received_certificate_trackers(
+ 1021 |         &mut self,
+ 1022 |         new_trackers: BTreeMap<ValidatorPublicKey, u64>,
+ 1023 |     ) -> Result<(), WorkerError> {
+ 1024 |         self.chain
+ 1025 |             .update_received_certificate_trackers(new_trackers);
+ 1026 |         self.save().await?;
+ 1027 |         Ok(())
+ 1028 |     }
+ 1029 | 
+ 1030 |     /// Attempts to vote for a leader timeout, if possible.
+ 1031 |     #[instrument(target = "telemetry_only", skip_all, fields(
+ 1032 |         chain_id = %self.chain_id(),
+ 1033 |         height = %height,
+ 1034 |         round = %round
+ 1035 |     ))]
+ 1036 |     async fn vote_for_leader_timeout(
+ 1037 |         &mut self,
+ 1038 |         height: BlockHeight,
+ 1039 |         round: Round,
+ 1040 |     ) -> Result<(), WorkerError> {
+ 1041 |         let chain = &mut self.chain;
+ 1042 |         ensure!(
+ 1043 |             height == chain.tip_state.get().next_block_height,
+ 1044 |             WorkerError::UnexpectedBlockHeight {
+ 1045 |                 expected_block_height: chain.tip_state.get().next_block_height,
+ 1046 |                 found_block_height: height
+ 1047 |             }
+ 1048 |         );
+ 1049 |         let epoch = chain.execution_state.system.epoch.get();
+ 1050 |         let chain_id = chain.chain_id();
+ 1051 |         let key_pair = self.config.key_pair();
+ 1052 |         let local_time = self.storage.clock().current_time();
+ 1053 |         if chain
+ 1054 |             .manager
+ 1055 |             .create_timeout_vote(chain_id, height, round, *epoch, key_pair, local_time)?
+ 1056 |         {
+ 1057 |             self.save().await?;
+ 1058 |         }
+ 1059 |         Ok(())
+ 1060 |     }
+ 1061 | 
+ 1062 |     /// Votes for falling back to a public chain.
+ 1063 |     #[instrument(target = "telemetry_only", skip_all, fields(
+ 1064 |         chain_id = %self.chain_id()
+ 1065 |     ))]
+ 1066 |     async fn vote_for_fallback(&mut self) -> Result<(), WorkerError> {
+ 1067 |         let chain = &mut self.chain;
+ 1068 |         if let (epoch, Some(entry)) = (
+ 1069 |             chain.execution_state.system.epoch.get(),
+ 1070 |             chain.unskippable_bundles.front(),
+ 1071 |         ) {
+ 1072 |             let elapsed = self.storage.clock().current_time().delta_since(entry.seen);
+ 1073 |             if elapsed >= chain.ownership().timeout_config.fallback_duration {
+ 1074 |                 let chain_id = chain.chain_id();
+ 1075 |                 let height = chain.tip_state.get().next_block_height;
+ 1076 |                 let key_pair = self.config.key_pair();
+ 1077 |                 if chain
+ 1078 |                     .manager
+ 1079 |                     .vote_fallback(chain_id, height, *epoch, key_pair)
+ 1080 |                 {
+ 1081 |                     self.save().await?;
+ 1082 |                 }
+ 1083 |             }
+ 1084 |         }
+ 1085 |         Ok(())
+ 1086 |     }
+ 1087 | 
+ 1088 |     #[instrument(target = "telemetry_only", skip_all, fields(
+ 1089 |         chain_id = %self.chain_id(),
+ 1090 |         blob_id = %blob.id()
+ 1091 |     ))]
+ 1092 |     async fn handle_pending_blob(&mut self, blob: Blob) -> Result<ChainInfoResponse, WorkerError> {
+ 1093 |         let mut was_expected = self
+ 1094 |             .chain
+ 1095 |             .pending_validated_blobs
+ 1096 |             .maybe_insert(&blob)
+ 1097 |             .await?;
+ 1098 |         for (_, mut pending_blobs) in self
+ 1099 |             .chain
+ 1100 |             .pending_proposed_blobs
+ 1101 |             .try_load_all_entries_mut()
+ 1102 |             .await?
+ 1103 |         {
+ 1104 |             if !pending_blobs.validated.get() {
+ 1105 |                 let (_, committee) = self.chain.current_committee()?;
+ 1106 |                 let policy = committee.policy();
+ 1107 |                 policy
+ 1108 |                     .check_blob_size(blob.content())
+ 1109 |                     .with_execution_context(ChainExecutionContext::Block)?;
+ 1110 |                 ensure!(
+ 1111 |                     u64::try_from(pending_blobs.pending_blobs.count().await?)
+ 1112 |                         .is_ok_and(|count| count < policy.maximum_published_blobs),
+ 1113 |                     WorkerError::TooManyPublishedBlobs(policy.maximum_published_blobs)
+ 1114 |                 );
+ 1115 |             }
+ 1116 |             was_expected = was_expected || pending_blobs.maybe_insert(&blob).await?;
+ 1117 |         }
+ 1118 |         ensure!(was_expected, WorkerError::UnexpectedBlob);
+ 1119 |         self.save().await?;
+ 1120 |         Ok(self.chain_info_response())
+ 1121 |     }
+ 1122 | 
+ 1123 |     /// Returns a stored [`Certificate`] for the chain's block at the requested [`BlockHeight`].
+ 1124 |     #[cfg(with_testing)]
+ 1125 |     #[instrument(target = "telemetry_only", skip_all, fields(
+ 1126 |         chain_id = %self.chain_id(),
+ 1127 |         height = %height
+ 1128 |     ))]
+ 1129 |     async fn read_certificate(
+ 1130 |         &mut self,
+ 1131 |         height: BlockHeight,
+ 1132 |     ) -> Result<Option<ConfirmedBlockCertificate>, WorkerError> {
+ 1133 |         self.ensure_is_active().await?;
+ 1134 |         let certificate_hash = match self.chain.confirmed_log.get(height.try_into()?).await? {
+ 1135 |             Some(hash) => hash,
+ 1136 |             None => return Ok(None),
+ 1137 |         };
+ 1138 |         let certificate = self
+ 1139 |             .storage
+ 1140 |             .read_certificate(certificate_hash)
+ 1141 |             .await?
+ 1142 |             .ok_or_else(|| WorkerError::ReadCertificatesError(vec![certificate_hash]))?;
+ 1143 |         Ok(Some(certificate))
+ 1144 |     }
+ 1145 | 
+ 1146 |     /// Queries an application's state on the chain.
+ 1147 |     #[instrument(target = "telemetry_only", skip_all, fields(
+ 1148 |         chain_id = %self.chain_id(),
+ 1149 |         query_application_id = %query.application_id()
+ 1150 |     ))]
+ 1151 |     async fn query_application(&mut self, query: Query) -> Result<QueryOutcome, WorkerError> {
+ 1152 |         self.ensure_is_active().await?;
+ 1153 |         let local_time = self.storage.clock().current_time();
+ 1154 |         let outcome = self
+ 1155 |             .chain
+ 1156 |             .query_application(local_time, query, self.service_runtime_endpoint.as_mut())
+ 1157 |             .await?;
+ 1158 |         Ok(outcome)
+ 1159 |     }
+ 1160 | 
+ 1161 |     /// Returns an application's description.
+ 1162 |     #[instrument(target = "telemetry_only", skip_all, fields(
+ 1163 |         chain_id = %self.chain_id(),
+ 1164 |         application_id = %application_id
+ 1165 |     ))]
+ 1166 |     async fn describe_application(
+ 1167 |         &mut self,
+ 1168 |         application_id: ApplicationId,
+ 1169 |     ) -> Result<ApplicationDescription, WorkerError> {
+ 1170 |         self.ensure_is_active().await?;
+ 1171 |         let response = self.chain.describe_application(application_id).await?;
+ 1172 |         Ok(response)
+ 1173 |     }
+ 1174 | 
+ 1175 |     /// Executes a block without persisting any changes to the state.
+ 1176 |     #[instrument(target = "telemetry_only", skip_all, fields(
+ 1177 |         chain_id = %self.chain_id(),
+ 1178 |         block_height = %block.height
+ 1179 |     ))]
+ 1180 |     async fn stage_block_execution(
+ 1181 |         &mut self,
+ 1182 |         block: ProposedBlock,
+ 1183 |         round: Option<u32>,
+ 1184 |         published_blobs: &[Blob],
+ 1185 |     ) -> Result<(Block, ChainInfoResponse), WorkerError> {
+ 1186 |         self.ensure_is_active().await?;
+ 1187 |         let local_time = self.storage.clock().current_time();
+ 1188 |         let signer = block.authenticated_signer;
+ 1189 |         let (_, committee) = self.chain.current_committee()?;
+ 1190 |         block.check_proposal_size(committee.policy().maximum_block_proposal_size)?;
+ 1191 | 
+ 1192 |         let outcome = self
+ 1193 |             .execute_block(&block, local_time, round, published_blobs)
+ 1194 |             .await?;
+ 1195 | 
+ 1196 |         // No need to sign: only used internally.
+ 1197 |         let mut response = ChainInfoResponse::new(&self.chain, None);
+ 1198 |         if let Some(signer) = signer {
+ 1199 |             response.info.requested_owner_balance = self
+ 1200 |                 .chain
+ 1201 |                 .execution_state
+ 1202 |                 .system
+ 1203 |                 .balances
+ 1204 |                 .get(&signer)
+ 1205 |                 .await?;
+ 1206 |         }
+ 1207 | 
+ 1208 |         Ok((outcome.with(block), response))
+ 1209 |     }
+ 1210 | 
+ 1211 |     /// Validates and executes a block proposed to extend this chain.
+ 1212 |     #[instrument(target = "telemetry_only", skip_all, fields(
+ 1213 |         chain_id = %self.chain_id(),
+ 1214 |         block_height = %proposal.content.block.height
+ 1215 |     ))]
+ 1216 |     async fn handle_block_proposal(
+ 1217 |         &mut self,
+ 1218 |         proposal: BlockProposal,
+ 1219 |     ) -> Result<(ChainInfoResponse, NetworkActions), WorkerError> {
+ 1220 |         self.ensure_is_active().await?;
+ 1221 |         proposal
+ 1222 |             .check_invariants()
+ 1223 |             .map_err(|msg| WorkerError::InvalidBlockProposal(msg.to_string()))?;
+ 1224 |         proposal.check_signature()?;
+ 1225 |         let owner = proposal.owner();
+ 1226 |         let BlockProposal {
+ 1227 |             content,
+ 1228 |             original_proposal,
+ 1229 |             signature: _,
+ 1230 |         } = &proposal;
+ 1231 |         let block = &content.block;
+ 1232 |         let chain = &self.chain;
+ 1233 |         // Check the epoch.
+ 1234 |         let (epoch, committee) = chain.current_committee()?;
+ 1235 |         check_block_epoch(epoch, block.chain_id, block.epoch)?;
+ 1236 |         let policy = committee.policy().clone();
+ 1237 |         block.check_proposal_size(policy.maximum_block_proposal_size)?;
+ 1238 |         // Check the authentication of the block.
+ 1239 |         ensure!(
+ 1240 |             chain.manager.verify_owner(&owner, proposal.content.round)?,
+ 1241 |             WorkerError::InvalidOwner
+ 1242 |         );
+ 1243 |         let old_round = self.chain.manager.current_round();
+ 1244 |         match original_proposal {
+ 1245 |             None => {
+ 1246 |                 if let Some(signer) = block.authenticated_signer {
+ 1247 |                     // Check the authentication of the operations in the new block.
+ 1248 |                     ensure!(signer == owner, WorkerError::InvalidSigner(owner));
+ 1249 |                 }
+ 1250 |             }
+ 1251 |             Some(OriginalProposal::Regular { certificate }) => {
+ 1252 |                 // Verify that this block has been validated by a quorum before.
+ 1253 |                 certificate.check(committee)?;
+ 1254 |             }
+ 1255 |             Some(OriginalProposal::Fast(signature)) => {
+ 1256 |                 let original_proposal = BlockProposal {
+ 1257 |                     content: ProposalContent {
+ 1258 |                         block: content.block.clone(),
+ 1259 |                         round: Round::Fast,
+ 1260 |                         outcome: None,
+ 1261 |                     },
+ 1262 |                     signature: *signature,
+ 1263 |                     original_proposal: None,
+ 1264 |                 };
+ 1265 |                 let super_owner = original_proposal.owner();
+ 1266 |                 ensure!(
+ 1267 |                     chain
+ 1268 |                         .manager
+ 1269 |                         .ownership
+ 1270 |                         .get()
+ 1271 |                         .super_owners
+ 1272 |                         .contains(&super_owner),
+ 1273 |                     WorkerError::InvalidOwner
+ 1274 |                 );
+ 1275 |                 if let Some(signer) = block.authenticated_signer {
+ 1276 |                     // Check the authentication of the operations in the new block.
+ 1277 |                     ensure!(signer == super_owner, WorkerError::InvalidSigner(signer));
+ 1278 |                 }
+ 1279 |                 original_proposal.check_signature()?;
+ 1280 |             }
+ 1281 |         }
+ 1282 |         // Check if the chain is ready for this new block proposal.
+ 1283 |         chain.tip_state.get().verify_block_chaining(block)?;
+ 1284 |         if chain.manager.check_proposed_block(&proposal)? == manager::Outcome::Skip {
+ 1285 |             // We already voted for this block.
+ 1286 |             return Ok((self.chain_info_response(), NetworkActions::default()));
+ 1287 |         }
+ 1288 | 
+ 1289 |         // Make sure we remember that a proposal was signed, to determine the correct round to
+ 1290 |         // propose in.
+ 1291 |         if self.chain.manager.update_signed_proposal(&proposal) {
+ 1292 |             self.save().await?;
+ 1293 |         }
+ 1294 | 
+ 1295 |         let published_blobs = self.load_proposal_blobs(&proposal).await?;
+ 1296 |         let ProposalContent {
+ 1297 |             block,
+ 1298 |             round,
+ 1299 |             outcome,
+ 1300 |         } = content;
+ 1301 | 
+ 1302 |         let local_time = self.storage.clock().current_time();
+ 1303 |         ensure!(
+ 1304 |             block.timestamp.duration_since(local_time) <= self.config.grace_period,
+ 1305 |             WorkerError::InvalidTimestamp
+ 1306 |         );
+ 1307 |         self.storage.clock().sleep_until(block.timestamp).await;
+ 1308 |         let local_time = self.storage.clock().current_time();
+ 1309 | 
+ 1310 |         self.chain
+ 1311 |             .remove_bundles_from_inboxes(block.timestamp, block.incoming_bundles())
+ 1312 |             .await?;
+ 1313 |         let outcome = if let Some(outcome) = outcome {
+ 1314 |             outcome.clone()
+ 1315 |         } else {
+ 1316 |             self.execute_block(block, local_time, round.multi_leader(), &published_blobs)
+ 1317 |                 .await?
+ 1318 |         };
+ 1319 | 
+ 1320 |         ensure!(
+ 1321 |             !round.is_fast() || !outcome.has_oracle_responses(),
+ 1322 |             WorkerError::FastBlockUsingOracles
+ 1323 |         );
+ 1324 |         let chain = &mut self.chain;
+ 1325 |         // Check if the counters of tip_state would be valid.
+ 1326 |         chain
+ 1327 |             .tip_state
+ 1328 |             .get_mut()
+ 1329 |             .update_counters(&block.transactions, &outcome.messages)?;
+ 1330 |         // Verify that the resulting chain would have no unconfirmed incoming messages.
+ 1331 |         chain.validate_incoming_bundles().await?;
+ 1332 |         // Don't save the changes since the block is not confirmed yet.
+ 1333 |         chain.rollback();
+ 1334 | 
+ 1335 |         // Create the vote and store it in the chain state.
+ 1336 |         let block = outcome.with(proposal.content.block.clone());
+ 1337 |         let created_blobs: BTreeMap<_, _> = block.iter_created_blobs().collect();
+ 1338 |         let blobs = self
+ 1339 |             .get_required_blobs(proposal.expected_blob_ids(), &created_blobs)
+ 1340 |             .await?;
+ 1341 |         let key_pair = self.config.key_pair();
+ 1342 |         let manager = &mut self.chain.manager;
+ 1343 |         match manager.create_vote(proposal, block, key_pair, local_time, blobs)? {
+ 1344 |             // Cache the value we voted on, so the client doesn't have to send it again.
+ 1345 |             Some(Either::Left(vote)) => {
+ 1346 |                 self.block_values.insert(Cow::Borrowed(vote.value.inner()));
+ 1347 |             }
+ 1348 |             Some(Either::Right(vote)) => {
+ 1349 |                 self.block_values.insert(Cow::Borrowed(vote.value.inner()));
+ 1350 |             }
+ 1351 |             None => (),
+ 1352 |         }
+ 1353 |         self.save().await?;
+ 1354 |         let actions = self.create_network_actions(Some(old_round)).await?;
+ 1355 |         Ok((self.chain_info_response(), actions))
+ 1356 |     }
+ 1357 | 
+ 1358 |     /// Prepares a [`ChainInfoResponse`] for a [`ChainInfoQuery`].
+ 1359 |     #[instrument(target = "telemetry_only", skip_all, fields(
+ 1360 |         chain_id = %self.chain_id()
+ 1361 |     ))]
+ 1362 |     async fn prepare_chain_info_response(
+ 1363 |         &mut self,
+ 1364 |         query: ChainInfoQuery,
+ 1365 |     ) -> Result<ChainInfoResponse, WorkerError> {
+ 1366 |         self.ensure_is_active().await?;
+ 1367 |         let chain = &self.chain;
+ 1368 |         let mut info = ChainInfo::from(chain);
+ 1369 |         if query.request_committees {
+ 1370 |             info.requested_committees = Some(chain.execution_state.system.committees.get().clone());
+ 1371 |         }
+ 1372 |         if query.request_owner_balance == AccountOwner::CHAIN {
+ 1373 |             info.requested_owner_balance = Some(*chain.execution_state.system.balance.get());
+ 1374 |         } else {
+ 1375 |             info.requested_owner_balance = chain
+ 1376 |                 .execution_state
+ 1377 |                 .system
+ 1378 |                 .balances
+ 1379 |                 .get(&query.request_owner_balance)
+ 1380 |                 .await?;
+ 1381 |         }
+ 1382 |         if let Some(next_block_height) = query.test_next_block_height {
+ 1383 |             ensure!(
+ 1384 |                 chain.tip_state.get().next_block_height == next_block_height,
+ 1385 |                 WorkerError::UnexpectedBlockHeight {
+ 1386 |                     expected_block_height: next_block_height,
+ 1387 |                     found_block_height: chain.tip_state.get().next_block_height
+ 1388 |                 }
+ 1389 |             );
+ 1390 |         }
+ 1391 |         if query.request_pending_message_bundles {
+ 1392 |             let mut messages = Vec::new();
+ 1393 |             let pairs = chain.inboxes.try_load_all_entries().await?;
+ 1394 |             let action = if *chain.execution_state.system.closed.get() {
+ 1395 |                 MessageAction::Reject
+ 1396 |             } else {
+ 1397 |                 MessageAction::Accept
+ 1398 |             };
+ 1399 |             for (origin, inbox) in pairs {
+ 1400 |                 for bundle in inbox.added_bundles.elements().await? {
+ 1401 |                     messages.push(IncomingBundle {
+ 1402 |                         origin,
+ 1403 |                         bundle,
+ 1404 |                         action,
+ 1405 |                     });
+ 1406 |                 }
+ 1407 |             }
+ 1408 | 
+ 1409 |             info.requested_pending_message_bundles = messages;
+ 1410 |         }
+ 1411 |         let mut hashes = Vec::new();
+ 1412 |         for height in query.request_sent_certificate_hashes_by_heights {
+ 1413 |             hashes.extend(chain.block_hashes(height..=height).await?);
+ 1414 |         }
+ 1415 |         info.requested_sent_certificate_hashes = hashes;
+ 1416 |         if let Some(start) = query.request_received_log_excluding_first_n {
+ 1417 |             let start = usize::try_from(start).map_err(|_| ArithmeticError::Overflow)?;
+ 1418 |             let end = (start.saturating_add(CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES))
+ 1419 |                 .min(chain.received_log.count());
+ 1420 |             info.requested_received_log = chain.received_log.read(start..end).await?;
+ 1421 |         }
+ 1422 |         if query.request_manager_values {
+ 1423 |             info.manager.add_values(&chain.manager);
+ 1424 |         }
+ 1425 |         Ok(ChainInfoResponse::new(info, self.config.key_pair()))
+ 1426 |     }
+ 1427 | 
+ 1428 |     /// Executes a block, caches the result, and returns the outcome.
+ 1429 |     #[instrument(target = "telemetry_only", skip_all, fields(
+ 1430 |         chain_id = %self.chain_id(),
+ 1431 |         block_height = %block.height
+ 1432 |     ))]
+ 1433 |     async fn execute_block(
+ 1434 |         &mut self,
+ 1435 |         block: &ProposedBlock,
+ 1436 |         local_time: Timestamp,
+ 1437 |         round: Option<u32>,
+ 1438 |         published_blobs: &[Blob],
+ 1439 |     ) -> Result<BlockExecutionOutcome, WorkerError> {
+ 1440 |         let outcome =
+ 1441 |             Box::pin(
+ 1442 |                 self.chain
+ 1443 |                     .execute_block(block, local_time, round, published_blobs, None),
+ 1444 |             )
+ 1445 |             .await?;
+ 1446 |         self.execution_state_cache.insert_owned(
+ 1447 |             &outcome.state_hash,
+ 1448 |             self.chain
+ 1449 |                 .execution_state
+ 1450 |                 .with_context(|ctx| InactiveContext(ctx.base_key().clone()))
+ 1451 |                 .await,
+ 1452 |         );
+ 1453 |         Ok(outcome)
+ 1454 |     }
+ 1455 | 
+ 1456 |     /// Ensures that the current chain is active, returning an error otherwise.
+ 1457 |     async fn ensure_is_active(&mut self) -> Result<(), WorkerError> {
+ 1458 |         if !self.knows_chain_is_active {
+ 1459 |             let local_time = self.storage.clock().current_time();
+ 1460 |             self.chain.ensure_is_active(local_time).await?;
+ 1461 |             self.save().await?;
+ 1462 |             self.knows_chain_is_active = true;
+ 1463 |         }
+ 1464 |         Ok(())
+ 1465 |     }
+ 1466 | 
+ 1467 |     fn chain_info_response(&self) -> ChainInfoResponse {
+ 1468 |         ChainInfoResponse::new(&self.chain, self.config.key_pair())
+ 1469 |     }
+ 1470 | 
+ 1471 |     /// Stores the chain state in persistent storage.
+ 1472 |     ///
+ 1473 |     /// Waits until the [`ChainStateView`] is no longer shared before persisting the changes.
+ 1474 |     #[instrument(target = "telemetry_only", skip_all, fields(
+ 1475 |         chain_id = %self.chain_id()
+ 1476 |     ))]
+ 1477 |     async fn save(&mut self) -> Result<(), WorkerError> {
+ 1478 |         self.clear_shared_chain_view().await;
+ 1479 |         self.chain.save().await?;
+ 1480 |         Ok(())
+ 1481 |     }
+ 1482 | }
+ 1483 | 
+ 1484 | /// Returns the keys whose value is `None`.
+ 1485 | fn missing_blob_ids(maybe_blobs: &BTreeMap<BlobId, Option<Blob>>) -> Vec<BlobId> {
+ 1486 |     maybe_blobs
+ 1487 |         .iter()
+ 1488 |         .filter(|(_, maybe_blob)| maybe_blob.is_none())
+ 1489 |         .map(|(blob_id, _)| *blob_id)
+ 1490 |         .collect()
+ 1491 | }
+ 1492 | 
+ 1493 | /// Returns an error if the block is not at the expected epoch.
+ 1494 | fn check_block_epoch(
+ 1495 |     chain_epoch: Epoch,
+ 1496 |     block_chain: ChainId,
+ 1497 |     block_epoch: Epoch,
+ 1498 | ) -> Result<(), WorkerError> {
+ 1499 |     ensure!(
+ 1500 |         block_epoch == chain_epoch,
+ 1501 |         WorkerError::InvalidEpoch {
+ 1502 |             chain_id: block_chain,
+ 1503 |             epoch: block_epoch,
+ 1504 |             chain_epoch
+ 1505 |         }
+ 1506 |     );
+ 1507 |     Ok(())
+ 1508 | }
+ 1509 | 
+ 1510 | /// Helper type for handling cross-chain updates.
+ 1511 | pub(crate) struct CrossChainUpdateHelper<'a> {
+ 1512 |     pub(crate) allow_messages_from_deprecated_epochs: bool,
+ 1513 |     pub(crate) current_epoch: Epoch,
+ 1514 |     pub(crate) committees: &'a BTreeMap<Epoch, Committee>,
+ 1515 | }
+ 1516 | 
+ 1517 | impl<'a> CrossChainUpdateHelper<'a> {
+ 1518 |     /// Creates a new [`CrossChainUpdateHelper`].
+ 1519 |     fn new<C>(config: &ChainWorkerConfig, chain: &'a ChainStateView<C>) -> Self
+ 1520 |     where
+ 1521 |         C: Context + Clone + Send + Sync + 'static,
+ 1522 |     {
+ 1523 |         CrossChainUpdateHelper {
+ 1524 |             allow_messages_from_deprecated_epochs: config.allow_messages_from_deprecated_epochs,
+ 1525 |             current_epoch: *chain.execution_state.system.epoch.get(),
+ 1526 |             committees: chain.execution_state.system.committees.get(),
+ 1527 |         }
+ 1528 |     }
+ 1529 | 
+ 1530 |     /// Checks basic invariants and deals with repeated heights and deprecated epochs.
+ 1531 |     /// * Returns a range of message bundles that are both new to us and not relying on
+ 1532 |     ///   an untrusted set of validators.
+ 1533 |     /// * In the case of validators, if the epoch(s) of the highest bundles are not
+ 1534 |     ///   trusted, we only accept bundles that contain messages that were already
+ 1535 |     ///   executed by anticipation (i.e. received in certified blocks).
+ 1536 |     /// * Basic invariants are checked for good measure. We still crucially trust
+ 1537 |     ///   the worker of the sending chain to have verified and executed the blocks
+ 1538 |     ///   correctly.
+ 1539 |     pub(crate) fn select_message_bundles(
+ 1540 |         &self,
+ 1541 |         origin: &'a ChainId,
+ 1542 |         recipient: ChainId,
+ 1543 |         next_height_to_receive: BlockHeight,
+ 1544 |         last_anticipated_block_height: Option<BlockHeight>,
+ 1545 |         mut bundles: Vec<(Epoch, MessageBundle)>,
+ 1546 |     ) -> Result<Vec<MessageBundle>, WorkerError> {
+ 1547 |         let mut latest_height = None;
+ 1548 |         let mut skipped_len = 0;
+ 1549 |         let mut trusted_len = 0;
+ 1550 |         for (i, (epoch, bundle)) in bundles.iter().enumerate() {
+ 1551 |             // Make sure that heights are not decreasing.
+ 1552 |             ensure!(
+ 1553 |                 latest_height <= Some(bundle.height),
+ 1554 |                 WorkerError::InvalidCrossChainRequest
+ 1555 |             );
+ 1556 |             latest_height = Some(bundle.height);
+ 1557 |             // Check if the block has been received already.
+ 1558 |             if bundle.height < next_height_to_receive {
+ 1559 |                 skipped_len = i + 1;
+ 1560 |             }
+ 1561 |             // Check if the height is trusted or the epoch is trusted.
+ 1562 |             if self.allow_messages_from_deprecated_epochs
+ 1563 |                 || Some(bundle.height) <= last_anticipated_block_height
+ 1564 |                 || *epoch >= self.current_epoch
+ 1565 |                 || self.committees.contains_key(epoch)
+ 1566 |             {
+ 1567 |                 trusted_len = i + 1;
+ 1568 |             }
+ 1569 |         }
+ 1570 |         if skipped_len > 0 {
+ 1571 |             let (_, sample_bundle) = &bundles[skipped_len - 1];
+ 1572 |             debug!(
+ 1573 |                 "Ignoring repeated messages to {recipient:.8} from {origin:} at height {}",
+ 1574 |                 sample_bundle.height,
+ 1575 |             );
+ 1576 |         }
+ 1577 |         if skipped_len < bundles.len() && trusted_len < bundles.len() {
+ 1578 |             let (sample_epoch, sample_bundle) = &bundles[trusted_len];
+ 1579 |             warn!(
+ 1580 |                 "Refusing messages to {recipient:.8} from {origin:} at height {} \
+ 1581 |                  because the epoch {} is not trusted any more",
+ 1582 |                 sample_bundle.height, sample_epoch,
+ 1583 |             );
+ 1584 |         }
+ 1585 |         let bundles = if skipped_len < trusted_len {
+ 1586 |             bundles
+ 1587 |                 .drain(skipped_len..trusted_len)
+ 1588 |                 .map(|(_, bundle)| bundle)
+ 1589 |                 .collect()
+ 1590 |         } else {
+ 1591 |             vec![]
+ 1592 |         };
+ 1593 |         Ok(bundles)
+ 1594 |     }
+ 1595 | }
+```
+
+## 1-Hop Related Repository Files (at Review Commit)
+### Related File: `linera-core/src/chain_worker/actor.rs` (at 3535ddb83de7)
+```
+    1 | // Copyright (c) Zefchain Labs, Inc.
+    2 | // SPDX-License-Identifier: Apache-2.0
+    3 | 
+    4 | //! An actor that runs a chain worker.
+    5 | 
+    6 | use std::{
+    7 |     collections::{BTreeMap, HashSet},
+    8 |     fmt,
+    9 |     sync::{self, Arc, RwLock},
+   10 | };
+   11 | 
+   12 | use custom_debug_derive::Debug;
+   13 | use futures::FutureExt;
+   14 | use linera_base::{
+   15 |     crypto::{CryptoHash, ValidatorPublicKey},
+   16 |     data_types::{ApplicationDescription, Blob, BlockHeight, Epoch, TimeDelta, Timestamp},
+   17 |     hashed::Hashed,
+   18 |     identifiers::{ApplicationId, BlobId, ChainId},
+   19 | };
+   20 | use linera_chain::{
+   21 |     data_types::{BlockProposal, MessageBundle, ProposedBlock},
+   22 |     types::{Block, ConfirmedBlockCertificate, TimeoutCertificate, ValidatedBlockCertificate},
+   23 |     ChainStateView,
+   24 | };
+   25 | use linera_execution::{
+   26 |     ExecutionStateView, Query, QueryContext, QueryOutcome, ServiceRuntimeEndpoint,
+   27 |     ServiceSyncRuntime,
+   28 | };
+   29 | use linera_storage::{Clock as _, Storage};
+   30 | use linera_views::context::InactiveContext;
+   31 | use tokio::sync::{mpsc, oneshot, OwnedRwLockReadGuard};
+   32 | use tracing::{debug, instrument, trace, Instrument as _};
+   33 | 
+   34 | use super::{config::ChainWorkerConfig, state::ChainWorkerState, DeliveryNotifier};
+   35 | use crate::{
+   36 |     chain_worker::BlockOutcome,
+   37 |     data_types::{ChainInfoQuery, ChainInfoResponse},
+   38 |     value_cache::ValueCache,
+   39 |     worker::{NetworkActions, WorkerError},
+   40 | };
+   41 | 
+   42 | /// A request for the [`ChainWorkerActor`].
+   43 | #[derive(Debug)]
+   44 | pub(crate) enum ChainWorkerRequest<Context>
+   45 | where
+   46 |     Context: linera_views::context::Context + Clone + Send + Sync + 'static,
+   47 | {
+   48 |     /// Reads the certificate for a requested [`BlockHeight`].
+   49 |     #[cfg(with_testing)]
+   50 |     ReadCertificate {
+   51 |         height: BlockHeight,
+   52 |         #[debug(skip)]
+   53 |         callback: oneshot::Sender<Result<Option<ConfirmedBlockCertificate>, WorkerError>>,
+   54 |     },
+   55 | 
+   56 |     /// Request a read-only view of the [`ChainStateView`].
+   57 |     GetChainStateView {
+   58 |         #[debug(skip)]
+   59 |         callback:
+   60 |             oneshot::Sender<Result<OwnedRwLockReadGuard<ChainStateView<Context>>, WorkerError>>,
+   61 |     },
+   62 | 
+   63 |     /// Query an application's state.
+   64 |     QueryApplication {
+   65 |         query: Query,
+   66 |         #[debug(skip)]
+   67 |         callback: oneshot::Sender<Result<QueryOutcome, WorkerError>>,
+   68 |     },
+   69 | 
+   70 |     /// Describe an application.
+   71 |     DescribeApplication {
+   72 |         application_id: ApplicationId,
+   73 |         #[debug(skip)]
+   74 |         callback: oneshot::Sender<Result<ApplicationDescription, WorkerError>>,
+   75 |     },
+   76 | 
+   77 |     /// Execute a block but discard any changes to the chain state.
+   78 |     StageBlockExecution {
+   79 |         block: ProposedBlock,
+   80 |         round: Option<u32>,
+   81 |         published_blobs: Vec<Blob>,
+   82 |         #[debug(skip)]
+   83 |         callback: oneshot::Sender<Result<(Block, ChainInfoResponse), WorkerError>>,
+   84 |     },
+   85 | 
+   86 |     /// Process a leader timeout issued for this multi-owner chain.
+   87 |     ProcessTimeout {
+   88 |         certificate: TimeoutCertificate,
+   89 |         #[debug(skip)]
+   90 |         callback: oneshot::Sender<Result<(ChainInfoResponse, NetworkActions), WorkerError>>,
+   91 |     },
+   92 | 
+   93 |     /// Handle a proposal for the next block on this chain.
+   94 |     HandleBlockProposal {
+   95 |         proposal: BlockProposal,
+   96 |         #[debug(skip)]
+   97 |         callback: oneshot::Sender<Result<(ChainInfoResponse, NetworkActions), WorkerError>>,
+   98 |     },
+   99 | 
+  100 |     /// Process a validated block issued for this multi-owner chain.
+  101 |     ProcessValidatedBlock {
+  102 |         certificate: ValidatedBlockCertificate,
+  103 |         #[debug(skip)]
+  104 |         callback:
+  105 |             oneshot::Sender<Result<(ChainInfoResponse, NetworkActions, BlockOutcome), WorkerError>>,
+  106 |     },
+  107 | 
+  108 |     /// Process a confirmed block (a commit).
+  109 |     ProcessConfirmedBlock {
+  110 |         certificate: ConfirmedBlockCertificate,
+  111 |         #[debug(with = "elide_option")]
+  112 |         notify_when_messages_are_delivered: Option<oneshot::Sender<()>>,
+  113 |         #[debug(skip)]
+  114 |         callback:
+  115 |             oneshot::Sender<Result<(ChainInfoResponse, NetworkActions, BlockOutcome), WorkerError>>,
+  116 |     },
+  117 | 
+  118 |     /// Process a cross-chain update.
+  119 |     ProcessCrossChainUpdate {
+  120 |         origin: ChainId,
+  121 |         bundles: Vec<(Epoch, MessageBundle)>,
+  122 |         #[debug(skip)]
+  123 |         callback: oneshot::Sender<Result<Option<BlockHeight>, WorkerError>>,
+  124 |     },
+  125 | 
+  126 |     /// Handle cross-chain request to confirm that the recipient was updated.
+  127 |     ConfirmUpdatedRecipient {
+  128 |         recipient: ChainId,
+  129 |         latest_height: BlockHeight,
+  130 |         #[debug(skip)]
+  131 |         callback: oneshot::Sender<Result<(), WorkerError>>,
+  132 |     },
+  133 | 
+  134 |     /// Handle a [`ChainInfoQuery`].
+  135 |     HandleChainInfoQuery {
+  136 |         query: ChainInfoQuery,
+  137 |         #[debug(skip)]
+  138 |         callback: oneshot::Sender<Result<(ChainInfoResponse, NetworkActions), WorkerError>>,
+  139 |     },
+  140 | 
+  141 |     /// Get a blob if it belongs to the current locking block or pending proposal.
+  142 |     DownloadPendingBlob {
+  143 |         blob_id: BlobId,
+  144 |         #[debug(skip)]
+  145 |         callback: oneshot::Sender<Result<Blob, WorkerError>>,
+  146 |     },
+  147 | 
+  148 |     /// Handle a blob that belongs to a pending proposal or validated block certificate.
+  149 |     HandlePendingBlob {
+  150 |         blob: Blob,
+  151 |         #[debug(skip)]
+  152 |         callback: oneshot::Sender<Result<ChainInfoResponse, WorkerError>>,
+  153 |     },
+  154 | 
+  155 |     /// Update the received certificate trackers to at least the given values.
+  156 |     UpdateReceivedCertificateTrackers {
+  157 |         new_trackers: BTreeMap<ValidatorPublicKey, u64>,
+  158 |         callback: oneshot::Sender<Result<(), WorkerError>>,
+  159 |     },
+  160 | }
+  161 | 
+  162 | /// The actor worker type.
+  163 | pub(crate) struct ChainWorkerActor<StorageClient>
+  164 | where
+  165 |     StorageClient: Storage + Clone + Send + Sync + 'static,
+  166 | {
+  167 |     chain_id: ChainId,
+  168 |     config: ChainWorkerConfig,
+  169 |     storage: StorageClient,
+  170 |     block_values: Arc<ValueCache<CryptoHash, Hashed<Block>>>,
+  171 |     execution_state_cache: Arc<ValueCache<CryptoHash, ExecutionStateView<InactiveContext>>>,
+  172 |     tracked_chains: Option<Arc<sync::RwLock<HashSet<ChainId>>>>,
+  173 |     delivery_notifier: DeliveryNotifier,
+  174 | }
+  175 | 
+  176 | impl<StorageClient> ChainWorkerActor<StorageClient>
+  177 | where
+  178 |     StorageClient: Storage + Clone + Send + Sync + 'static,
+  179 | {
+  180 |     /// Runs the [`ChainWorkerActor`]. The chain state is loaded when the first request
+  181 |     /// arrives.
+  182 |     #[expect(clippy::too_many_arguments)]
+  183 |     pub(crate) async fn run(
+  184 |         config: ChainWorkerConfig,
+  185 |         storage: StorageClient,
+  186 |         block_values: Arc<ValueCache<CryptoHash, Hashed<Block>>>,
+  187 |         execution_state_cache: Arc<ValueCache<CryptoHash, ExecutionStateView<InactiveContext>>>,
+  188 |         tracked_chains: Option<Arc<RwLock<HashSet<ChainId>>>>,
+  189 |         delivery_notifier: DeliveryNotifier,
+  190 |         chain_id: ChainId,
+  191 |         incoming_requests: mpsc::UnboundedReceiver<(
+  192 |             ChainWorkerRequest<StorageClient::Context>,
+  193 |             tracing::Span,
+  194 |         )>,
+  195 |     ) {
+  196 |         let actor = ChainWorkerActor {
+  197 |             config,
+  198 |             storage,
+  199 |             block_values,
+  200 |             execution_state_cache,
+  201 |             tracked_chains,
+  202 |             delivery_notifier,
+  203 |             chain_id,
+  204 |         };
+  205 |         if let Err(err) = actor.handle_requests(incoming_requests).await {
+  206 |             tracing::error!("Chain actor error: {err}");
+  207 |         }
+  208 |     }
+  209 | 
+  210 |     /// Spawns a blocking task to execute the service runtime actor.
+  211 |     ///
+  212 |     /// Returns the task handle and the endpoints to interact with the actor.
+  213 |     async fn spawn_service_runtime_actor(
+  214 |         chain_id: ChainId,
+  215 |     ) -> (linera_base::task::Blocking, ServiceRuntimeEndpoint) {
+  216 |         let context = QueryContext {
+  217 |             chain_id,
+  218 |             next_block_height: BlockHeight(0),
+  219 |             local_time: Timestamp::from(0),
+  220 |         };
+  221 | 
+  222 |         let (execution_state_sender, incoming_execution_requests) =
+  223 |             futures::channel::mpsc::unbounded();
+  224 |         let (runtime_request_sender, runtime_request_receiver) = std::sync::mpsc::channel();
+  225 | 
+  226 |         let service_runtime_thread = linera_base::task::Blocking::spawn(move |_| async move {
+  227 |             ServiceSyncRuntime::new(execution_state_sender, context).run(runtime_request_receiver)
+  228 |         })
+  229 |         .await;
+  230 | 
+  231 |         let endpoint = ServiceRuntimeEndpoint {
+  232 |             incoming_execution_requests,
+  233 |             runtime_request_sender,
+  234 |         };
+  235 |         (service_runtime_thread, endpoint)
+  236 |     }
+  237 | 
+  238 |     /// Sleeps for the configured TTL.
+  239 |     pub(super) async fn sleep_until_timeout(&self) {
+  240 |         let now = self.storage.clock().current_time();
+  241 |         let ttl =
+  242 |             TimeDelta::from_micros(u64::try_from(self.config.ttl.as_micros()).unwrap_or(u64::MAX));
+  243 |         let timeout = now.saturating_add(ttl);
+  244 |         self.storage.clock().sleep_until(timeout).await
+  245 |     }
+  246 | 
+  247 |     /// Runs the worker until there are no more incoming requests.
+  248 |     #[instrument(
+  249 |         skip_all,
+  250 |         fields(chain_id = format!("{:.8}", self.chain_id), long_lived_services = %self.config.long_lived_services),
+  251 |     )]
+  252 |     async fn handle_requests(
+  253 |         self,
+  254 |         mut incoming_requests: mpsc::UnboundedReceiver<(
+  255 |             ChainWorkerRequest<StorageClient::Context>,
+  256 |             tracing::Span,
+  257 |         )>,
+  258 |     ) -> Result<(), WorkerError> {
+  259 |         trace!("Starting `ChainWorkerActor`");
+  260 | 
+  261 |         while let Some((request, span)) = incoming_requests.recv().await {
+  262 |             let (service_runtime_thread, service_runtime_endpoint) = {
+  263 |                 if self.config.long_lived_services {
+  264 |                     let (thread, endpoint) = Self::spawn_service_runtime_actor(self.chain_id).await;
+  265 |                     (Some(thread), Some(endpoint))
+  266 |                 } else {
+  267 |                     (None, None)
+  268 |                 }
+  269 |             };
+  270 | 
+  271 |             trace!("Loading chain state of {}", self.chain_id);
+  272 |             let mut worker = ChainWorkerState::load(
+  273 |                 self.config.clone(),
+  274 |                 self.storage.clone(),
+  275 |                 self.block_values.clone(),
+  276 |                 self.execution_state_cache.clone(),
+  277 |                 self.tracked_chains.clone(),
+  278 |                 self.delivery_notifier.clone(),
+  279 |                 self.chain_id,
+  280 |                 service_runtime_endpoint,
+  281 |             )
+  282 |             .instrument(span.clone())
+  283 |             .await?;
+  284 | 
+  285 |             Box::pin(worker.handle_request(request))
+  286 |                 .instrument(span)
+  287 |                 .await;
+  288 | 
+  289 |             loop {
+  290 |                 futures::select! {
+  291 |                     () = self.sleep_until_timeout().fuse() => break,
+  292 |                     maybe_request = incoming_requests.recv().fuse() => {
+  293 |                         let Some((request, span)) = maybe_request else {
+  294 |                             break; // Request sender was dropped.
+  295 |                         };
+  296 |                         Box::pin(worker.handle_request(request)).instrument(span).await;
+  297 |                     }
+  298 |                 }
+  299 |             }
+  300 | 
+  301 |             trace!("Unloading chain state of {} ...", self.chain_id);
+  302 |             worker.clear_shared_chain_view().await;
+  303 |             drop(worker);
+  304 |             if let Some(thread) = service_runtime_thread {
+  305 |                 thread.join().await
+  306 |             }
+  307 |             trace!("Done unloading chain state of {}", self.chain_id);
+  308 |         }
+  309 | 
+  310 |         trace!("`ChainWorkerActor` finished");
+  311 |         Ok(())
+  312 |     }
+  313 | }
+  314 | 
+  315 | /// Writes an option as `Some(..)` or `None`.
+  316 | fn elide_option<T>(option: &Option<T>, f: &mut fmt::Formatter) -> fmt::Result {
+  317 |     match option {
+  318 |         Some(_) => write!(f, "Some(..)"),
+  319 |         None => write!(f, "None"),
+  320 |     }
+  321 | }
+```
+
+### Related File: `linera-core/src/chain_worker/config.rs` (at 3535ddb83de7)
+```
+    1 | // Copyright (c) Zefchain Labs, Inc.
+    2 | // SPDX-License-Identifier: Apache-2.0
+    3 | 
+    4 | //! Configuration parameters for the chain worker.
+    5 | 
+    6 | use std::sync::Arc;
+    7 | 
+    8 | use linera_base::{crypto::ValidatorSecretKey, time::Duration};
+    9 | 
+   10 | /// Configuration parameters for the [`ChainWorkerState`][`super::state::ChainWorkerState`].
+   11 | #[derive(Clone, Default)]
+   12 | pub struct ChainWorkerConfig {
+   13 |     /// The signature key pair of the validator. The key may be missing for replicas
+   14 |     /// without voting rights (possibly with a partial view of chains).
+   15 |     pub key_pair: Option<Arc<ValidatorSecretKey>>,
+   16 |     /// Whether inactive chains are allowed in storage.
+   17 |     pub allow_inactive_chains: bool,
+   18 |     /// Whether new messages from deprecated epochs are allowed.
+   19 |     pub allow_messages_from_deprecated_epochs: bool,
+   20 |     /// Whether the user application services should be long-lived.
+   21 |     pub long_lived_services: bool,
+   22 |     /// Blocks with a timestamp this far in the future will still be accepted, but the validator
+   23 |     /// will wait until that timestamp before voting.
+   24 |     pub grace_period: Duration,
+   25 |     /// Idle chain workers free their memory after that duration without requests.
+   26 |     pub ttl: Duration,
+   27 | }
+   28 | 
+   29 | impl ChainWorkerConfig {
+   30 |     /// Configures the `key_pair` in this [`ChainWorkerConfig`].
+   31 |     pub fn with_key_pair(mut self, key_pair: Option<ValidatorSecretKey>) -> Self {
+   32 |         match key_pair {
+   33 |             Some(validator_secret) => {
+   34 |                 self.key_pair = Some(Arc::new(validator_secret));
+   35 |             }
+   36 |             None => {
+   37 |                 self.key_pair = None;
+   38 |             }
+   39 |         }
+   40 |         self
+   41 |     }
+   42 | 
+   43 |     /// Gets a reference to the [`ValidatorSecretKey`], if available.
+   44 |     pub fn key_pair(&self) -> Option<&ValidatorSecretKey> {
+   45 |         self.key_pair.as_ref().map(Arc::as_ref)
+   46 |     }
+   47 | }
+```
+
+### Related File: `linera-core/src/chain_worker/delivery_notifier.rs` (at 3535ddb83de7)
+```
+    1 | // Copyright (c) Zefchain Labs, Inc.
+    2 | // SPDX-License-Identifier: Apache-2.0
+    3 | 
+    4 | //! This module contains a helper type to notify when cross-chain messages have been
+    5 | //! delivered.
+    6 | //!
+    7 | //! Keeping it in a separate module ensures that only the chain worker is able to call its
+    8 | //! methods.
+    9 | 
+   10 | use std::{
+   11 |     collections::BTreeMap,
+   12 |     mem,
+   13 |     sync::{Arc, Mutex},
+   14 | };
+   15 | 
+   16 | use linera_base::data_types::BlockHeight;
+   17 | use tokio::sync::oneshot;
+   18 | use tracing::warn;
+   19 | 
+   20 | /// A set of pending listeners waiting to be notified about the delivery of messages sent
+   21 | /// from specific [`BlockHeight`]s.
+   22 | ///
+   23 | /// The notifier instance can be cheaply `clone`d and works as a shared reference.
+   24 | /// However, its methods still require `&mut self` to hint that it should only be changed by
+   25 | /// [`ChainWorkerGuard`](super::ChainWorkerGuard).
+   26 | #[derive(Clone, Default)]
+   27 | pub struct DeliveryNotifier {
+   28 |     notifiers: Arc<Mutex<BTreeMap<BlockHeight, Vec<oneshot::Sender<()>>>>>,
+   29 | }
+   30 | 
+   31 | impl DeliveryNotifier {
+   32 |     /// Registers a delivery `notifier` for a desired [`BlockHeight`].
+   33 |     pub(super) fn register(&mut self, height: BlockHeight, notifier: oneshot::Sender<()>) {
+   34 |         let mut notifiers = self
+   35 |             .notifiers
+   36 |             .lock()
+   37 |             .expect("Panics should never happen while holding a lock to the `notifiers`");
+   38 | 
+   39 |         notifiers.entry(height).or_default().push(notifier);
+   40 |     }
+   41 | 
+   42 |     /// Notifies that all messages up to `height` have been delivered.
+   43 |     pub(super) fn notify(&mut self, height: BlockHeight) {
+   44 |         let relevant_notifiers = {
+   45 |             let mut notifiers = self
+   46 |                 .notifiers
+   47 |                 .lock()
+   48 |                 .expect("Panics should never happen while holding a lock to the `notifiers`");
+   49 | 
+   50 |             let pending_notifiers = height
+   51 |                 .try_add_one()
+   52 |                 .map(|first_still_undelivered_height| {
+   53 |                     notifiers.split_off(&first_still_undelivered_height)
+   54 |                 })
+   55 |                 .unwrap_or_default();
+   56 | 
+   57 |             mem::replace(&mut *notifiers, pending_notifiers)
+   58 |         };
+   59 | 
+   60 |         for notifier in relevant_notifiers.into_values().flatten() {
+   61 |             if let Err(()) = notifier.send(()) {
+   62 |                 warn!("Failed to notify message delivery to caller");
+   63 |             }
+   64 |         }
+   65 |     }
+   66 | }
+```
+
+### Related File: `linera-core/src/client/chain_client_state.rs` (at 3535ddb83de7)
+```
+    1 | // Copyright (c) Facebook, Inc. and its affiliates.
+    2 | // Copyright (c) Zefchain Labs, Inc.
+    3 | // SPDX-License-Identifier: Apache-2.0
+    4 | 
+    5 | use std::{collections::BTreeSet, sync::Arc};
+    6 | 
+    7 | use linera_base::data_types::Blob;
+    8 | use linera_chain::data_types::ProposedBlock;
+    9 | use tokio::sync::Mutex;
+   10 | 
+   11 | use super::PendingProposal;
+   12 | use crate::data_types::ChainInfo;
+   13 | 
+   14 | /// The state of our interaction with a particular chain: how far we have synchronized it and
+   15 | /// whether we are currently attempting to propose a new block.
+   16 | pub struct ChainClientState {
+   17 |     /// The block we are currently trying to propose for the next height, if any.
+   18 |     ///
+   19 |     /// This is always at the same height as `next_block_height`.
+   20 |     pending_proposal: Option<PendingProposal>,
+   21 | 
+   22 |     /// A mutex that is held whilst we are performing operations that should not be
+   23 |     /// attempted by multiple clients at the same time.
+   24 |     client_mutex: Arc<Mutex<()>>,
+   25 | }
+   26 | 
+   27 | impl ChainClientState {
+   28 |     pub fn new(pending_proposal: Option<PendingProposal>) -> ChainClientState {
+   29 |         ChainClientState {
+   30 |             pending_proposal,
+   31 |             client_mutex: Arc::default(),
+   32 |         }
+   33 |     }
+   34 | 
+   35 |     /// Clones the state. This must only be used to update the state, and one of the two clones
+   36 |     /// must be dropped.
+   37 |     pub(super) fn clone_for_update_unchecked(&self) -> ChainClientState {
+   38 |         ChainClientState {
+   39 |             pending_proposal: self.pending_proposal.clone(),
+   40 |             client_mutex: Arc::clone(&self.client_mutex),
+   41 |         }
+   42 |     }
+   43 | 
+   44 |     pub fn pending_proposal(&self) -> &Option<PendingProposal> {
+   45 |         &self.pending_proposal
+   46 |     }
+   47 | 
+   48 |     pub(super) fn set_pending_proposal(&mut self, block: ProposedBlock, blobs: Vec<Blob>) {
+   49 |         if self
+   50 |             .pending_proposal
+   51 |             .as_ref()
+   52 |             .is_some_and(|pending| pending.block.height >= block.height)
+   53 |         {
+   54 |             tracing::error!(
+   55 |                 "Not setting pending block at {}, because we already have a pending proposal.",
+   56 |                 block.height
+   57 |             );
+   58 |             return;
+   59 |         }
+   60 |         let blobs = Vec::from_iter(blobs);
+   61 |         assert_eq!(
+   62 |             block.published_blob_ids(),
+   63 |             BTreeSet::from_iter(blobs.iter().map(Blob::id))
+   64 |         );
+   65 |         self.pending_proposal = Some(PendingProposal { block, blobs });
+   66 |     }
+   67 | 
+   68 |     pub(super) fn update_from_info(&mut self, info: &ChainInfo) {
+   69 |         if self
+   70 |             .pending_proposal
+   71 |             .as_ref()
+   72 |             .is_some_and(|pending| pending.block.height < info.next_block_height)
+   73 |         {
+   74 |             self.clear_pending_proposal();
+   75 |         }
+   76 |     }
+   77 | 
+   78 |     pub(super) fn clear_pending_proposal(&mut self) {
+   79 |         self.pending_proposal = None;
+   80 |     }
+   81 | 
+   82 |     pub(super) fn client_mutex(&self) -> Arc<Mutex<()>> {
+   83 |         self.client_mutex.clone()
+   84 |     }
+   85 | }
+```
+
+
+Review the Pull Request above and return ONLY the JSON object with your findings.

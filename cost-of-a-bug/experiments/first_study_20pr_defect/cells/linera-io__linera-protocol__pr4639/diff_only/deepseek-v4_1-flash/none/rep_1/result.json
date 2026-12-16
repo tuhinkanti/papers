@@ -1,0 +1,45 @@
+{
+  "cost_usd_reported": 0.0004863,
+  "effort": "none",
+  "elapsed_seconds": 5.598,
+  "finish_reason": "stop",
+  "http_status": 200,
+  "input_tokens": 1246,
+  "model": "deepseek-v4.1-flash",
+  "output_tokens": 499,
+  "reason": null,
+  "reasoning_text": "",
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-11-30T04:50:28.917341Z",
+  "reported_model": "deepseek-v4.1-flash",
+  "status": "DELIVERED",
+  "text": "{\"findings\": [{\"path\": \"linera-core/src/client/mod.rs\", \"start_line\": 843, \"end_line\": 860, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"The loop advances the offset only by the number of entries returned, assuming the returned received-log entries form a contiguous range starting at the requested offset and that offsets are dense indices into the log. If the server returns fewer entries than requested in the middle of the log (e.g., due to filtering or a sparse/missing index between `start` and `end`), `offset += received_entries` resynchronizes incorrectly: the next request will restart at a wrong position, causing entries to be skipped or duplicated. The termination check `received_entries < CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES` also conflates 'short page because range was clamped by log length/count' with 'short page due to a non-contiguous read', and since `chain.received_log.read(start..end).await?` can return fewer entries than `end - start`, the client can stop paginating prematurely and lose received certificates. The pagination should advance the offset to `start + read_count` based on the actual read range/returned boundary and only terminate when the end of the log is reached (e.g., via an explicit marker such as total count or a `has_more` flag), not on the returned length vs. the constant.\"}, {\"path\": \"linera-core/src/chain_worker/state.rs\", \"start_line\": 1415, \"end_line\": 1420, \"side\": \"right\", \"category\": \"Performance\", \"severity\": \"medium\", \"comment\": \"`chain.received_log.count()` is called on every chain-info query that requests the received log. If `count()` is an O(n) or storage-backed operation (not a cached length), this adds a potentially expensive or extra I/O operation per query. Combined with the client's unbounded pagination loop (one query per page), fetching a large received log now performs an extra `count()` per page. Consider using `read(start..).await` and truncating to `CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES`, which achieves the bound without a separate count and avoids the potential extra I/O.\"}]}",
+  "trace_visibility": "exposed",
+  "transport": "opencode-go-http",
+  "usage_raw": {
+    "completion_tokens": 499,
+    "completion_tokens_details": {
+      "reasoning_tokens": 0
+    },
+    "cost": 0,
+    "opencode": {
+      "allowance": 0.00029178,
+      "billing_source": "go",
+      "list_cost": 0.0004863,
+      "tokens": {
+        "cache_read": 0,
+        "cache_write_1h": 0,
+        "cache_write_5m": 0,
+        "input": 1246,
+        "output": 499,
+        "reasoning": 0
+      }
+    },
+    "prompt_tokens": 1246,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 1745
+  }
+}

@@ -1,0 +1,197 @@
+=== CANDIDATE FINDING ===
+path: src/Disks/DiskLocalCheckThread.cpp
+lines: 41-44
+category: Maintainability and Readability
+severity: low
+comment: diskStatusChange is used only in this translation unit but has external linkage in namespace DB. Give it internal linkage or make the calculation local to the checker.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: ClickHouse/ClickHouse
+- Language: C++
+- PR Number: #80391
+- Title: Metrics and Logs for Readonly and Broken Disks
+- Base Commit: e06542d23d77ca297014b40c7fd0f406f15fef81
+- Review Commit: f9d51faa7cba634f38a711494003d404946b05de
+
+
+=== TARGET FILE DIFF (src/Disks/DiskLocalCheckThread.cpp) ===
+diff --git a/src/Disks/DiskLocalCheckThread.cpp b/src/Disks/DiskLocalCheckThread.cpp
+index 761b543d..e5a94b6c 100644
+--- a/src/Disks/DiskLocalCheckThread.cpp
++++ b/src/Disks/DiskLocalCheckThread.cpp
+@@ -4,6 +4,14 @@
+ #include <Interpreters/Context.h>
+ #include <Common/logger_useful.h>
+ #include <Core/BackgroundSchedulePool.h>
++#include <Common/formatReadable.h>
++#include <Common/CurrentMetrics.h>
++
++namespace CurrentMetrics
++{
++extern const Metric ReadonlyDisks;
++extern const Metric BrokenDisks;
++}
+ 
+ namespace DB
+ {
+@@ -24,26 +32,36 @@ void DiskLocalCheckThread::startup()
+     need_stop = false;
+     retry = 0;
+     task->activateAndSchedule();
++    LOG_INFO(
++        log,
++        "Disk check started with period {}",
++        formatReadableTime(static_cast<double>(check_period_ms) * 1e6 /* ns */));
++}
++
++int diskStatusChange(bool old_val, bool new_val)
++{
++    return static_cast<int>(new_val) - static_cast<int>(old_val);
+ }
+ 
+ void DiskLocalCheckThread::run()
+ {
+     if (need_stop)
+         return;
+-
++    bool readonly = disk->isReadOnly();
++    bool broken = disk->isBroken();
+     bool can_read = disk->canRead();
+     bool can_write = disk->canWrite();
+     if (can_read)
+     {
+         if (disk->broken)
+-            LOG_INFO(log, "Disk {0} seems to be fine. It can be recovered using `SYSTEM RESTART DISK {0}`", disk->getName());
++            LOG_INFO(log, "Disk seems to be fine. It can be recovered using `SYSTEM RESTART DISK {0}`", disk->getName());
+         retry = 0;
+         if (can_write)
+             disk->readonly = false;
+         else
+         {
+             disk->readonly = true;
+-            LOG_INFO(log, "Disk {} is readonly", disk->getName());
++            LOG_INFO(log, "Disk is readonly");
+         }
+         task->scheduleAfter(check_period_ms);
+     }
+@@ -56,12 +74,14 @@ void DiskLocalCheckThread::run()
+     {
+         retry = 0;
+         if (!disk->broken)
+-            LOG_ERROR(log, "Disk {} marked as broken", disk->getName());
++            LOG_ERROR(log, "Disk marked as broken");
+         else
+-            LOG_INFO(log, "Disk {} is still broken", disk->getName());
++            LOG_INFO(log, "Disk is still broken");
+         disk->broken = true;
+         task->scheduleAfter(check_period_ms);
+     }
++    CurrentMetrics::add(CurrentMetrics::ReadonlyDisks, diskStatusChange(readonly, disk->isReadOnly()));
++    CurrentMetrics::add(CurrentMetrics::BrokenDisks, diskStatusChange(broken, disk->isBroken()));
+ }
+ 
+ void DiskLocalCheckThread::shutdown()
+
+```
+
+
+=== SURROUNDING CODE WINDOW (src/Disks/DiskLocalCheckThread.cpp, lines 1-104) ===
+    1 |     1 | #include <Disks/DiskLocalCheckThread.h>
+    2 |     2 | 
+    3 |     3 | #include <Disks/DiskLocal.h>
+    4 |     4 | #include <Interpreters/Context.h>
+    5 |     5 | #include <Common/logger_useful.h>
+    6 |     6 | #include <Core/BackgroundSchedulePool.h>
+    7 |     7 | #include <Common/formatReadable.h>
+    8 |     8 | #include <Common/CurrentMetrics.h>
+    9 |     9 | 
+   10 |    10 | namespace CurrentMetrics
+   11 |    11 | {
+   12 |    12 | extern const Metric ReadonlyDisks;
+   13 |    13 | extern const Metric BrokenDisks;
+   14 |    14 | }
+   15 |    15 | 
+   16 |    16 | namespace DB
+   17 |    17 | {
+   18 |    18 | static const auto DISK_CHECK_ERROR_SLEEP_MS = 1000;
+   19 |    19 | static const auto DISK_CHECK_ERROR_RETRY_TIME = 3;
+   20 |    20 | 
+   21 |    21 | DiskLocalCheckThread::DiskLocalCheckThread(DiskLocal * disk_, ContextPtr context_, UInt64 local_disk_check_period_ms)
+   22 |    22 |     : WithContext(context_)
+   23 |    23 |     , disk(std::move(disk_))
+   24 |    24 |     , check_period_ms(local_disk_check_period_ms)
+   25 |    25 |     , log(getLogger(fmt::format("DiskLocalCheckThread({})", disk->getName())))
+   26 |    26 | {
+   27 |    27 |     task = getContext()->getSchedulePool().createTask(log->name(), [this] { run(); });
+   28 |    28 | }
+   29 |    29 | 
+   30 |    30 | void DiskLocalCheckThread::startup()
+   31 |    31 | {
+   32 |    32 |     need_stop = false;
+   33 |    33 |     retry = 0;
+   34 |    34 |     task->activateAndSchedule();
+   35 |    35 |     LOG_INFO(
+   36 |    36 |         log,
+   37 |    37 |         "Disk check started with period {}",
+   38 |    38 |         formatReadableTime(static_cast<double>(check_period_ms) * 1e6 /* ns */));
+   39 |    39 | }
+   40 |    40 | 
+   41 |    41 | int diskStatusChange(bool old_val, bool new_val)
+   42 |    42 | {
+   43 |    43 |     return static_cast<int>(new_val) - static_cast<int>(old_val);
+   44 |    44 | }
+   45 |    45 | 
+   46 |    46 | void DiskLocalCheckThread::run()
+   47 |    47 | {
+   48 |    48 |     if (need_stop)
+   49 |    49 |         return;
+   50 |    50 |     bool readonly = disk->isReadOnly();
+   51 |    51 |     bool broken = disk->isBroken();
+   52 |    52 |     bool can_read = disk->canRead();
+   53 |    53 |     bool can_write = disk->canWrite();
+   54 |    54 |     if (can_read)
+   55 |    55 |     {
+   56 |    56 |         if (disk->broken)
+   57 |    57 |             LOG_INFO(log, "Disk seems to be fine. It can be recovered using `SYSTEM RESTART DISK {0}`", disk->getName());
+   58 |    58 |         retry = 0;
+   59 |    59 |         if (can_write)
+   60 |    60 |             disk->readonly = false;
+   61 |    61 |         else
+   62 |    62 |         {
+   63 |    63 |             disk->readonly = true;
+   64 |    64 |             LOG_INFO(log, "Disk is readonly");
+   65 |    65 |         }
+   66 |    66 |         task->scheduleAfter(check_period_ms);
+   67 |    67 |     }
+   68 |    68 |     else if (!disk->broken && retry < DISK_CHECK_ERROR_RETRY_TIME)
+   69 |    69 |     {
+   70 |    70 |         ++retry;
+   71 |    71 |         task->scheduleAfter(DISK_CHECK_ERROR_SLEEP_MS);
+   72 |    72 |     }
+   73 |    73 |     else
+   74 |    74 |     {
+   75 |    75 |         retry = 0;
+   76 |    76 |         if (!disk->broken)
+   77 |    77 |             LOG_ERROR(log, "Disk marked as broken");
+   78 |    78 |         else
+   79 |    79 |             LOG_INFO(log, "Disk is still broken");
+   80 |    80 |         disk->broken = true;
+   81 |    81 |         task->scheduleAfter(check_period_ms);
+   82 |    82 |     }
+   83 |    83 |     CurrentMetrics::add(CurrentMetrics::ReadonlyDisks, diskStatusChange(readonly, disk->isReadOnly()));
+   84 |    84 |     CurrentMetrics::add(CurrentMetrics::BrokenDisks, diskStatusChange(broken, disk->isBroken()));
+   85 |    85 | }
+   86 |    86 | 
+   87 |    87 | void DiskLocalCheckThread::shutdown()
+   88 |    88 | {
+   89 |    89 |     need_stop = true;
+   90 |    90 |     task->deactivate();
+   91 |    91 |     LOG_TRACE(log, "DiskLocalCheck thread finished");
+   92 |    92 | }
+   93 |    93 | 
+   94 |    94 | }
+   95 | ```
+   96 | 
+
+Return ONLY the JSON verdict object (KEEP or DROP).

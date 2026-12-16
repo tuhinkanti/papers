@@ -1,0 +1,255 @@
+{"c24ed1702b600347f": {"path": "src/metabase/search/in_place/filter.clj", "start_line": 225, "end_line": 225, "side": "right", "category": "Code Defect", "severity": "medium", "comment": "This adds `:document_id IS NULL` to the in-place curated filter for cards, datasets, and metrics, but the documented curated rule does not exclude questions merely because they are saved inside a Document. As a result, a verified or otherwise curated card in a document is omitted from curated in-place search even though it satisfies the canonical curation rule."}}
+
+Pinned diff
+diff --git a/src/metabase/metabot/tools/construct.clj b/src/metabase/metabot/tools/construct.clj
+index 0f60da017fb5..832153782460 100644
+--- a/src/metabase/metabot/tools/construct.clj
++++ b/src/metabase/metabot/tools/construct.clj
+@@ -644,8 +644,9 @@
+ (defn- uncurated-source!
+   "Reject the query: a curated-only Metabot may not read `uncurated`, the `[kind id]` pairs it names."
+   [uncurated]
+-  (throw (ex-info (str "This Metabot only uses curated content (verified, official, or Library content), "
+-                       "and the query reads a table, model, or metric that is not curated.")
++  (throw (ex-info (str "This Metabot only uses curated content (verified content, content in official or synced "
++                       "collections, or Library content), and the query reads a table, model, or metric that is not "
++                       "curated.")
+                   {:agent-error? true
+                    :status-code  400
+                    :error        :uncurated-source
+diff --git a/src/metabase/metabot/tools/recoverable/common.clj b/src/metabase/metabot/tools/recoverable/common.clj
+index d3bee0e8217a..d7a357c52113 100644
+--- a/src/metabase/metabot/tools/recoverable/common.clj
++++ b/src/metabase/metabot/tools/recoverable/common.clj
+@@ -171,7 +171,7 @@
+              ;; never by its own name
+              [:label :string]]}
+   [{:keys [label]}]
+-  {:message  (str "`" label "` is not available: this Metabot only uses curated content (verified, official, or "
+-                  "Library content).")
++  {:message  (str "`" label "` is not available: this Metabot only uses curated content (verified content, content "
++                  "in official or synced collections, or Library content).")
+    :recovery [{:uses #{"search"}
+                :text "Call `search` to find curated tables, models, or metrics and use one of those instead."}]})
+diff --git a/src/metabase/metabot/tools/search.clj b/src/metabase/metabot/tools/search.clj
+index 964eec9da5d4..2fe4c9cea05c 100644
+--- a/src/metabase/metabot/tools/search.clj
++++ b/src/metabase/metabot/tools/search.clj
+@@ -21,6 +21,7 @@
+    [metabase.metabot.tools.util :as metabot.tools.u]
+    [metabase.models.interface :as mi]
+    [metabase.permissions.core :as perms]
++   [metabase.premium-features.core :as premium-features]
+    [metabase.search.core :as search]
+    [metabase.search.engine :as search.engine]
+    [metabase.transforms.core :as transforms]
+@@ -135,6 +136,22 @@
+                                  (let [cid (-> r :collection :id)]
+                                    (update r :collection m/assoc-some :description (get descriptions cid))))))))
+ 
++(defn- enrich-with-synced-official
++  "Mark results official when their collection is remote-synced and the remote sync feature is active, as search
++  ranking does.
++  A collection result is checked by its own id, any other result by its collection."
++  [results]
++  (let [coll-id (fn [r] (when (contains? r :official)
++                          (if (= "collection" (:type r)) (:id r) (get-in r [:collection :id]))))
++        ids     (when (premium-features/has-feature? :remote-sync)
++                  (into #{} (comp (keep coll-id) (filter pos-int?)) results))
++        synced  (when (seq ids)
++                  (into #{}
++                        (keep (fn [[id {:keys [is_remote_synced]}]] (when is_remote_synced id)))
++                        (metabot.db/collection-curation-info-by-id ids)))]
++    (cond->> results
++      (seq synced) (mapv #(cond-> % (contains? synced (coll-id %)) (assoc :official true))))))
++
+ (defn- enrich-with-database-engines
+   "Fetch and merge database engine + name info for search results that have database IDs.
+   `:database_name` is the human-readable name the LLM needs as the first slot of every
+@@ -556,6 +573,7 @@
+         ;; Live document validation can remove stale and unreadable hits from the ranked page.
+         visible         (->> data
+                              (map postprocess-search-result)
++                             enrich-with-synced-official
+                              enrich-with-collection-descriptions
+                              enrich-with-database-engines
+                              enrich-with-portable-entity-ids
+@@ -688,7 +706,8 @@
+                ". If other types could match, add them to `entity_types`."))
+ 
+     (curation/curated-search? metabot profile-id)
+-    (conj "This Metabot searches only curated content, such as verified items and items in official collections.")
++    (conj (str "This Metabot searches only curated content, such as verified items and items in official or synced "
++               "collections."))
+ 
+     (confined-collection-id metabot profile-id)
+     (conj "This Metabot searches only inside its own collection.")))
+diff --git a/src/metabase/metabot/tools/write_dashboard.clj b/src/metabase/metabot/tools/write_dashboard.clj
+index c8df541f02db..4ba2f67a066b 100644
+--- a/src/metabase/metabot/tools/write_dashboard.clj
++++ b/src/metabase/metabot/tools/write_dashboard.clj
+@@ -206,8 +206,8 @@
+   {:payload [:map {:closed true} [:card-ids [:sequential {:min 1} :int]]]}
+   [{:keys [card-ids]}]
+   {:message  (str (if (next card-ids) "Questions " "Question ") (ids-text card-ids)
+-                  " can't be added or give a filter its values: this Metabot only uses curated content (verified,"
+-                  " official, or Library content). Nothing was saved.")
++                  " can't be added or give a filter its values: this Metabot only uses curated content (verified"
++                  " content, content in official or synced collections, or Library content). Nothing was saved.")
+    :recovery [{:uses #{"search"}
+                :text "Call `search` to find curated questions, models, or metrics and add one of those instead."}]})
+ 
+diff --git a/src/metabase/search/api.clj b/src/metabase/search/api.clj
+index 4efbc193dbc5..fe1d46a2b3ed 100644
+--- a/src/metabase/search/api.clj
++++ b/src/metabase/search/api.clj
+@@ -328,8 +328,7 @@
+   - `vector_search_explain`: set to true to record vector-scan instrumentation for this search (expensive); (admin only)
+   - `verified`: set to true to search for verified items only (requires the Content verification premium feature)
+   - `curated`: set to true to search for curated items only: verified items, items in official or remote-synced
+-    collections, and Library content (a published table only at the `final` data layer); the in-place engine leaves
+-    out Library cards and dashboards
++    collections, and Library content (a published table only at the `final` data layer)
+   - `ids`: search for items with those ids, works iff single value passed to `models`
+   - `display_type`: search for cards/models with specific display types
+ 
+diff --git a/src/metabase/search/in_place/filter.clj b/src/metabase/search/in_place/filter.clj
+index b4290ade137c..1061fac9956b 100644
+--- a/src/metabase/search/in_place/filter.clj
++++ b/src/metabase/search/in_place/filter.clj
+@@ -195,23 +195,28 @@
+ ;; The canonical rule is [[metabase.collections.curation/curated?]], which the appdb/semantic engines apply via
+ ;; a precomputed `curated` index column.
+ ;; The legacy in-place engine has no such column, so it approximates the rule in SQL over the signals that are
+-;; tractable here: verified + official or remote-synced collection for card-like models, and published-at-final-layer
+-;; for tables.
+-;; Library-membership-by-root-collection-type is not enforced here; the legacy engine is being retired.
++;; tractable here: verified, or an official, remote-synced or Library collection for card-like models, and
++;; published-at-final-layer for tables.
++;; A collection inside the Library takes the type of its Library section, so the item's own collection type stands in
++;; for the root collection type the index reads.
+ ;; Keep in sync with [[curated?]].
+ 
+ (defn- curated-card-like-query
+-  "Build the curated OR clause for a card-like `model` (`item-type` is the moderation_review type)."
++  "Build the curated OR clause for a card-like `model` (`item-type` is the moderation_review type).
++  A question saved inside a Document isn't curated, as indexed search leaves it out."
+   [model item-type query]
+   (let [official?       (premium-features/has-feature? :official-collections)
+         remote-synced?  (premium-features/has-feature? :remote-sync)
++        library?        (premium-features/has-feature? :library)
+         or-clauses      (cond-> []
+                           (premium-features/has-feature? :content-verification)
+                           (conj [:= :cur_mr.status "verified"])
+                           official?
+                           (conj [:= :cur_coll.authority_level "official"])
+                           remote-synced?
+-                          (conj [:= :cur_coll.is_remote_synced true]))]
++                          (conj [:= :cur_coll.is_remote_synced true])
++                          library?
++                          (conj [:in :cur_coll.type (sort collection/library-collection-types)]))]
+     (-> query
+         (cond-> (premium-features/has-feature? :content-verification)
+           (sql.helpers/left-join [(t2/table-name :model/ModerationReview) :cur_mr]
+@@ -219,10 +224,12 @@
+                                   [:= :cur_mr.moderated_item_id (search.config/column-with-model-alias model :id)]
+                                   [:= :cur_mr.moderated_item_type item-type]
+                                   [:= :cur_mr.most_recent true]]))
+-        (cond-> (or official? remote-synced?)
++        (cond-> (or official? remote-synced? library?)
+           (sql.helpers/left-join [(t2/table-name :model/Collection) :cur_coll]
+                                  [:= :cur_coll.id (search.config/column-with-model-alias model :collection_id)]))
+-        (sql.helpers/where (if (seq or-clauses) (into [:or] or-clauses) false-clause)))))
++        (sql.helpers/where (if (seq or-clauses) (into [:or] or-clauses) false-clause))
++        (cond-> (#{"card" "dataset" "metric"} model)
++          (sql.helpers/where [:= (search.config/column-with-model-alias model :document_id) nil])))))
+ 
+ (doseq [[model item-type] [["card" "card"] ["dataset" "card"] ["metric" "card"] ["dashboard" "dashboard"]]]
+   (defmethod build-optional-filter-query [:curated model]
+diff --git a/test/metabase/metabot/tools/search_test.clj b/test/metabase/metabot/tools/search_test.clj
+index 17ddbded6eb7..b77d6695932d 100644
+--- a/test/metabase/metabot/tools/search_test.clj
++++ b/test/metabase/metabot/tools/search_test.clj
+@@ -350,7 +350,7 @@
+                 :notes        ["Total results: 0"
+                                "<no-results>"
+                                "Only these entity types were searched: dashboard, metric. If other types could match, add them to `entity_types`."
+-                               "This Metabot searches only curated content, such as verified items and items in official collections."
++                               "This Metabot searches only curated content, such as verified items and items in official or synced collections."
+                                "This Metabot searches only inside its own collection."
+                                retry-note
+                                "</no-results>"]}
+@@ -363,7 +363,7 @@
+                 :notes        ["Total results: 0"
+                                failed-note
+                                "<no-results>"
+-                               "This Metabot searches only curated content, such as verified items and items in official collections."
++                               "This Metabot searches only curated content, such as verified items and items in official or synced collections."
+                                retry-note
+                                "</no-results>"]}
+                (explain #'search/search-tool {:keyword_queries ["zzz" "broken"]} {:use_verified_content true})))))))
+@@ -828,6 +828,20 @@
+       (let [result (assoc metric :scores [{:name :text, :score 1}])]
+         (is (not (contains? (#'search/postprocess-search-result result) :in_library)))))))
+ 
++(deftest enrich-with-synced-official-test
++  (testing "results in a remote-synced collection are official while the remote sync feature is active"
++    (mt/with-temp [:model/Collection {synced-id :id} {:is_remote_synced true}
++                   :model/Collection {plain-id :id}  {}]
++      (let [results [{:type "metric", :id 1, :official false, :collection {:id synced-id}}
++                     {:type "metric", :id 2, :official false, :collection {:id plain-id}}
++                     {:type "collection", :id synced-id, :official false, :collection {:id "root"}}
++                     {:type "table", :id 3, :collection {:id synced-id}}]
++            enrich  #(mapv :official (#'search/enrich-with-synced-official results))]
++        (mt/with-premium-features #{:remote-sync}
++          (is (= [true false true nil] (enrich))))
++        (mt/with-premium-features #{}
++          (is (= [false false false nil] (enrich))))))))
++
+ (deftest search-tool-library-membership-test
+   (mt/with-test-user :crowberto
+     (mt/with-premium-features #{:library :official-collections}
+diff --git a/test/metabase/metabot/tools/write_dashboard_test.clj b/test/metabase/metabot/tools/write_dashboard_test.clj
+index bda4d833c750..35a399aafb20 100644
+--- a/test/metabase/metabot/tools/write_dashboard_test.clj
++++ b/test/metabase/metabot/tools/write_dashboard_test.clj
+@@ -1128,8 +1128,8 @@
+             (is (= {:class :recoverable
+                     :code  ::write-dashboard/cards-not-curated
+                     :text  (str "Question " plain-id " can't be added or give a filter its values: this Metabot"
+-                                " only uses curated content (verified, official, or Library content). Nothing was"
+-                                " saved.\n"
++                                " only uses curated content (verified content, content in official or synced"
++                                " collections, or Library content). Nothing was saved.\n"
+                                 "Call `search` to find curated questions, models, or metrics and add one of those"
+                                 " instead.")}
+                    (failure {:dashboard_id dash-id
+diff --git a/test/metabase/search/in_place/filter_test.clj b/test/metabase/search/in_place/filter_test.clj
+index b4af903af3ed..68420b5168f2 100644
+--- a/test/metabase/search/in_place/filter_test.clj
++++ b/test/metabase/search/in_place/filter_test.clj
+@@ -478,3 +478,24 @@
+                       (merge default-search-ctx {:collection 1}))]
+           (is (some #{[:= [:inline 0] [:inline 1]]}
+                     (tree-seq sequential? seq (:where result)))))))))
++
++(deftest curated-filter-library-test
++  (testing "the in-place curated filter counts content in Library collections, with the Library feature"
++    (mt/with-temp [:model/Collection {library-id :id} {:type "library-dashboards"}
++                   :model/Collection {plain-id :id}   {}
++                   :model/Card       _                {:name "Quixotic library card", :collection_id library-id}
++                   :model/Card       _                {:name "Quixotic plain card", :collection_id plain-id}
++                   :model/Document   {doc-id :id}     {:name "Quixotic document", :collection_id library-id}
++                   ;; A question saved inside a Document isn't curated, as indexed search leaves it out.
++                   :model/Card       _                {:name          "Quixotic card in a document"
++                                                       :collection_id library-id
++                                                       :document_id   doc-id}]
++      (let [curated-names #(->> (mt/user-http-request :crowberto :get 200 "search"
++                                                      :q "quixotic" :curated true :search_engine "in-place")
++                                :data
++                                (map :name)
++                                set)]
++        (mt/with-premium-features #{:library}
++          (is (= #{"Quixotic library card"} (curated-names))))
++        (mt/with-premium-features #{}
++          (is (= #{} (curated-names))))))))

@@ -1,0 +1,188 @@
+# Pull Request Under Review
+- Repository: microsoft/typescript-go
+- Language: Go
+- PR Number: #691
+- Title: (unavailable)
+- Base Commit: da4e121142cd3f891785b573a194b9caaaa01d55
+- Review Commit: 1a84d8d5705df98fd1e1f81d9d3115a7a203509d
+
+## Unified Diff
+```diff
+diff --git a/internal/checker/checker.go b/internal/checker/checker.go
+index c484837ca..fcc9d2e9d 100644
+--- a/internal/checker/checker.go
++++ b/internal/checker/checker.go
+@@ -10826,7 +10826,31 @@ func (c *Checker) isPropertyAccessible(node *ast.Node, isSuper bool, isWrite boo
+ }
+ 
+ func (c *Checker) containerSeemsToBeEmptyDomElement(containingType *Type) bool {
+-	return false // !!!
++	if c.compilerOptions.Lib == nil || slices.Contains(c.compilerOptions.Lib, "lib.dom.d.ts") {
++		return false
++	}
++	return everyContainedType(containingType, func(t *Type) bool {
++		if t.symbol == nil {
++			return false
++		}
++		if t.symbol.Name == "EventTarget" || t.symbol.Name == "Node" || t.symbol.Name == "Element" {
++			return true
++		}
++
++		if !(strings.HasPrefix(t.symbol.Name, "HTML") && strings.HasSuffix(t.symbol.Name, "Element")) {
++			return false
++		}
++
++		isMiddleAlpha := true
++		for _, r := range t.symbol.Name[4 : len(t.symbol.Name)-7] {
++			if !('a' <= r && r <= 'z') && !('A' <= r && r <= 'Z') {
++				isMiddleAlpha = false
++				break
++			}
++		}
++
++		return isMiddleAlpha
++	}) && c.isEmptyObjectType(containingType)
+ }
+ 
+ func (c *Checker) checkAndReportErrorForExtendingInterface(errorLocation *ast.Node) bool {
+@@ -24531,6 +24555,13 @@ func everyType(t *Type, f func(*Type) bool) bool {
+ 	return f(t)
+ }
+ 
++func everyContainedType(t *Type, f func(*Type) bool) bool {
++	if t.flags&TypeFlagsUnionOrIntersection != 0 {
++		return core.Every(t.Types(), f)
++	}
++	return f(t)
++}
++
+ func (c *Checker) filterType(t *Type, f func(*Type) bool) *Type {
+ 	if t.flags&TypeFlagsUnion != 0 {
+ 		types := t.Types()
+diff --git a/testdata/baselines/reference/submodule/compiler/missingDomElements.errors.txt b/testdata/baselines/reference/submodule/compiler/missingDomElements.errors.txt
+index 4a39c9963..3663ff4a7 100644
+--- a/testdata/baselines/reference/submodule/compiler/missingDomElements.errors.txt
++++ b/testdata/baselines/reference/submodule/compiler/missingDomElements.errors.txt
+@@ -1,7 +1,7 @@
+-missingDomElements.ts(6,24): error TS2339: Property 'textContent' does not exist on type 'Element'.
+-missingDomElements.ts(7,28): error TS2339: Property 'textContent' does not exist on type 'HTMLElement'.
+-missingDomElements.ts(8,33): error TS2339: Property 'textContent' does not exist on type 'HTMLInputElement'.
+-missingDomElements.ts(9,47): error TS2339: Property 'textContent' does not exist on type 'EventTarget & HTMLInputElement'.
++missingDomElements.ts(6,24): error TS2812: Property 'textContent' does not exist on type 'Element'. Try changing the 'lib' compiler option to include 'dom'.
++missingDomElements.ts(7,28): error TS2812: Property 'textContent' does not exist on type 'HTMLElement'. Try changing the 'lib' compiler option to include 'dom'.
++missingDomElements.ts(8,33): error TS2812: Property 'textContent' does not exist on type 'HTMLInputElement'. Try changing the 'lib' compiler option to include 'dom'.
++missingDomElements.ts(9,47): error TS2812: Property 'textContent' does not exist on type 'EventTarget & HTMLInputElement'. Try changing the 'lib' compiler option to include 'dom'.
+ missingDomElements.ts(16,32): error TS2339: Property 'textContent' does not exist on type 'HTMLElementFake'.
+ missingDomElements.ts(17,21): error TS2339: Property 'textContent' does not exist on type 'Node'.
+ 
+@@ -14,16 +14,16 @@ missingDomElements.ts(17,21): error TS2339: Property 'textContent' does not exis
+     
+     ({} as any as Element).textContent;
+                            ~~~~~~~~~~~
+-!!! error TS2339: Property 'textContent' does not exist on type 'Element'.
++!!! error TS2812: Property 'textContent' does not exist on type 'Element'. Try changing the 'lib' compiler option to include 'dom'.
+     ({} as any as HTMLElement).textContent;
+                                ~~~~~~~~~~~
+-!!! error TS2339: Property 'textContent' does not exist on type 'HTMLElement'.
++!!! error TS2812: Property 'textContent' does not exist on type 'HTMLElement'. Try changing the 'lib' compiler option to include 'dom'.
+     ({} as any as HTMLInputElement).textContent;
+                                     ~~~~~~~~~~~
+-!!! error TS2339: Property 'textContent' does not exist on type 'HTMLInputElement'.
++!!! error TS2812: Property 'textContent' does not exist on type 'HTMLInputElement'. Try changing the 'lib' compiler option to include 'dom'.
+     ({} as any as EventTarget & HTMLInputElement).textContent
+                                                   ~~~~~~~~~~~
+-!!! error TS2339: Property 'textContent' does not exist on type 'EventTarget & HTMLInputElement'.
++!!! error TS2812: Property 'textContent' does not exist on type 'EventTarget & HTMLInputElement'. Try changing the 'lib' compiler option to include 'dom'.
+     
+     interface HTMLElementFake {}
+     interface Node {
+diff --git a/testdata/baselines/reference/submodule/compiler/missingDomElements.errors.txt.diff b/testdata/baselines/reference/submodule/compiler/missingDomElements.errors.txt.diff
+deleted file mode 100644
+index abd6c0151..000000000
+--- a/testdata/baselines/reference/submodule/compiler/missingDomElements.errors.txt.diff
++++ /dev/null
+@@ -1,35 +0,0 @@
+---- old.missingDomElements.errors.txt
+-+++ new.missingDomElements.errors.txt
+-@@= skipped -0, +0 lines =@@
+--missingDomElements.ts(6,24): error TS2812: Property 'textContent' does not exist on type 'Element'. Try changing the 'lib' compiler option to include 'dom'.
+--missingDomElements.ts(7,28): error TS2812: Property 'textContent' does not exist on type 'HTMLElement'. Try changing the 'lib' compiler option to include 'dom'.
+--missingDomElements.ts(8,33): error TS2812: Property 'textContent' does not exist on type 'HTMLInputElement'. Try changing the 'lib' compiler option to include 'dom'.
+--missingDomElements.ts(9,47): error TS2812: Property 'textContent' does not exist on type 'EventTarget & HTMLInputElement'. Try changing the 'lib' compiler option to include 'dom'.
+-+missingDomElements.ts(6,24): error TS2339: Property 'textContent' does not exist on type 'Element'.
+-+missingDomElements.ts(7,28): error TS2339: Property 'textContent' does not exist on type 'HTMLElement'.
+-+missingDomElements.ts(8,33): error TS2339: Property 'textContent' does not exist on type 'HTMLInputElement'.
+-+missingDomElements.ts(9,47): error TS2339: Property 'textContent' does not exist on type 'EventTarget & HTMLInputElement'.
+- missingDomElements.ts(16,32): error TS2339: Property 'textContent' does not exist on type 'HTMLElementFake'.
+- missingDomElements.ts(17,21): error TS2339: Property 'textContent' does not exist on type 'Node'.
+- 
+-@@= skipped -13, +13 lines =@@
+-     
+-     ({} as any as Element).textContent;
+-                            ~~~~~~~~~~~
+--!!! error TS2812: Property 'textContent' does not exist on type 'Element'. Try changing the 'lib' compiler option to include 'dom'.
+-+!!! error TS2339: Property 'textContent' does not exist on type 'Element'.
+-     ({} as any as HTMLElement).textContent;
+-                                ~~~~~~~~~~~
+--!!! error TS2812: Property 'textContent' does not exist on type 'HTMLElement'. Try changing the 'lib' compiler option to include 'dom'.
+-+!!! error TS2339: Property 'textContent' does not exist on type 'HTMLElement'.
+-     ({} as any as HTMLInputElement).textContent;
+-                                     ~~~~~~~~~~~
+--!!! error TS2812: Property 'textContent' does not exist on type 'HTMLInputElement'. Try changing the 'lib' compiler option to include 'dom'.
+-+!!! error TS2339: Property 'textContent' does not exist on type 'HTMLInputElement'.
+-     ({} as any as EventTarget & HTMLInputElement).textContent
+-                                                   ~~~~~~~~~~~
+--!!! error TS2812: Property 'textContent' does not exist on type 'EventTarget & HTMLInputElement'. Try changing the 'lib' compiler option to include 'dom'.
+-+!!! error TS2339: Property 'textContent' does not exist on type 'EventTarget & HTMLInputElement'.
+-     
+-     interface HTMLElementFake {}
+-     interface Node {
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `testdata/baselines/reference/submodule/compiler/missingDomElements.errors.txt` (at 1a84d8d5705d)
+```
+    1 | missingDomElements.ts(6,24): error TS2812: Property 'textContent' does not exist on type 'Element'. Try changing the 'lib' compiler option to include 'dom'.
+    2 | missingDomElements.ts(7,28): error TS2812: Property 'textContent' does not exist on type 'HTMLElement'. Try changing the 'lib' compiler option to include 'dom'.
+    3 | missingDomElements.ts(8,33): error TS2812: Property 'textContent' does not exist on type 'HTMLInputElement'. Try changing the 'lib' compiler option to include 'dom'.
+    4 | missingDomElements.ts(9,47): error TS2812: Property 'textContent' does not exist on type 'EventTarget & HTMLInputElement'. Try changing the 'lib' compiler option to include 'dom'.
+    5 | missingDomElements.ts(16,32): error TS2339: Property 'textContent' does not exist on type 'HTMLElementFake'.
+    6 | missingDomElements.ts(17,21): error TS2339: Property 'textContent' does not exist on type 'Node'.
+    7 | 
+    8 | 
+    9 | ==== missingDomElements.ts (6 errors) ====
+   10 |     interface Element {}
+   11 |     interface EventTarget {}
+   12 |     interface HTMLElement {}
+   13 |     interface HTMLInputElement {}
+   14 |     
+   15 |     ({} as any as Element).textContent;
+   16 |                            ~~~~~~~~~~~
+   17 | !!! error TS2812: Property 'textContent' does not exist on type 'Element'. Try changing the 'lib' compiler option to include 'dom'.
+   18 |     ({} as any as HTMLElement).textContent;
+   19 |                                ~~~~~~~~~~~
+   20 | !!! error TS2812: Property 'textContent' does not exist on type 'HTMLElement'. Try changing the 'lib' compiler option to include 'dom'.
+   21 |     ({} as any as HTMLInputElement).textContent;
+   22 |                                     ~~~~~~~~~~~
+   23 | !!! error TS2812: Property 'textContent' does not exist on type 'HTMLInputElement'. Try changing the 'lib' compiler option to include 'dom'.
+   24 |     ({} as any as EventTarget & HTMLInputElement).textContent
+   25 |                                                   ~~~~~~~~~~~
+   26 | !!! error TS2812: Property 'textContent' does not exist on type 'EventTarget & HTMLInputElement'. Try changing the 'lib' compiler option to include 'dom'.
+   27 |     
+   28 |     interface HTMLElementFake {}
+   29 |     interface Node {
+   30 |         actuallyNotTheSame: number;    
+   31 |     };
+   32 |     
+   33 |     ({} as any as HTMLElementFake).textContent;
+   34 |                                    ~~~~~~~~~~~
+   35 | !!! error TS2339: Property 'textContent' does not exist on type 'HTMLElementFake'.
+   36 |     ({} as any as Node).textContent;
+   37 |                         ~~~~~~~~~~~
+   38 | !!! error TS2339: Property 'textContent' does not exist on type 'Node'.
+   39 |     
+```
+
+## 1-Hop Related Repository Files (at Review Commit)
+(No 1-hop local imports/siblings resolved.)

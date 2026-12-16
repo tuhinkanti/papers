@@ -1,0 +1,175 @@
+{"c2f9aafb7767e2c3e": {"path": "src/metabase/settings/models/setting.clj", "start_line": 652, "end_line": 655, "side": "right", "category": "Code Defect", "severity": "high", "comment": "After persisting the initialized value, this calls `read-setting` without inserting the resolved value into the local cache. `read-setting` can therefore return nil when this instance's cache was loaded before another instance created the row; the first accessor returns nil even though the setting is now stored. The added test covers the concurrent-writer case, but not the no-race case where this instance itself wins the insert."}, "c3b0975545907c6fe": {"path": "src/metabase/settings/models/setting.clj", "start_line": 900, "end_line": 901, "side": "right", "category": "Code Defect", "severity": "medium", "comment": "When the row already exists with an empty value, concurrent initializers can both observe it here and then each call `update-setting!` with a different generated value. The later update overwrites the earlier one, so the stored value is not guaranteed to be preserved and the instances can briefly cache different values. The select-or-insert protects concurrent creation, but this follow-up update is not conditional on the row still being empty."}, "ccea030305b9961eb": {"path": "src/metabase/settings/models/setting.clj", "start_line": 900, "end_line": 901, "side": "right", "category": "Code Defect", "severity": "medium", "comment": "When a Setting row already exists with an empty value, concurrent instances can both pass this `empty?` check and unconditionally update the row with different generated values. `select-or-insert!` only arbitrates insertion of a missing row, so it does not prevent this overwrite race for an existing empty row. This can leave instances using different initialization values, contrary to the intended guarantee that all instances use the value stored first."}}
+
+Pinned diff
+diff --git a/src/metabase/session/settings.clj b/src/metabase/session/settings.clj
+index f858de353de5..609ee152594f 100644
+--- a/src/metabase/session/settings.clj
++++ b/src/metabase/session/settings.clj
+@@ -55,9 +55,8 @@
+   :export?    false
+   :audit      :never
+   :encryption :when-encryption-key-set
+-  ;; :init generates and persists on first access. Two nodes touching it simultaneously can still
+-  ;; race (last write wins; the loser's in-flight 5-min challenge tokens fail verification), but
+-  ;; the window is one first-ever MFA login. Generate eagerly at startup if this ever bites.
++  ;; :init generates and persists on first access. Nodes that touch it simultaneously all get the one that was stored
++  ;; first.
+   :init       (fn [] (codecs/bytes->hex (nonce/random-bytes 32))))
+ 
+ (premium-features/defenterprise mfa-required?
+diff --git a/src/metabase/settings/db.clj b/src/metabase/settings/db.clj
+index 1b1fdbaf97b4..bf609b2975ff 100644
+--- a/src/metabase/settings/db.clj
++++ b/src/metabase/settings/db.clj
+@@ -29,6 +29,13 @@
+    value       :- :string]
+   (first (t2/insert-returning-instances! :model/Setting :key (name setting-key) :value value)))
+ 
++(mu/defn select-or-insert-setting!
++  "The stored Setting row for `setting-key`, or a new one holding `value` when there is none. When another instance
++  inserts the row at the same time, returns that one."
++  [setting-key :- [:or :keyword :string]
++   value       :- :string]
++  (mdb/select-or-insert! :model/Setting {:key (name setting-key)} (constantly {:value value})))
++
+ (mu/defn update-setting-value!
+   "Set the value of the Setting with `setting-key` to `value`, returning the number updated."
+   [setting-key :- [:or :keyword :string]
+diff --git a/src/metabase/settings/models/setting.clj b/src/metabase/settings/models/setting.clj
+index d66503c2933a..645228c23f2a 100644
+--- a/src/metabase/settings/models/setting.clj
++++ b/src/metabase/settings/models/setting.clj
+@@ -632,7 +632,12 @@
+ 
+ (defonce ^:private ^ReentrantLock init-lock (ReentrantLock.))
+ 
+-(defn- init! [setting-definition-or-name]
++(defn- init!
++  "The value of a Setting that has an `:init` and no value in this instance's cache: the stored one, if another
++  instance that shares the application database stored one since the cache was loaded, or else a new one, which this
++  stores. A stored value is never replaced, so that every instance has the same one. Nil when the Setting has no
++  `:init`, or when that returns nil."
++  [setting-definition-or-name]
+   (let [{:keys [init] :as setting} (resolve-setting setting-definition-or-name)]
+     (when init
+       (when (not (app-db/db-is-set-up?))
+@@ -646,7 +651,10 @@
+             (read-setting setting)
+             (when init
+               (when-let [init-value (init)]
+-                (metabase.settings.models.setting/set! setting init-value :bypass-read-only? true))))
++                (let [store! (partial set-value-of-type! (:type setting) (assoc setting ::keep-stored-value? true))]
++                  (metabase.settings.models.setting/set! (assoc setting :setter store!) init-value
++                                                         :bypass-read-only? true))
++                (read-setting setting))))
+           (finally
+             (.unlock init-lock)))))))
+ 
+@@ -889,6 +897,12 @@
+            (throw e))
+          (update-setting! setting-name new-value))))
+ 
++(defn- store-unless-stored!
++  "Store `new-value` for the Setting named `setting-name`, unless the application database has a non-empty value for it."
++  [setting-name new-value]
++  (when (empty? (:value (settings.db/select-or-insert-setting! setting-name new-value)))
++    (update-setting! setting-name new-value)))
++
+ (defn obfuscated-value?
+   "Whether `v` looks like a value already obfuscated by [[obfuscate-value]], i.e. the client echoed back a masked
+   value rather than entering a new one.
+@@ -921,6 +935,7 @@
+   (let [new-value                         (when (seq new-value)
+                                             new-value)
+         {:keys [sensitive? deprecated]
++         ::keys [keep-stored-value?]
+          :as setting}                     (resolve-setting setting-definition-or-name)
+         obfuscated?                       (and sensitive? (obfuscated-value? new-value))
+         setting-name                      (setting-name setting)]
+@@ -954,6 +969,10 @@
+                     (delete-setting! deprecated-key)
+                     (setting.cache/update-cache! deprecated-key nil))))
+ 
++              ;; a value that `init!` made does not replace one that another instance stored
++              keep-stored-value?
++              (store-unless-stored! setting-name new-value)
++
+               ;; if there's a value in the cache then the row already exists in the DB; update that
+               (contains? (setting.cache/cache) setting-name)
+               (update-setting! setting-name new-value)
+@@ -962,7 +981,9 @@
+               :else
+               (set-new-setting! setting-name new-value))
+             ;; update cached value
+-            (setting.cache/update-cache! setting-name new-value)
++            (setting.cache/update-cache! setting-name (if keep-stored-value?
++                                                        (settings.db/setting-value setting-name)
++                                                        new-value))
+             ;; Record the fact that a Setting has been updated so eventually other instances (if applicable) find out
+             ;; about it (For Settings that don't use the Cache, don't update the `last-updated` value, because it will
+             ;; cause other instances to do needless reloading of the cache from the DB)
+diff --git a/test/metabase/settings/models/setting_test.clj b/test/metabase/settings/models/setting_test.clj
+index 73ef49df7eaa..2d31f37c886d 100644
+--- a/test/metabase/settings/models/setting_test.clj
++++ b/test/metabase/settings/models/setting_test.clj
+@@ -99,6 +99,14 @@
+   :init       (comp str random-uuid)
+   :encryption :when-encryption-key-set)
+ 
++(def ^:private ^:dynamic *init-value* (comp str random-uuid))
++
++(defsetting test-setting-dynamic-init
++  "Test setting whose `:init` a test can replace - this only shows up in dev"
++  :type       :string
++  :init       (fn [] (*init-value*))
++  :encryption :when-encryption-key-set)
++
+ (def ^:private ^:dynamic *enabled?* false)
+ 
+ (defsetting test-enabled-setting-no-default
+@@ -237,6 +245,45 @@
+     (setting/validate-settings-formatting!)
+     (is (= nil (#'setting/read-setting :test-setting-custom-init)))))
+ 
++(deftest init-keeps-the-value-that-another-node-stored-test
++  (let [stored      #(db-fetch-setting :test-setting-custom-init)
++        ;; `f` on another node: it has the same app DB, and a settings cache of its own
++        call-on-new (fn [f]
++                      (mdb/with-application-db (assoc (mdb/app-db) :id (- (inc (rand-int Integer/MAX_VALUE))))
++                        (f)))]
++    (mt/with-temporary-raw-setting-values [test-setting-custom-init nil]
++      ;; a node checks its cache at most once a minute, so this node does not check it again in this test
++      (setting.cache/restore-cache-if-needed! :force-check? true)
++      (let [value (call-on-new test-setting-custom-init)]
++        (testing "precondition: another node stored a value, which this node's cache does not have"
++          (is (some? value))
++          (is (= value (stored)))
++          (is (not (contains? (setting.cache/cache) "test-setting-custom-init"))))
++        (testing "control: a node whose cache is loaded after that reads the stored value"
++          (is (= value (call-on-new test-setting-custom-init)))
++          (is (= value (stored))))
++        (testing "the first read on this node returns the stored value, and does not replace it"
++          (is (= value (test-setting-custom-init)))
++          (is (= value (stored))))))))
++
++(deftest init-keeps-a-value-stored-while-it-makes-its-own-test
++  (mt/with-temporary-raw-setting-values [test-setting-dynamic-init nil]
++    (testing "another node stores its value while this one makes its own"
++      (binding [*init-value* (fn []
++                               (t2/insert! :model/Setting :key "test-setting-dynamic-init" :value "theirs")
++                               "ours")]
++        (is (= "theirs" (test-setting-dynamic-init))))
++      (is (= "theirs" (db-fetch-setting :test-setting-dynamic-init)))
++      (is (= "theirs" (test-setting-dynamic-init))))))
++
++(deftest init-replaces-an-empty-stored-value-test
++  (mt/with-temporary-raw-setting-values [test-setting-dynamic-init nil]
++    (t2/insert! :model/Setting :key "test-setting-dynamic-init" :value "")
++    (setting.cache/restore-cache!)
++    (binding [*init-value* (constantly "ours")]
++      (is (= "ours" (test-setting-dynamic-init))))
++    (is (= "ours" (db-fetch-setting :test-setting-dynamic-init)))))
++
+ (deftest init-requires-db-test
+   (testing "We will fail instead of implicitly initializing a setting if the db is not ready"
+     (mt/discard-setting-changes [:test-setting-custom-init]

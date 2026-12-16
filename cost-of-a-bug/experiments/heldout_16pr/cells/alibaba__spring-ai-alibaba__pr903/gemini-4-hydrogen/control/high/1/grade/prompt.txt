@@ -1,0 +1,93 @@
+Pull Request: alibaba__spring-ai-alibaba#pr903
+
+=== REFERENCE COMMENTS (10) ===
+[REF 0] path=spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/dynamic/agent/entity/DynamicAgentEntity.java lines=47-47 cat=Maintainability and Readability note=The default value for the deprecated `systemPrompt` field is set to a space character, which lacks clarity and could cause confusion; replace it with an empty string or add a comment explaining the requirement.
+[REF 1] path=spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/dynamic/agent/service/AgentServiceImpl.java lines=200-200 cat=Code Defect note=The use of a single space character (" ") to represent an empty system prompt may bypass validation checks that treat it as non-empty. Replace with an empty string ("") to properly indicate no prompt content while maintaining non-null safety.
+[REF 2] path=spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/InputTextAction.java lines=24-24 cat=Maintainability and Readability note=The import `WaitForSelectorState` is added but never used in the code. This is unused code that should be removed to keep the codebase clean.
+[REF 3] path=spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/InputTextAction.java lines=73-73 cat=Maintainability and Readability note=The second `fill("")` call in the exception handler is redundant since the field was already cleared in the try block before attempting text input. Removing this duplicate operation would simplify the fallback logic without affecting functionality.
+[REF 4] path=spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/MoveToAndClickAction.java lines=46-46 cat=Code Defect note=Potential NPE risk: getBrowserDebug() returns Boolean (wrapper type) which can be null if the configuration is not set. Auto-unboxing to primitive boolean will throw NullPointerException if null. Consider using Boolean.TRUE.equals() or providing a default value (e.g., Boolean.TRUE.equals(getBrowserUseTool().getManusProperties().getBrowserDebug())).
+
+[REF 5] path=spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/MoveToAndClickAction.java lines=48-50 cat=Code Defect note=Potential NullPointerException: `page.viewportSize()` can return null in Playwright (e.g., when running in headless mode without explicit viewport configuration or in certain browser contexts). Accessing `.width` and `.height` directly will throw NPE. Please add null check before using viewport dimensions.
+
+```suggestion
+			// 1. 滚动到目标位置（让目标点尽量在视窗中央）
+			var viewportSize = page.viewportSize();
+			if (viewportSize != null) {
+				int scrollX = Math.max(0, x - viewportSize.width / 2);
+				int scrollY = Math.max(0, y - viewportSize.height / 2);
+				page.evaluate("(args) => window.scrollTo({left: args[0], top: args[1], behavior: 'instant'})",
+						new Object[] { scrollX, scrollY });
+			}
+```
+[REF 6] path=spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/MoveToAndClickAction.java lines=51-70 cat=Code Defect note=Coordinate semantics risk: after `window.scrollTo`, `page.mouse().move(x,y)` uses viewport coordinates, while your scroll calculation assumes `x/y` are document coordinates (and the debug marker uses `position:absolute` on `body`, also document coordinates). If callers provide viewport coords, scrolling will shift the target and you’ll click the wrong spot; if callers provide document coords, you should click at `(x - scrollX, y - scrollY)` after scrolling. Please clarify/normalize coordinates and keep marker/click consistent (also consider `position: fixed` for viewport marker).
+[REF 7] path=spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/MoveToAndClickAction.java lines=54-54 cat=Maintainability and Readability note=**Suggestion: Consider extracting marker injection to a separate method**
+
+The debug marker injection code (lines 54-66) makes the main method harder to read. Consider extracting it:
+
+```java
+private void injectDebugMarker(Page page, int x, int y, String markerId) {
+    page.evaluate("(args) => {\\n"
+        + "  const [x, y, id] = args;\\n"
+        + "  let dot = document.getElementById(id);\\n"
+        // ... rest of the JavaScript
+        + "}", new Object[] { x, y, markerId });
+}
+
+private void removeDebugMarker(Page page, String markerId) {
+    page.evaluate("(id) => { const dot = document.getElementById(id); if (dot) dot.remove(); }", 
+        new Object[] { markerId });
+}
+```
+
+This would make the main execute method more readable and the debug logic more testable.
+[REF 8] path=spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/MoveToAndClickAction.java lines=55-66 cat=Performance note=Resource leak in debug mode: If an exception occurs after inserting the red marker but before removing it, the marker will remain in the DOM permanently. Consider using a try-finally block to ensure cleanup, or wrap the marker removal in the catch block as well.
+
+```suggestion
+			if (isDebug) {
+				// 2. 注入大红点（仅debug模式）
+				page.evaluate("(args) => {\n" + "  const [x, y, id] = args;\n"
+						+ "  let dot = document.getElementById(id);\n" + "  if (!dot) {\n"
+						+ "    dot = document.createElement('div');\n" + "    dot.id = id;\n"
+						+ "    dot.style.position = 'absolute';\n" + "    dot.style.left = x + 'px';\n"
+						+ "    dot.style.top = y + 'px';\n" + "    dot.style.width = '24px';\n"
+						+ "    dot.style.height = '24px';\n" + "    dot.style.background = 'red';\n"
+						+ "    dot.style.borderRadius = '50%';\n" + "    dot.style.zIndex = 99999;\n"
+						+ "    dot.style.boxShadow = '0 0 8px 4px #f00';\n" + "    dot.style.pointerEvents = 'none';\n"
+						+ "    document.body.appendChild(dot);\n" + "  }\n" + "}", new Object[] { x, y, markerId });
+				try {
+					// 3. 鼠标移动并点击
+					page.mouse().move(x, y);
+					page.mouse().click(x, y);
+					log.info("Clicked at position ({}, {})", x, y);
+				} finally {
+					// 4. 移除大红点（仅debug模式）
+					page.evaluate("(id) => { const dot = document.getElementById(id); if (dot) dot.remove(); }",
+							new Object[] { markerId });
+				}
+			} else {
+				// 3. 鼠标移动并点击
+				page.mouse().move(x, y);
+				page.mouse().click(x, y);
+				log.info("Clicked at position ({}, {})", x, y);
+			}
+```
+[REF 9] path=spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/NavigateAction.java lines=41-44 cat=Code Defect note=The URL prefix auto-completion logic may incorrectly handle certain edge cases:
+1. Protocol-relative URLs (e.g., '//example.com') would become 'https:////example.com'
+2. URLs with other protocols (e.g., 'ftp://example.com') would become 'https://ftp://example.com'
+
+Consider using a more robust check, such as:
+```java
+if (!url.matches("^[a-zA-Z][a-zA-Z0-9+.-]*://.*")) {
+    url = "https://" + url;
+}
+```
+This regex checks for any valid protocol scheme, not just http/https.
+
+
+=== CANDIDATE FINDINGS (4) ===
+[FINDING 0] path=spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/MoveToAndClickAction.java lines=48-69 cat=Code Defect comment=Coordinate space mismatch after scrolling: window.scrollTo scrolls the page by (scrollX, scrollY) and the debug marker is placed using position: 'absolute' at document coordinates (x, y), but page.mouse().move(x, y) and page.mouse().click(x, y) take viewport coordinates. Whenever scrollX or scrollY is non-zero, clicking raw (x, y) targets the wrong location (or falls outside the viewport if y exceeds viewport height); conversely, if (x, y) were already viewport coordinates, scrolling first shifts the target element away from (x, y). The click coordinates must be adjusted by the actual scroll offset after scrolling.
+[FINDING 1] path=spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/MoveToAndClickAction.java lines=48-49 cat=Code Defect comment=page.viewportSize() can return null in Playwright when the browser context is configured without a fixed viewport, so directly accessing .width and .height will throw a NullPointerException.
+[FINDING 2] path=spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/InputTextAction.java lines=61-75 cat=Code Defect comment=In the catch fallback block, elementLocator.fill("") is called again before elementLocator.fill(text). If the initial elementLocator.fill("") in the try block threw an exception, the fallback immediately repeats the failing fill("") call and fails before elementLocator.fill(text) is ever reached (and if fill("") succeeded, clearing again before fill(text) is redundant). In addition, the comments ('尝试 fill' and 'fill 失败，尝试 pressSequentially') are inverted relative to the code, which calls pressSequentially first and fill in the fallback.
+[FINDING 3] path=spring-ai-alibaba-jmanus/src/main/java/com/alibaba/cloud/ai/example/manus/tool/browser/actions/NavigateAction.java lines=42-44 cat=Code Defect comment=The URL prefix check (!url.startsWith("http://") && !url.startsWith("https://")) is case-sensitive, does not trim whitespace, and rejects other valid browser URL schemes such as about:blank or file://. Inputs like "HTTP://example.com", " https://example.com", or "about:blank" are rewritten into malformed URLs like "https://about:blank".
+
+Return ONLY the JSON object with semantic matches.

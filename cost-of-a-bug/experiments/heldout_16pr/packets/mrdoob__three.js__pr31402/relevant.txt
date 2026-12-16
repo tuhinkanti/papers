@@ -1,0 +1,796 @@
+# Pull Request Under Review
+- Repository: mrdoob/three.js
+- Language: JavaScript
+- PR Number: #31402
+- Title: (unavailable)
+- Base Commit: de413e2112ff1ae80599f145b101354a1476976c
+- Review Commit: b55b9e97f6d0f5829e4d8fc364949e72b0d9e98c
+
+## Unified Diff
+```diff
+diff --git a/src/nodes/gpgpu/ComputeNode.js b/src/nodes/gpgpu/ComputeNode.js
+index ec64913..0c51c0e 100644
+--- a/src/nodes/gpgpu/ComputeNode.js
++++ b/src/nodes/gpgpu/ComputeNode.js
+@@ -20,9 +20,9 @@ class ComputeNode extends Node {
+ 	 *
+ 	 * @param {Node} computeNode - TODO
+ 	 * @param {number} count - TODO.
+-	 * @param {Array<number>} [workgroupSize=[64]] - TODO.
++	 * @param {Array<number>} [workgroupSize = [ 64, 1, 1 ]]
+ 	 */
+-	constructor( computeNode, count, workgroupSize = [ 64 ] ) {
++	constructor( computeNode, count, workgroupSize = [ 64, 1, 1 ] ) {
+ 
+ 		super( 'void' );
+ 
+@@ -53,7 +53,7 @@ class ComputeNode extends Node {
+ 		 * TODO
+ 		 *
+ 		 * @type {Array<number>}
+-		 * @default [64]
++		 * @default [ 64, 1, 1 ]
+ 		 */
+ 		this.workgroupSize = workgroupSize;
+ 
+@@ -219,10 +219,23 @@ export default ComputeNode;
+  * @tsl
+  * @function
+  * @param {Node} node - TODO
+- * @param {number} count - TODO.
+- * @param {Array<number>} [workgroupSize=[64]] - TODO.
++ * @param {number} countOrWorkgroupSize - TODO.
++ * @param {Array<number>} [workgroupSize=[ 64, 1, 1 ]]
+  * @returns {AtomicFunctionNode}
+  */
+-export const compute = ( node, count, workgroupSize ) => nodeObject( new ComputeNode( nodeObject( node ), count, workgroupSize ) );
++export const compute = ( node, countOrWorkgroupSize, workgroupSize ) => {
++
++	let count = countOrWorkgroupSize;
++
++	if ( Array.isArray( countOrWorkgroupSize ) ) {
++
++		workgroupSize = countOrWorkgroupSize;
++		count = null;
++
++	}
++
++	return nodeObject( new ComputeNode( nodeObject( node ), count, workgroupSize ) );
++
++};
+ 
+ addMethodChaining( 'compute', compute );
+diff --git a/src/renderers/common/Renderer.js b/src/renderers/common/Renderer.js
+index c06fe9b..e96d416 100644
+--- a/src/renderers/common/Renderer.js
++++ b/src/renderers/common/Renderer.js
+@@ -2308,9 +2308,10 @@ class Renderer {
+ 	 * if the renderer has been initialized.
+ 	 *
+ 	 * @param {Node|Array<Node>} computeNodes - The compute node(s).
++	 * @param {Array<number>} dispatchSize - Array with [ x,y,z ] values for dispatch.
+ 	 * @return {Promise|undefined} A Promise that resolve when the compute has finished. Only returned when the renderer has not been initialized.
+ 	 */
+-	compute( computeNodes ) {
++	compute( computeNodes, dispatchSize = [ 0, 0, 0 ] ) {
+ 
+ 		if ( this._isDeviceLost === true ) return;
+ 
+@@ -2389,7 +2390,7 @@ class Renderer {
+ 			const computeBindings = bindings.getForCompute( computeNode );
+ 			const computePipeline = pipelines.getForCompute( computeNode, computeBindings );
+ 
+-			backend.compute( computeNodes, computeNode, computeBindings, computePipeline );
++			backend.compute( computeNodes, computeNode, computeBindings, computePipeline, dispatchSize );
+ 
+ 		}
+ 
+diff --git a/src/renderers/webgpu/WebGPUBackend.js b/src/renderers/webgpu/WebGPUBackend.js
+index 84ce1d8..700ea95 100644
+--- a/src/renderers/webgpu/WebGPUBackend.js
++++ b/src/renderers/webgpu/WebGPUBackend.js
+@@ -1318,10 +1318,15 @@ class WebGPUBackend extends Backend {
+ 	 * @param {Node} computeNode - The compute node.
+ 	 * @param {Array<BindGroup>} bindings - The bindings.
+ 	 * @param {ComputePipeline} pipeline - The compute pipeline.
++	 * @param {Array<number>} dispatchSize - Array with [x,y,z] values for dispatch.
+ 	 */
+-	compute( computeGroup, computeNode, bindings, pipeline ) {
++	compute( computeGroup, computeNode, bindings, pipeline, dispatchSize ) {
+ 
++		const computeNodeData = this.get( computeNode );
+ 		const { passEncoderGPU } = this.get( computeGroup );
++		const isValid = dispatchSize[ 0 ] > 0 && dispatchSize[ 1 ] > 0 && dispatchSize[ 2 ] > 0;
++
++		dispatchSize = isValid ? dispatchSize : computeNodeData;
+ 
+ 		// pipeline
+ 
+@@ -1340,30 +1345,38 @@ class WebGPUBackend extends Backend {
+ 
+ 		}
+ 
+-		const maxComputeWorkgroupsPerDimension = this.device.limits.maxComputeWorkgroupsPerDimension;
++		if ( isValid ) {
+ 
+-		const computeNodeData = this.get( computeNode );
++			passEncoderGPU.dispatchWorkgroups(
++				dispatchSize[ 0 ],
++				dispatchSize[ 1 ],
++				dispatchSize[ 2 ]
++			);
+ 
+-		if ( computeNodeData.dispatchSize === undefined ) computeNodeData.dispatchSize = { x: 0, y: 1, z: 1 };
++		} else {
+ 
+-		const { dispatchSize } = computeNodeData;
++			const maxComputeWorkgroupsPerDimension = this.device.limits.maxComputeWorkgroupsPerDimension;
+ 
+-		if ( computeNode.dispatchCount > maxComputeWorkgroupsPerDimension ) {
++			if ( computeNodeData.dispatchSize === undefined ) computeNodeData.dispatchSize = { x: 0, y: 1, z: 1 };
+ 
+-			dispatchSize.x = Math.min( computeNode.dispatchCount, maxComputeWorkgroupsPerDimension );
+-			dispatchSize.y = Math.ceil( computeNode.dispatchCount / maxComputeWorkgroupsPerDimension );
++			if ( computeNode.dispatchCount > maxComputeWorkgroupsPerDimension ) {
+ 
+-		} else {
++				dispatchSize.x = Math.min( computeNode.dispatchCount, maxComputeWorkgroupsPerDimension );
++				dispatchSize.y = Math.ceil( computeNode.dispatchCount / maxComputeWorkgroupsPerDimension );
++
++			} else {
+ 
+-			dispatchSize.x = computeNode.dispatchCount;
++				dispatchSize.x = computeNode.dispatchCount;
+ 
+-		}
++			}
+ 
+-		passEncoderGPU.dispatchWorkgroups(
+-			dispatchSize.x,
+-			dispatchSize.y,
+-			dispatchSize.z
+-		);
++			passEncoderGPU.dispatchWorkgroups(
++				dispatchSize.x,
++				dispatchSize.y,
++				dispatchSize.z
++			);
++
++		}
+ 
+ 	}
+ 
+diff --git a/src/renderers/webgpu/nodes/WGSLNodeBuilder.js b/src/renderers/webgpu/nodes/WGSLNodeBuilder.js
+index f67f828..b2a3dd5 100644
+--- a/src/renderers/webgpu/nodes/WGSLNodeBuilder.js
++++ b/src/renderers/webgpu/nodes/WGSLNodeBuilder.js
+@@ -1898,7 +1898,11 @@ ${ flowData.code }
+ 
+ 		} else {
+ 
+-			this.computeShader = this._getWGSLComputeCode( shadersData.compute, ( this.object.workgroupSize || [ 64 ] ).join( ', ' ) );
++			const workgroupSize = this.object.workgroupSize || [ 64, 1, 1 ];
++
++			if ( workgroupSize.length !== 3 ) throw new Error( 'workgroupSize must have 3 elements' );
++
++			this.computeShader = this._getWGSLComputeCode( shadersData.compute, workgroupSize );
+ 
+ 		}
+ 
+@@ -2103,6 +2107,8 @@ fn main( ${shaderData.varyings} ) -> ${shaderData.returnType} {
+ 	 */
+ 	_getWGSLComputeCode( shaderData, workgroupSize ) {
+ 
++		const [ workgroupSizeX, workgroupSizeY, workgroupSizeZ ] = workgroupSize;
++
+ 		return `${ this.getSignature() }
+ // directives
+ ${shaderData.directives}
+@@ -2122,11 +2128,13 @@ ${shaderData.uniforms}
+ // codes
+ ${shaderData.codes}
+ 
+-@compute @workgroup_size( ${workgroupSize} )
++@compute @workgroup_size( ${workgroupSizeX}, ${workgroupSizeY}, ${workgroupSizeZ} )
+ fn main( ${shaderData.attributes} ) {
+ 
+ 	// system
+-	instanceIndex = globalId.x + globalId.y * numWorkgroups.x * u32(${workgroupSize}) + globalId.z * numWorkgroups.x * numWorkgroups.y * u32(${workgroupSize});
++	instanceIndex = globalId.x
++    + globalId.y * (${workgroupSizeX} * numWorkgroups.x)
++    + globalId.z * (${workgroupSizeX} * numWorkgroups.x) * (${workgroupSizeY} * numWorkgroups.y);
+ 
+ 	// vars
+ 	${shaderData.vars}
+
+```
+
+## Source excerpt: src/nodes/gpgpu/ComputeNode.js (line 1)
+import Node from '../core/Node.js';
+import { NodeUpdateType } from '../core/constants.js';
+import { addMethodChaining, nodeObject } from '../tsl/TSLCore.js';
+
+/**
+ * TODO
+ *
+ * @augments Node
+ */
+class ComputeNode extends Node {
+
+	static get type() {
+
+		return 'ComputeNode';
+
+	}
+
+	/**
+	 * Constructs a new compute node.
+	 *
+	 * @param {Node} computeNode - TODO
+	 * @param {number} count - TODO.
+	 * @param {Array<number>} [workgroupSize = [ 64, 1, 1 ]]
+	 */
+	constructor( computeNode, count, workgroupSize = [ 64, 1, 1 ] ) {
+
+		super( 'void' );
+
+		/**
+		 * This flag can be used for type testing.
+		 *
+		 * @type {boolean}
+		 * @readonly
+		 * @default true
+		 */
+		this.isComputeNode = true;
+
+		/**
+		 * TODO
+		 *
+		 * @type {Node}
+		 */
+		this.computeNode = computeNode;
+
+		/**
+		 * TODO
+		 *
+		 * @type {number}
+		 */
+		this.count = count;
+
+		/**
+		 * TODO
+		 *
+		 * @type {Array<number>}
+		 * @default [ 64, 1, 1 ]
+		 */
+		this.workgroupSize = workgroupSize;
+
+		/**
+		 * TODO
+		 *
+		 * @type {number}
+		 */
+		this.dispatchCount = 0;
+
+		/**
+		 * TODO
+		 *
+		 * @type {number}
+		 */
+		this.version = 1;
+
+		/**
+		 * The name or label of the uniform.
+		 *
+		 * @type {string}
+		 * @default ''
+		 */
+		this.name = '';
+
+		/**
+		 * The `updateBeforeType` is set to `NodeUpdateType.OBJECT` since {@link ComputeNode#updateBefore}
+		 * is executed once per object by default.
+		 *
+		 * @type {string}
+		 * @default 'object'
+		 */
+		this.updateBeforeType = NodeUpdateType.OBJECT;
+
+		/**
+		 * TODO
+		 *
+		 * @type {?Function}
+		 */
+		this.onInitFunction = null;
+
+		this.updateDispatchCount();
+
+	}
+
+	/**
+	 * Executes the `dispose` event for this node.
+	 */
+	dispose() {
+
+		this.dispatchEvent( { type: 'dispose' } );
+
+	}
+
+	/**
+	 * Sets the {@link ComputeNode#name} property.
+	 *
+	 * @param {string} name - The name of the uniform.
+	 * @return {ComputeNode} A reference to this node.
+	 */
+	label( name ) {
+
+		this.name = name;
+
+		return this;
+
+	}
+
+	/**
+	 * TODO
+	 */
+	updateDispatchCount() {
+
+		const { count, workgroupSize } = this;
+
+		let size = workgroupSize[ 0 ];
+
+		for ( let i = 1; i < workgroupSize.length; i ++ )
+			size *= workgroupSize[ i ];
+
+		this.dispatchCount = Math.ceil( count / size );
+
+	}
+
+	/**
+	 * TODO
+	 *
+	 * @param {Function} callback - TODO.
+	 * @return {ComputeNode} A reference to this node.
+	 */
+	onInit( callback ) {
+
+		this.onInitFunction = callback;
+
+		return this;
+
+	}
+
+	/**
+	 * The method execute the compute for this node.
+	 *
+	 * @param {NodeFrame} frame - A reference to the current node frame.
+	 */
+	updateBefore( { renderer } ) {
+
+		renderer.compute( this );
+
+	}
+
+	setup( builder ) {
+
+		const result = this.computeNode.build( builder );
+
+		if ( result ) {
+
+			const properties = builder.getNodeProperties( this );
+			properties.outputComputeNode = result.outputNode;
+
+			result.outputNode = null;
+
+		}
+
+		return result;
+
+	}
+
+	generate( builder, output ) {
+
+		const { shaderStage } = builder;
+
+		if ( shaderStage === 'compute' ) {
+
+			const snippet = this.computeNode.build( builder, 'void' );
+
+			if ( snippet !== '' ) {
+
+				builder.addLineFlowCode( snippet, this );
+
+			}
+
+		} else {
+
+			const properties = builder.getNodeProperties( this );
+			const outputComputeNode = properties.outputComputeNode;
+
+			if ( outputComputeNode ) {
+
+				return outputComputeNode.build( builder, output );
+
+			}
+
+		}
+
+	}
+
+}
+
+export default ComputeNode;
+
+/**
+ * TSL function for creating a compute node.
+ *
+ * @tsl
+ * @function
+ * @param {Node} node - TODO
+ * @param {number} countOrWorkgroupSize - TODO.
+ * @param {Array<number>} [workgroupSize=[ 64, 1, 1 ]]
+ * @returns {AtomicFunctionNode}
+ */
+export const compute = ( node, countOrWorkgroupSize, workgroupSize ) => {
+
+	let count = countOrWorkgroupSize;
+
+	if ( Array.isArray( countOrWorkgroupSize ) ) {
+
+		workgroupSize = countOrWorkgroupSize;
+		count = null;
+
+	}
+
+	return nodeObject( new ComputeNode( nodeObject( node ), count, workgroupSize ) );
+
+};
+
+addMethodChaining( 'compute', compute );
+
+## Source excerpt: src/nodes/core/Node.js (line 1)
+import { NodeUpdateType } from './constants.js';
+import { getNodeChildren, getCacheKey, hash } from './NodeUtils.js';
+
+import { EventDispatcher } from '../../core/EventDispatcher.js';
+import { MathUtils } from '../../math/MathUtils.js';
+
+const _parentBuildStage = {
+	analyze: 'setup',
+	generate: 'analyze'
+};
+
+let _nodeId = 0;
+
+/**
+ * Base class for all nodes.
+ *
+ * @augments EventDispatcher
+ */
+class Node extends EventDispatcher {
+
+	static get type() {
+
+		return 'Node';
+
+	}
+
+	/**
+	 * Constructs a new node.
+	 *
+	 * @param {?string} nodeType - The node type.
+	 */
+	constructor( nodeType = null ) {
+
+		super();
+
+		/**
+		 * The node type. This represents the result type of the node (e.g. `float` or `vec3`).
+		 *
+		 * @type {?string}
+		 * @default null
+		 */
+		this.nodeType = nodeType;
+
+		/**
+		 * The update type of the node's {@link Node#update} method. Possible values are listed in {@link NodeUpdateType}.
+		 *
+		 * @type {string}
+		 * @default 'none'
+		 */
+		this.updateType = NodeUpdateType.NONE;
+
+		/**
+		 * The update type of the node's {@link Node#updateBefore} method. Possible values are listed in {@link NodeUpdateType}.
+		 *
+		 * @type {string}
+		 * @default 'none'
+		 */
+		this.updateBeforeType = NodeUpdateType.NONE;
+
+		/**
+		 * The update type of the node's {@link Node#updateAfter} method. Possible values are listed in {@link NodeUpdateType}.
+		 *
+		 * @type {string}
+		 * @default 'none'
+		 */
+		this.updateAfterType = NodeUpdateType.NONE;
+
+		/**
+		 * The UUID of the node.
+		 *
+		 * @type {string}
+		 * @readonly
+		 */
+		this.uuid = MathUtils.generateUUID();
+
+		/**
+		 * The version of the node. The version automatically is increased when {@link Node#needsUpdate} is set to `true`.
+		 *
+		 * @type {number}
+		 * @readonly
+		 * @default 0
+		 */
+		this.version = 0;
+
+		/**
+		 * Whether this node is global or not. This property is relevant for the internal
+		 * node caching system. All nodes which should be declared just once should
+		 * set this flag to `true` (a typical example is {@link AttributeNode}).
+		 *
+		 * @type {boolean}
+		 * @default false
+		 */
+		this.global = false;
+
+		/**
+		 * Create a list of parents for this node during the build process.
+		 *
+		 * @type {boolean}
+		 * @default false
+		 */
+		this.parents = false;
+
+		/**
+		 * This flag can be used for type testing.
+		 *
+		 * @type {boolean}
+		 * @readonly
+		 * @default true
+		 */
+		this.isNode = true;
+
+		// private
+
+		/**
+		 * The cache key of this node.
+		 *
+		 * @private
+		 * @type {?number}
+		 * @default null
+		 */
+		this._cacheKey = null;
+
+		/**
+		 * The cache key 's version.
+		 *
+		 * @private
+		 * @type {number}
+		 * @default 0
+		 */
+		this._cacheKeyVersion = 0;
+
+		Object.defineProperty( this, 'id', { value: _nodeId ++ } );
+
+	}
+
+	/**
+	 * Set this property to `true` when the node should be regenerated.
+	 *
+	 * @type {boolean}
+	 * @default false
+	 * @param {boolean} value
+	 */
+	set needsUpdate( value ) {
+
+		if ( value === true ) {
+
+			this.version ++;
+
+		}
+
+	}
+
+	/**
+	 * The type of the class. The value is usually the constructor name.
+	 *
+	 * @type {string}
+ 	 * @readonly
+	 */
+	get type() {
+
+		return this.constructor.type;
+
+	}
+
+	/**
+	 * Convenient method for defining {@link Node#update}.
+	 *
+	 * @param {Function} callback - The update method.
+	 * @param {string} updateType - The update type.
+	 * @return {Node} A reference to this node.
+	 */
+	onUpdate( callback, updateType ) {
+
+		this.updateType = updateType;
+		this.update = callback.bind( this.getSelf() );
+
+		return this;
+
+	}
+
+	/**
+	 * Convenient method for defining {@link Node#update}. Similar to {@link Node#onUpdate}, but
+	 * this method automatically sets the update type to `FRAME`.
+	 *
+	 * @param {Function} callback - The update method.
+	 * @return {Node} A reference to this node.
+	 */
+	onFrameUpdate( callback ) {
+
+		return this.onUpdate( callback, NodeUpdateType.FRAME );
+
+	}
+
+	/**
+	 * Convenient method for defining {@link Node#update}. Similar to {@link Node#onUpdate}, but
+	 * this method automatically sets the update type to `RENDER`.
+	 *
+	 * @param {Function} callback - The update method.
+	 * @return {Node} A reference to this node.
+	 */
+	onRenderUpdate( callback ) {
+
+		return this.onUpdate( callback, NodeUpdateType.RENDER );
+
+	}
+
+	/**
+	 * Convenient method for defining {@link Node#update}. Similar to {@link Node#onUpdate}, but
+	 * this method automatically sets the update type to `OBJECT`.
+	 *
+	 * @param {Function} callback - The update method.
+	 * @return {Node} A reference to this node.
+	 */
+	onObjectUpdate( callback ) {
+
+		return this.onUpdate( callback, NodeUpdateType.OBJECT );
+
+	}
+
+	/**
+	 * Convenient method for defining {@link Node#updateReference}.
+	 *
+	 * @param {Function} callback - The update method.
+	 * @return {Node} A reference to this node.
+	 */
+	onReference( callback ) {
+
+		this.updateReference = callback.bind( this.getSelf() );
+
+		return this;
+
+	}
+
+	/**
+	 * The `this` reference might point to a Proxy so this method can be used
+	 * to get the reference to the actual node instance.
+	 *
+	 * @return {Node} A reference to the node.
+	 */
+	getSelf() {
+
+		// Returns non-node object.
+
+		return this.self || this;
+
+	}
+
+	/**
+	 * Nodes might refer to other objects like materials. This method allows to dynamically update the reference
+	 * to such objects based on a given state (e.g. the current node frame or builder).
+	 *
+	 * @param {any} state - This method can be invocated in different contexts so `state` can refer to any object type.
+	 * @return {any} The updated reference.
+	 */
+	updateReference( /*state*/ ) {
+
+		return this;
+
+	}
+
+	/**
+	 * By default this method returns the value of the {@link Node#global} flag. This method
+	 * can be overwritten in derived classes if an analytical way is required to determine the
+	 * global cache referring to the current shader-stage.
+	 *
+	 * @param {NodeBuilder} builder - The current node builder.
+	 * @return {boolean} Whether this node is global or not.
+	 */
+	isGlobal( /*builder*/ ) {
+
+		return this.global;
+
+	}
+
+	/**
+	 * Generat
+## Source excerpt: src/nodes/core/constants.js (line 1)
+/**
+ * Possible shader stages.
+ *
+ * @property {string} VERTEX The vertex shader stage.
+ * @property {string} FRAGMENT The fragment shader stage.
+ */
+export const NodeShaderStage = {
+	VERTEX: 'vertex',
+	FRAGMENT: 'fragment'
+};
+
+/**
+ * Update types of a node.
+ *
+ * @property {string} NONE The update method is not executed.
+ * @property {string} FRAME The update method is executed per frame.
+ * @property {string} RENDER The update method is executed per render. A frame might be produced by multiple render calls so this value allows more detailed updates than FRAME.
+ * @property {string} OBJECT The update method is executed per {@link Object3D} that uses the node for rendering.
+ */
+export const NodeUpdateType = {
+	NONE: 'none',
+	FRAME: 'frame',
+	RENDER: 'render',
+	OBJECT: 'object'
+};
+
+/**
+ * Data types of a node.
+ *
+ * @property {string} BOOLEAN Boolean type.
+ * @property {string} INTEGER Integer type.
+ * @property {string} FLOAT Float type.
+ * @property {string} VECTOR2 Two-dimensional vector type.
+ * @property {string} VECTOR3 Three-dimensional vector type.
+ * @property {string} VECTOR4 Four-dimensional vector type.
+ * @property {string} MATRIX2 2x2 matrix type.
+ * @property {string} MATRIX3 3x3 matrix type.
+ * @property {string} MATRIX4 4x4 matrix type.
+ */
+export const NodeType = {
+	BOOLEAN: 'bool',
+	INTEGER: 'int',
+	FLOAT: 'float',
+	VECTOR2: 'vec2',
+	VECTOR3: 'vec3',
+	VECTOR4: 'vec4',
+	MATRIX2: 'mat2',
+	MATRIX3: 'mat3',
+	MATRIX4: 'mat4'
+};
+
+/**
+ * Access types of a node. These are relevant for compute and storage usage.
+ *
+ * @property {string} READ_ONLY Read-only access
+ * @property {string} WRITE_ONLY Write-only access.
+ * @property {string} READ_WRITE Read and write access.
+ */
+export const NodeAccess = {
+	READ_ONLY: 'readOnly',
+	WRITE_ONLY: 'writeOnly',
+	READ_WRITE: 'readWrite',
+};
+
+export const defaultShaderStages = [ 'fragment', 'vertex' ];
+export const defaultBuildStages = [ 'setup', 'analyze', 'generate' ];
+export const shaderStages = [ ...defaultShaderStages, 'compute' ];
+export const vectorComponents = [ 'x', 'y', 'z', 'w' ];

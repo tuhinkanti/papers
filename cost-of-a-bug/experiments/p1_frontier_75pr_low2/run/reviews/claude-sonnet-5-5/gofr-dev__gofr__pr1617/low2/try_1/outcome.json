@@ -1,0 +1,46 @@
+{
+ "status": "DELIVERED",
+ "text": "{\"findings\": [{\"path\": \"pkg/gofr/datasource/pubsub/nats/client.go\", \"start_line\": 71, \"end_line\": 99, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"retryConnect runs in a background goroutine and writes c.connManager, c.streamManager and c.subManager with no synchronization, while Publish, Subscribe, CreateTopic, Close and others read them concurrently. This is a data race. Also, c.connManager is assigned before JetStream is verified, so a half-initialized manager is visible to readers while streamManager/subManager are still nil. Callers that pass checkClient can then hit a nil streamManager (nil-interface panic). Close() also calls c.subManager.Close() unconditionally and will panic with a nil subManager if the initial connect failed and retry has not yet succeeded. Guard the state with a mutex, assign all fields together only after full success, and make Close nil-safe.\"}, {\"path\": \"pkg/gofr/datasource/pubsub/nats/client.go\", \"start_line\": 148, \"end_line\": 165, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"Subscribe now uses checkClient, which fails whenever the client is not connected, and it returns errClientNotConnected after sleeping defaultRetryTimeout, which is now nats.DefaultTimeout (2s, down from 10s). The retry loop intended to wait for the connection is therefore effectively dead code. Subscription loops that call Subscribe repeatedly will spin with only a 2s delay, flooding logs and CPU while NATS is down. Likewise, retryConnect now retries every 2s instead of 10s, which hammers an unavailable server. Using a request timeout constant as a retry backoff is semantically wrong; keep a dedicated retry interval.\"}]}",
+ "seconds": 5.9,
+ "stop": "end_turn",
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 22930,
+  "cache_read_input_tokens": 0,
+  "output_tokens": 620,
+  "output_tokens_details": {
+   "thinking_tokens": 0
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 22930,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 620,
+    "cache_read_input_tokens": 0,
+    "cache_creation_input_tokens": 22930,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 22930
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "input_tokens": 22932,
+ "output_tokens": 620,
+ "cost_usd_reported": 0.097924,
+ "models": [
+  "claude-sonnet-5-5"
+ ]
+}

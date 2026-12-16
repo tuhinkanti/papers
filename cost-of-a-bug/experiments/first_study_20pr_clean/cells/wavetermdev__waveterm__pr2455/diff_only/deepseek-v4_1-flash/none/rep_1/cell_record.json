@@ -1,0 +1,122 @@
+{
+  "context": "diff_only",
+  "cost_usd_reported": 0.0035916,
+  "effort": "none",
+  "elapsed_seconds": 14.064,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "Empty-file handling: http.DetectContentType returns \"text/plain; charset=utf-8\" for empty data, so the empty-file test passes, but the size check uses len(data) > maxSize where maxSize for HTML modes is 500KB vs the docs claim 200KB for text \u2014 the documented limits in doc.go (text up to 200KB) do not match the actual getMaxFileSize for HTML modes; text files with htmlcontent mode are allowed to be 500KB. More importantly, an empty file will be sent to the API as an empty text part, which will likely produce an API error rather than a clear validation error.",
+      "end_line": 179,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 166
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The isImage and isPDF branches are identical (both append a genai.Blob with the same MIMEType/Data); they can be merged. Minor, but the duplicated branch adds no value and suggests an intended distinction that is not implemented.",
+      "end_line": 231,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 220
+    },
+    {
+      "category": "Code Defect",
+      "comment": "detectMimeType uses http.DetectContentType, which only sniffs the first 512 bytes. PDF detection is based on the %PDF- header so OK, but text/binary detection and image detection rely on this sniffing. A file that starts with text but contains binary later is handled by ContainsBinaryData, but files that sniff as \"application/octet-stream\" that are actually e.g. docx/text will be classified as text/plain and may pass ContainsBinaryData incorrectly or fail. Also mode is validated only for non-empty; unknown mode silently falls back to SummarizePrompt rather than erroring.",
+      "end_line": 172,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 166
+    },
+    {
+      "category": "Security Vulnerability",
+      "comment": "API key is passed via option.WithAPIKey, which is okay, but there is no validation that opts.APIKey is non-empty before creating the client; the test path uses a fake key and will attempt a network call only after validation fails first. Not a security leak itself, but the APIKey being required is not enforced, producing a confusing API error later.",
+      "end_line": 210,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 203
+    },
+    {
+      "category": "Code Defect",
+      "comment": "No handling of blocked/safety-filtered responses or FinishReason. If the candidate is blocked or finish reason is safety, candidate.Content may be nil (handled) but Content could also exist with non-text parts; the function would return an empty summary and nil error, which callers cannot distinguish from an empty valid summary. Should check candidate.FinishReason and report a descriptive error.",
+      "end_line": 256,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 250
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "Reimplements strings.Contains as containsString/stringContains instead of using the standard library strings.Contains. This is unnecessary and error-prone; use strings.Contains(err.Error(), \"...\") directly.",
+      "end_line": 130,
+      "path": "pkg/aiusechat/google/google-summarize_test.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 108
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "containsMimeType is redundant: detectMimeType already strips the charset suffix via strings.Split(mimeType, \";\")[0], so the returned value will be exactly \"text/plain\" and will never contain \"; charset=utf-8\". The helper and its comment are misleading/dead logic.",
+      "end_line": 53,
+      "path": "pkg/aiusechat/google/google-summarize_test.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 46
+    },
+    {
+      "category": "Code Defect",
+      "comment": "os.Stat error handling only checks os.IsNotExist; other stat errors (permission denied) fall through and are reported later by os.ReadFile, but the existence check silently ignores them and continues. Also the file is read fully twice conceptually (Stat then ReadFile), a TOCTOU pattern. Minor.",
+      "end_line": 63,
+      "path": "cmd/testsummarize/main-testsummarize.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 61
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Extra positional arguments beyond the first filename are silently ignored (args[0] only). Should validate len(args) == 1 to avoid confusing usage.",
+      "end_line": 59,
+      "path": "cmd/testsummarize/main-testsummarize.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 57
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "Documentation says text files are limited to 200KB, but getMaxFileSize allows 500KB for HTML modes; the documented limits are inconsistent with actual behavior. Also the example references google.ModeQuickSummary which is defined, ok, but the usage calls SummarizeFile with a string literal path and APIKey; fine, but the stated limits should match code.",
+      "end_line": 40,
+      "path": "pkg/aiusechat/google/doc.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 37
+    },
+    {
+      "category": "Performance",
+      "comment": "The entire file is read into memory with os.ReadFile before the size is validated against maxSize. For large files (e.g., a multi-GB path) this allocates the whole buffer before failing. Should Stat the file first and reject based on size before reading, or use io.LimitReader.",
+      "end_line": 189,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 183
+    }
+  ],
+  "input_tokens": 6224,
+  "instance_id": "wavetermdev__waveterm#pr2455",
+  "language": "Go",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 11,
+  "output_tokens": 1437,
+  "pack_sha256": "155d40de5468da247a813fc57ba804195ca0248131cab5209180737f891998fe",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-11-30T06:08:08.563327Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

@@ -1,0 +1,50 @@
+Pull Request: linera-io__linera-protocol#pr4639
+
+=== REFERENCE COMMENTS (7) ===
+[REF 0] path=linera-core/src/chain_worker/state.rs lines=51-51 cat=Maintainability and Readability note=Doc comment should format `received_log` and `ChainInfo` as code identifiers using backticks.
+[REF 1] path=linera-core/src/chain_worker/state.rs lines=53-53 cat=Maintainability and Readability note=Making this `pub` exposes a protocol/behavior constant outside the crate. If this limit is only an internal safeguard for responses, consider `pub(crate)` to avoid accidental external coupling. If it must be public, document whether it’s a hard API guarantee and whether changing it is a breaking change.
+
+```suggestion
+pub(crate) const CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES: usize = 1000;
+```
+[REF 2] path=linera-core/src/chain_worker/state.rs lines=1418-1420 cat=Code Defect note=Consider adding validation to handle the case where `start >= chain.received_log.count()`. Currently, if start exceeds the log count, the range `start..end` could be invalid or empty. It might be better to return early with an empty result or an error to make the behavior explicit.
+
+[REF 3] path=linera-core/src/chain_worker/state.rs lines=1418-1419 cat=Performance note=The pagination loop condition might result in an extra unnecessary request when exactly CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES entries are returned. Consider using <= comparison to break when the number of received entries is less than or equal to the maximum.
+
+[REF 4] path=linera-core/src/client/mod.rs lines=846-857 cat=Code Defect note=The pagination loop lacks a safeguard against infinite iteration. If entries are being added to the `received_log` faster than the client paginates through it (e.g., during concurrent writes), the condition `received_entries < CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES` might never be met, potentially causing an infinite loop.
+
+Consider adding a maximum iteration limit or a timeout safeguard to prevent this edge case. For example:
+```rust
+let mut iterations = 0;
+const MAX_ITERATIONS: u32 = 1000;
+loop {
+    let query = ChainInfoQuery::new(chain_id).with_received_log_excluding_first_n(offset);
+    let info = remote_node.handle_chain_info_query(query).await?;
+    let received_entries = info.requested_received_log.len();
+    offset += received_entries as u64;
+    remote_log.extend(info.requested_received_log);
+    if received_entries < CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES {
+        break;
+    }
+    iterations += 1;
+    if iterations >= MAX_ITERATIONS {
+        warn!("Reached maximum iterations while paginating received log for chain {:?}", chain_id);
+        break;
+    }
+}
+```
+[REF 5] path=linera-core/src/client/mod.rs lines=848-857 cat=Performance note=The pagination loop will make an extra unnecessary query when the total number of entries is exactly a multiple of CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES (1000). For example, if there are exactly 2000 new entries, it will make 3 queries returning (1000, 1000, 0) instead of stopping after 2 queries. While this doesn't affect correctness, consider adding a check to avoid the extra query, such as tracking if we've reached the expected end or checking if the response is empty before extending the vector.
+
+[REF 6] path=linera-core/src/chain_worker/mod.rs lines=17-17 cat=Maintainability and Readability note=Re-exporting `CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES` from `chain_worker::mod` makes it part of the `chain_worker` module API surface and encourages cross-module coupling (e.g., `client` now imports it). If this constant is intended as an internal implementation detail of ChainInfo pagination, consider keeping it in `state` and exposing a dedicated helper/API instead, or at least making the re-export `pub(crate)`/documenting stability guarantees (semver) if this is meant to be consumed outside the crate.
+
+```suggestion
+    // Consider limiting visibility if not part of the public API:
+    // pub(crate) use state::CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES;
+    state::BlockOutcome,
+```
+
+=== CANDIDATE FINDINGS (2) ===
+[FINDING 0] path=linera-core/src/client/mod.rs lines=846-855 cat=Code Defect comment=The client waits for a short page before processing any entries, but it never fixes an end offset. If the validator's log keeps growing fast enough to fill each page, synchronization keeps issuing requests and growing `remote_log` without processing certificates. Bound each sync to a snapshot end offset or process a bounded batch and persist progress before fetching more.
+[FINDING 1] path=linera-core/src/chain_worker/state.rs lines=1416-1420 cat=Code Defect comment=This unconditionally changes the existing query from returning the full suffix to returning at most 1,000 entries, with no indication that the response was truncated. During a mixed-version rollout, the pre-PR client shown in the diff makes one request and processes that page as the complete suffix, so later entries are left unsynchronized until another sync runs. Make pagination opt-in or version the query so existing clients retain the old behavior.
+
+Return ONLY the JSON object with semantic matches.

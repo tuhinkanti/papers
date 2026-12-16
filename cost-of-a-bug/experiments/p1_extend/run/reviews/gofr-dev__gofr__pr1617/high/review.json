@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "pkg/gofr/datasource/pubsub/nats/client.go",
+   "start_line": 71,
+   "end_line": 99,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "`retryConnect` runs in a background goroutine (spawned by `Connect` on failure) and writes `c.connManager`, `c.streamManager`, and `c.subManager` without synchronization, creating a data race with concurrent `Client` operations (`Publish`, `Subscribe`, `SubscribeWithHandler`, `Close`, and stream/topic methods). Additionally, `c.connManager` is assigned at line 83 before `c.connManager.jetStream()` is checked (line 85) and before `c.streamManager` (line 93) and `c.subManager` (line 94) are initialized; once `c.connManager` is non-nil and connected, `checkClient(c)` returns `nil`, allowing concurrent calls to `Subscribe`, `CreateTopic`, `DeleteTopic`, `CreateStream`, `DeleteStream`, or `CreateOrUpdateStream` to dereference a `nil` `c.subManager` or `c.streamManager` and panic. If `jetStream()` fails at line 85, the loop also leaks the connected `connManager` on the next iteration while leaving `c.connManager` non-nil during `time.Sleep`."
+  },
+  {
+   "path": "pkg/gofr/datasource/pubsub/nats/client.go",
+   "start_line": 285,
+   "end_line": 293,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "`Close` checks `c.connManager != nil` but unconditionally calls `c.subManager.Close()` on line 286. Because `Connect` now returns early after spawning `go c.retryConnect()` when the initial connection fails, `c.subManager` remains `nil` until `retryConnect` succeeds, so calling `Close` while disconnected or retrying panics with a nil pointer dereference. `retryConnect` also has no cancellation mechanism, so it continues running and can open a new connection after `Close` is called."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 27571,
+ "output_tokens": 14875
+}

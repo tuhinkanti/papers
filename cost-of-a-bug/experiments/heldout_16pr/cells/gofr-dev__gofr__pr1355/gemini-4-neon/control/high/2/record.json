@@ -1,0 +1,68 @@
+{
+ "context": "control",
+ "effort": "high",
+ "model": "gemini-4-neon",
+ "pr": "gofr-dev__gofr#pr1355",
+ "rep": 2,
+ "status": "DELIVERED",
+ "reported_model": "gemini-4-neon-high",
+ "steps": [
+  "agent_response",
+  "user_input"
+ ],
+ "num_turns": 1,
+ "advertised_tools": 60,
+ "text": "{\"findings\": [{\"path\": \"pkg/gofr/datasource/mongo/mongo.go\", \"start_line\": 149, \"end_line\": 157, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"Credentials and database name are double-encoded when constructing the URI. `url.URL.String()` automatically percent-encodes both `u.Path` and the values passed to `url.UserPassword`. Pre-escaping `config.User` and `config.Password` with `url.QueryEscape` causes `%` characters from the first escape pass to be re-encoded as `%25` (e.g., `@` becomes `%2540`), and encodes spaces as `+` (which is treated literally in URI userinfo rather than as a space), breaking authentication for credentials with special characters or spaces. Likewise, assigning `url.PathEscape(config.Database)` to `u.Path` (which expects an unescaped path) double-encodes any escaped characters in the database name. Pass the raw `config.Database`, `config.User`, and `config.Password` values directly to `Path` and `url.UserPassword`.\"}, {\"path\": \"pkg/gofr/datasource/mongo/mongo.go\", \"start_line\": 172, \"end_line\": 174, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"`getDBHost` only allows the `\\\"mongodb\\\"` URI scheme and rejects valid `\\\"mongodb+srv\\\"` connection strings (MongoDB's standard DNS seed list format, e.g., MongoDB Atlas) with `errIncorrectURI`. Previously, `Config.URI` was passed directly to the driver, so this breaks connections configured with `mongodb+srv://` URIs. Both `\\\"mongodb\\\"` and `\\\"mongodb+srv\\\"` schemes should be accepted.\"}, {\"path\": \"pkg/gofr/datasource/mongo/mongo.go\", \"start_line\": 167, \"end_line\": 170, \"side\": \"right\", \"category\": \"Security Vulnerability\", \"severity\": \"medium\", \"comment\": \"When `url.Parse(uri)` fails (for example, due to an unescaped character in the URI or password), `getDBHost` returns the raw `*url.Error`, whose message embeds the full unredacted `uri` including plaintext credentials. `Connect()` then logs that error directly at line 94 (`c.logger.Errorf(\\\"error generating mongo URI: %v\\\", err)`), exposing credentials in logs despite the PR's intent to avoid logging the URI. Return a sanitized error (or unwrap the inner cause without the raw URI) instead of returning the `*url.Error` directly.\"}, {\"path\": \"pkg/gofr/datasource/mongo/mongo.go\", \"start_line\": 98, \"end_line\": 98, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"low\", \"comment\": \"This debug log prints `c.config.Host` instead of the `host` value returned by `generateMongoURI(c.config)` on line 92. When the client is configured via `Config.URI`, `c.config.Host` is empty, resulting in an empty host in the log output, whereas the other log statements in `Connect()` (lines 116, 120, and 127) use `host`.\"}]}\n",
+ "input_tokens": 8464,
+ "reasoning_tokens": 8860,
+ "output_tokens": 9625,
+ "usage_raw": {
+  "input_tokens": 8464,
+  "output_tokens": 9625,
+  "thinking_tokens": 8860,
+  "cache_read_tokens": 8155,
+  "total_tokens": 18089
+ },
+ "reason": null,
+ "findings": [
+  {
+   "path": "pkg/gofr/datasource/mongo/mongo.go",
+   "start_line": 149,
+   "end_line": 157,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "Credentials and database name are double-encoded when constructing the URI. `url.URL.String()` automatically percent-encodes both `u.Path` and the values passed to `url.UserPassword`. Pre-escaping `config.User` and `config.Password` with `url.QueryEscape` causes `%` characters from the first escape pass to be re-encoded as `%25` (e.g., `@` becomes `%2540`), and encodes spaces as `+` (which is treated literally in URI userinfo rather than as a space), breaking authentication for credentials with special characters or spaces. Likewise, assigning `url.PathEscape(config.Database)` to `u.Path` (which expects an unescaped path) double-encodes any escaped characters in the database name. Pass the raw `config.Database`, `config.User`, and `config.Password` values directly to `Path` and `url.UserPassword`."
+  },
+  {
+   "path": "pkg/gofr/datasource/mongo/mongo.go",
+   "start_line": 172,
+   "end_line": 174,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "`getDBHost` only allows the `\"mongodb\"` URI scheme and rejects valid `\"mongodb+srv\"` connection strings (MongoDB's standard DNS seed list format, e.g., MongoDB Atlas) with `errIncorrectURI`. Previously, `Config.URI` was passed directly to the driver, so this breaks connections configured with `mongodb+srv://` URIs. Both `\"mongodb\"` and `\"mongodb+srv\"` schemes should be accepted."
+  },
+  {
+   "path": "pkg/gofr/datasource/mongo/mongo.go",
+   "start_line": 167,
+   "end_line": 170,
+   "side": "right",
+   "category": "Security Vulnerability",
+   "severity": "medium",
+   "comment": "When `url.Parse(uri)` fails (for example, due to an unescaped character in the URI or password), `getDBHost` returns the raw `*url.Error`, whose message embeds the full unredacted `uri` including plaintext credentials. `Connect()` then logs that error directly at line 94 (`c.logger.Errorf(\"error generating mongo URI: %v\", err)`), exposing credentials in logs despite the PR's intent to avoid logging the URI. Return a sanitized error (or unwrap the inner cause without the raw URI) instead of returning the `*url.Error` directly."
+  },
+  {
+   "path": "pkg/gofr/datasource/mongo/mongo.go",
+   "start_line": 98,
+   "end_line": 98,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "low",
+   "comment": "This debug log prints `c.config.Host` instead of the `host` value returned by `generateMongoURI(c.config)` on line 92. When the client is configured via `Config.URI`, `c.config.Host` is empty, resulting in an empty host in the log output, whereas the other log statements in `Connect()` (lines 116, 120, and 127) use `host`."
+  }
+ ],
+ "parse_error": null,
+ "wall_seconds": 135.84527015686035,
+ "packet_sha256": "c5545921b0903c72534219457275e734125d75071c785684bd1fdf8035ffdefd"
+}

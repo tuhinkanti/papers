@@ -1,0 +1,190 @@
+=== CANDIDATE FINDING ===
+path: packages/cli/src/controllers/users.controller.ts
+lines: 101-102
+category: Performance
+severity: low
+comment: Privileged and self entries are parsed with `userAdminSchema` here and then parsed with the same schema again by `usersListSchema`. This duplicates validation and allocation for every entry in privileged requests, including unbounded lists and expanded project relations. Return these entries unchanged here and let the final list parser validate them.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: n8n-io/n8n
+- Language: TypeScript
+- PR Number: #20188
+- Title: chore(core): Restrict user properties returned based on global scope
+- Base Commit: ef550104cdceb8113381c24fabb63d7e0f6fa6a4
+- Review Commit: f523897785e1a45484b31c9bb16e66e060553601
+
+
+=== TARGET FILE DIFF (packages/cli/src/controllers/users.controller.ts) ===
+diff --git a/packages/cli/src/controllers/users.controller.ts b/packages/cli/src/controllers/users.controller.ts
+index 1942c750..7485119a 100644
+--- a/packages/cli/src/controllers/users.controller.ts
++++ b/packages/cli/src/controllers/users.controller.ts
+@@ -1,6 +1,8 @@
+ import {
+ 	RoleChangeRequestDto,
+ 	SettingsUpdateRequestDto,
++	userAdminSchema,
++	userMemberSchema,
+ 	UsersListFilterDto,
+ 	usersListSchema,
+ } from '@n8n/api-types';
+@@ -74,6 +76,7 @@ export class UsersController {
+ 	private removeSupplementaryFields(
+ 		publicUsers: Array<Partial<PublicUser>>,
+ 		listQueryOptions: UsersListFilterDto,
++		currentUser: User,
+ 	) {
+ 		const { select } = listQueryOptions;
+ 
+@@ -93,7 +96,14 @@ export class UsersController {
+ 			}
+ 		}
+ 
+-		return publicUsers;
++		const usersSeesAllDetails = hasGlobalScope(currentUser, 'user:create');
++		return publicUsers.map((user) => {
++			if (usersSeesAllDetails || user.id === currentUser.id) {
++				return userAdminSchema.parse(user);
++			} else {
++				return userMemberSchema.parse(user);
++			}
++		});
+ 	}
+ 
+ 	@Get('/')
+@@ -133,7 +143,7 @@ export class UsersController {
+ 
+ 		return usersListSchema.parse({
+ 			count,
+-			items: this.removeSupplementaryFields(publicUsers, listQueryOptions),
++			items: this.removeSupplementaryFields(publicUsers, listQueryOptions, req.user),
+ 		});
+ 	}
+ 
+
+=== SURROUNDING CODE WINDOW (packages/cli/src/controllers/users.controller.ts, lines 41-162) ===
+   41 |    41 | import { EventService } from '@/events/event.service';
+   42 |    42 | import { ExternalHooks } from '@/external-hooks';
+   43 |    43 | import { UserRequest } from '@/requests';
+   44 |    44 | import { FolderService } from '@/services/folder.service';
+   45 |    45 | import { ProjectService } from '@/services/project.service.ee';
+   46 |    46 | import { UserService } from '@/services/user.service';
+   47 |    47 | import { WorkflowService } from '@/workflows/workflow.service';
+   48 |    48 | import { hasGlobalScope } from '@n8n/permissions';
+   49 |    49 | 
+   50 |    50 | @RestController('/users')
+   51 |    51 | export class UsersController {
+   52 |    52 | 	constructor(
+   53 |    53 | 		private readonly logger: Logger,
+   54 |    54 | 		private readonly externalHooks: ExternalHooks,
+   55 |    55 | 		private readonly sharedCredentialsRepository: SharedCredentialsRepository,
+   56 |    56 | 		private readonly sharedWorkflowRepository: SharedWorkflowRepository,
+   57 |    57 | 		private readonly userRepository: UserRepository,
+   58 |    58 | 		private readonly authService: AuthService,
+   59 |    59 | 		private readonly userService: UserService,
+   60 |    60 | 		private readonly projectRepository: ProjectRepository,
+   61 |    61 | 		private readonly workflowService: WorkflowService,
+   62 |    62 | 		private readonly credentialsService: CredentialsService,
+   63 |    63 | 		private readonly projectService: ProjectService,
+   64 |    64 | 		private readonly eventService: EventService,
+   65 |    65 | 		private readonly folderService: FolderService,
+   66 |    66 | 	) {}
+   67 |    67 | 
+   68 |    68 | 	static ERROR_MESSAGES = {
+   69 |    69 | 		CHANGE_ROLE: {
+   70 |    70 | 			NO_USER: 'Target user not found',
+   71 |    71 | 			NO_ADMIN_ON_OWNER: 'Admin cannot change role on global owner',
+   72 |    72 | 			NO_OWNER_ON_OWNER: 'Owner cannot change role on global owner',
+   73 |    73 | 		},
+   74 |    74 | 	} as const;
+   75 |    75 | 
+   76 |    76 | 	private removeSupplementaryFields(
+   77 |    77 | 		publicUsers: Array<Partial<PublicUser>>,
+   78 |    78 | 		listQueryOptions: UsersListFilterDto,
+   79 |    79 | 		currentUser: User,
+   80 |    80 | 	) {
+   81 |    81 | 		const { select } = listQueryOptions;
+   82 |    82 | 
+   83 |    83 | 		// remove fields added to satisfy query
+   84 |    84 | 
+   85 |    85 | 		if (select !== undefined && !select.includes('id')) {
+   86 |    86 | 			for (const user of publicUsers) delete user.id;
+   87 |    87 | 		}
+   88 |    88 | 
+   89 |    89 | 		// remove computed fields (unselectable)
+   90 |    90 | 
+   91 |    91 | 		if (select) {
+   92 |    92 | 			for (const user of publicUsers) {
+   93 |    93 | 				delete user.isOwner;
+   94 |    94 | 				delete user.isPending;
+   95 |    95 | 				delete user.signInType;
+   96 |    96 | 			}
+   97 |    97 | 		}
+   98 |    98 | 
+   99 |    99 | 		const usersSeesAllDetails = hasGlobalScope(currentUser, 'user:create');
+  100 |   100 | 		return publicUsers.map((user) => {
+  101 |   101 | 			if (usersSeesAllDetails || user.id === currentUser.id) {
+  102 |   102 | 				return userAdminSchema.parse(user);
+  103 |   103 | 			} else {
+  104 |   104 | 				return userMemberSchema.parse(user);
+  105 |   105 | 			}
+  106 |   106 | 		});
+  107 |   107 | 	}
+  108 |   108 | 
+  109 |   109 | 	@Get('/')
+  110 |   110 | 	@GlobalScope('user:list')
+  111 |   111 | 	async listUsers(
+  112 |   112 | 		req: AuthenticatedRequest,
+  113 |   113 | 		_res: Response,
+  114 |   114 | 		@Query listQueryOptions: UsersListFilterDto,
+  115 |   115 | 	) {
+  116 |   116 | 		const userQuery = this.userRepository.buildUserQuery(listQueryOptions);
+  117 |   117 | 
+  118 |   118 | 		const response = await userQuery.getManyAndCount();
+  119 |   119 | 
+  120 |   120 | 		const [users, count] = response;
+  121 |   121 | 
+  122 |   122 | 		const withInviteUrl = hasGlobalScope(req.user, 'user:create');
+  123 |   123 | 
+  124 |   124 | 		const publicUsers = await Promise.all(
+  125 |   125 | 			users.map(async (u) => {
+  126 |   126 | 				const user = await this.userService.toPublic(u, {
+  127 |   127 | 					withInviteUrl,
+  128 |   128 | 					inviterId: req.user.id,
+  129 |   129 | 				});
+  130 |   130 | 				if (listQueryOptions.select && !listQueryOptions.select?.includes('role')) {
+  131 |   131 | 					delete user.role;
+  132 |   132 | 				}
+  133 |   133 | 				return {
+  134 |   134 | 					...user,
+  135 |   135 | 					projectRelations: u.projectRelations?.map((pr) => ({
+  136 |   136 | 						id: pr.projectId,
+  137 |   137 | 						role: pr.role.slug, // normalize role for frontend
+  138 |   138 | 						name: pr.project.name,
+  139 |   139 | 					})),
+  140 |   140 | 				};
+  141 |   141 | 			}),
+  142 |   142 | 		);
+  143 |   143 | 
+  144 |   144 | 		return usersListSchema.parse({
+  145 |   145 | 			count,
+  146 |   146 | 			items: this.removeSupplementaryFields(publicUsers, listQueryOptions, req.user),
+  147 |   147 | 		});
+  148 |   148 | 	}
+  149 |   149 | 
+  150 |   150 | 	@Get('/:id/password-reset-link')
+  151 |   151 | 	@GlobalScope('user:resetPassword')
+  152 |   152 | 	async getUserPasswordResetLink(req: UserRequest.PasswordResetLink) {
+  153 |   153 | 		const user = await this.userRepository.findOneOrFail({
+  154 |   154 | 			where: { id: req.params.id },
+  155 |   155 | 			relations: ['role'],
+  156 |   156 | 		});
+  157 |   157 | 		if (!user) {
+  158 |   158 | 			throw new NotFoundError('User not found');
+  159 |   159 | 		}
+  160 |   160 | 
+  161 |   161 | 		if (
+  162 |   162 | 			req.user.role.slug === GLOBAL_ADMIN_ROLE.slug &&
+
+Return ONLY the JSON verdict object (KEEP or DROP).

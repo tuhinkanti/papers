@@ -1,0 +1,95 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.052544999999999994,
+  "effort": "high",
+  "elapsed_seconds": 27.168,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "The default constructor now builds the image eagerly with `BuildToolHelper.getProjectDir(Paths.get(\"\")).getParent().getParent()`. `Paths.get(\"\")` is an empty relative path. If the walk finds `pom.xml` in the current directory, `getProjectDir` most likely returns that empty relative path, assuming it does not convert it to an absolute path. Calling `getParent()` on it returns null, so the second `getParent()` throws a NullPointerException. This could break every existing caller of the 4-argument constructor (the Quarkus docker-based ITs). The old code used relative paths such as `../../dist` and created the image lazily. Call `toAbsolutePath()` before resolving parents, and keep image creation lazy so a missing distribution archive does not make construction fail.",
+      "end_line": 89,
+      "path": "quarkus/tests/junit5/src/main/java/org/keycloak/it/utils/DockerKeycloakDistribution.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 89
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The `CLIResult` returned by `container.run(...)` is ignored. `DockerKeycloakDistribution.run` catches startup exceptions, only logs a warning, and sets `keycloakContainer` to null. If a node fails to start (bad image, wrong DB URL, timeout), the cluster is still reported as started. The failure only shows up later as a NullPointerException in `getMappedPort` when `getBaseUrl(i)` or `getManagementBaseUrl(i)` is called. Check the exit code or the container state after each `run` and fail fast.",
+      "end_line": 110,
+      "path": "test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 87
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The format arguments are in the wrong order: the message says 'Requested nodeIndex: %d, cluster size: %d' but passes `server.clusterSize()` first and `nodeIndex` second, so the error message is misleading. Negative indices are also not checked and would fail later with an ArrayIndexOutOfBoundsException instead of this IllegalArgumentException.",
+      "end_line": 18,
+      "path": "test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancer.java",
+      "severity": "low",
+      "side": "right",
+      "start_line": 17
+    },
+    {
+      "category": "Performance",
+      "comment": "This test has no assertions. It only prints URLs and then calls `Thread.sleep` for one minute. Because `tests/clustering` is added as a default module in `tests/pom.xml`, every regular build that runs these tests will start a Docker cluster (and needs Docker and a built distribution) and then block for 60 seconds without checking anything. This looks like debug code. Remove the sleep, or move the module/test into an opt-in profile.",
+      "end_line": 41,
+      "path": "tests/clustering/src/test/java/org/keycloak/tests/compatibility/MixedVersionClusterTest.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 35
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`DockerKeycloakDistribution.stop()` throws a RuntimeException when stopping fails. Because `forEach` is used, the first failure aborts the loop and the remaining containers are never stopped, so they leak. Stop each container in its own try/catch and collect the failures.",
+      "end_line": 128,
+      "path": "test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java",
+      "severity": "low",
+      "side": "right",
+      "start_line": 123
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The URLs hard-code `localhost` with the mapped port. When Docker runs on a remote host or a VM (DOCKER_HOST, Testcontainers Cloud, etc.), the mapped ports are on the container host, not on localhost. Use the container's `getHost()` instead.",
+      "end_line": 146,
+      "path": "test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java",
+      "severity": "low",
+      "side": "right",
+      "start_line": 140
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The images list is split on ',' without trimming. An input such as `\"-, quay.io/keycloak/keycloak:nightly\"` produces an entry with a leading space. That entry will not match `SNAPSHOT_IMAGE` and makes `DockerImageName.parse` fail.",
+      "end_line": 67,
+      "path": "test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java",
+      "severity": "low",
+      "side": "right",
+      "start_line": 62
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "The clustering dependency hard-codes `999.0.0-SNAPSHOT` even though the imported BOM already manages its version. This also puts `ClusteringTestFrameworkExtension` on the base testsuite classpath. In addition, the new `mixed-cluster` profile only sets a Maven property, `kc.test.server`. That property is not passed to surefire as a system property, so the test framework config never sees it and the profile has no effect.",
+      "end_line": 95,
+      "path": "tests/base/pom.xml",
+      "severity": "low",
+      "side": "right",
+      "start_line": 91
+    }
+  ],
+  "input_tokens": 65512,
+  "instance_id": "keycloak__keycloak#pr40283",
+  "language": "Java",
+  "model": "claude-sonnet-5-5",
+  "n_findings": 8,
+  "output_tokens": 3858,
+  "pack_sha256": "13c0284b0098ec14247bbd37ce7236b772a326c4dca917112e87692c67b08285",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 1990,
+  "recorded_at": "2026-11-30T02:15:14.330800Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

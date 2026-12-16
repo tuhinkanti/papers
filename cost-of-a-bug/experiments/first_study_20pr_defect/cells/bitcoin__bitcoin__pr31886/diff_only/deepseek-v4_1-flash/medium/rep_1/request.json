@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 32768,
+    "messages": [
+      {
+        "content": "You are an expert software engineer performing a careful, grounded code review. Base your findings ONLY on the provided Pull Request packet. Do not assume unshown repository behavior unless it is explicitly visible in the packet. Return ONLY a single valid JSON object with no surrounding markdown commentary:\n{\"findings\": [{\"path\": \"relative/file/path\", \"start_line\": 1, \"end_line\": 1, \"side\": \"right\", \"category\": \"Code Defect | Security Vulnerability | Performance | Maintainability and Readability\", \"severity\": \"high | medium | low\", \"comment\": \"Concrete explanation of the defect and why it occurs.\"}]}\nIf the PR contains no material defects, return {\"findings\": []}. Do not call any tools.",
+        "role": "system"
+      },
+      {
+        "content": "# Pull Request Under Review\n- Repository: bitcoin/bitcoin\n- Language: C++\n- PR Number: #31886\n- Title: cli: return local services in -netinfo\n- Base Commit: d1b583181dcc31613cd586d63329cb4c4a586972\n- Review Commit: 724546e28a5778e1c3f5100406ed7237f76aab55\n\n## Unified Diff\n```diff\ndiff --git a/src/bitcoin-cli.cpp b/src/bitcoin-cli.cpp\nindex 75911d0..e51d4a3 100644\n--- a/src/bitcoin-cli.cpp\n+++ b/src/bitcoin-cli.cpp\n@@ -481,6 +481,16 @@ private:\n         }\n         return str;\n     }\n+    std::string ServicesList(const UniValue& services)\n+    {\n+        std::vector<std::string> v;\n+        for (size_t i = 0; i < services.size(); ++i) {\n+            std::string s{ToLower((services[i].get_str()))};\n+            std::ranges::replace(s, '_', ' ');\n+            v.push_back(s);\n+        }\n+        return Join(v, \", \");\n+    }\n \n public:\n     static constexpr int ID_PEERINFO = 0;\n@@ -572,7 +582,8 @@ public:\n         }\n \n         // Generate report header.\n-        std::string result{strprintf(\"%s client %s%s - server %i%s\\n\\n\", CLIENT_NAME, FormatFullVersion(), ChainToString(), networkinfo[\"protocolversion\"].getInt<int>(), networkinfo[\"subversion\"].get_str())};\n+        const std::string_view services{DetailsRequested() ? strprintf(\" - services %s\", FormatServices(networkinfo[\"localservicesnames\"])) : \"\"};\n+        std::string result{strprintf(\"%s client %s%s - server %i%s%s\\n\\n\", CLIENT_NAME, FormatFullVersion(), ChainToString(), networkinfo[\"protocolversion\"].getInt<int>(), networkinfo[\"subversion\"].get_str(), services)};\n \n         // Report detailed peer connections list sorted by direction and minimum ping time.\n         if (DetailsRequested() && !m_peers.empty()) {\n@@ -654,6 +665,9 @@ public:\n         }\n \n         // Report local addresses, ports, and scores.\n+        if (!DetailsRequested()) {\n+            result += strprintf(\"\\n\\nLocal services: %s\", ServicesList(networkinfo[\"localservicesnames\"]));\n+        }\n         result += \"\\n\\nLocal addresses\";\n         const std::vector<UniValue>& local_addrs{networkinfo[\"localaddresses\"].getValues()};\n         if (local_addrs.empty()) {\n\n```\n\n\nReview the Pull Request above and return ONLY the JSON object with your findings.",
+        "role": "user"
+      }
+    ],
+    "model": "deepseek-v4.1-flash",
+    "reasoning_effort": "medium",
+    "stream": false
+  },
+  "request_sha256": "d921d9b9cf0d6f373bfc1aea76a6578d411824bacbedaba881a9f9f8c8643cbd",
+  "transport": "opencode-go-http"
+}

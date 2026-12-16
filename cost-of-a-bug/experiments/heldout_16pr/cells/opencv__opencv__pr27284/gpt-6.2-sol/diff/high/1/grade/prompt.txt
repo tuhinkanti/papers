@@ -1,0 +1,131 @@
+Pull Request: opencv__opencv#pr27284
+
+=== REFERENCE COMMENTS (22) ===
+[REF 0] path=modules/java/generator/gen_java.py lines=93-99 cat=Performance note=Memory leak: GetByteArrayElements must be paired with ReleaseByteArrayElements. The current implementation only acquires the array elements but never releases them, causing a memory leak. Similar to the string type handling on line 80, the jni_var should include the release call. Consider: "char* n_%(n)s = reinterpret_cast<char*>(env->GetByteArrayElements(%(n)s, NULL)); ... env->ReleaseByteArrayElements(%(n)s, reinterpret_cast<jbyte*>(n_%(n)s), 0);"
+
+[REF 1] path=modules/java/generator/gen_java.py lines=522-529 cat=Code Defect note=Behavior change: previously `type_dict.setdefault("Ptr_"+name, {}).update({...})` would refresh/update an existing `Ptr_...` mapping. Now it only sets the entry when missing. If `Ptr_...` can be created earlier (e.g., multiple passes, cross-module deps, or preloaded gen_dict overrides) this can leave stale `j_type`/`j_import`/`jni_name` values and break generated code.
+
+If the goal is to avoid overwriting user overrides, consider updating only missing keys (merge), or preserve the old `setdefault(...).update(...)` behavior.
+
+```suggestion
+        type_dict.setdefault("Ptr_"+name, {}).update({
+            "j_type" : classinfo.jname,
+            "jn_type" : "long", "jn_args" : (("__int64", ".getNativeObjAddr()"),),
+            "jni_name" : "*((Ptr<"+classinfo.fullNameCPP()+">*)%(n)s_nativeObj)", "jni_type" : "jlong",
+            "suffix" : "J",
+            "j_import" : "org.opencv.%s.%s" % (self.module, classinfo.jname)
+        })
+```
+[REF 2] path=modules/python/src2/cv2_convert.hpp lines=196-206 cat=Code Defect note=The `to` function only handles `PyLong_Check(obj)` but doesn't handle `PyInt_Check(obj)`. Similar converters in this file (e.g., unsigned int, uint64_t) handle both PyInt and PyLong for Python 2 compatibility. This could cause conversion failures when the Python object is a PyInt instance.
+
+```suggestion
+    static inline bool to(PyObject* obj, long long& value, const ArgInfo& info)
+    {
+        CV_UNUSED(info);
+        if(!obj || obj == Py_None)
+            return true;
+        if(PyInt_Check(obj))
+            value = (long long)PyInt_AsLong(obj);
+        else if(PyLong_Check(obj))
+            value = PyLong_AsLongLong(obj);
+        else
+            return false;
+        return value != (long long)-1 || !PyErr_Occurred();
+    }
+```
+[REF 3] path=modules/python/src2/hdr_parser.py lines=193-194 cat=Code Defect note=Logic issue: This condition allows invalid C++ type combinations. For example:
+- 'short char', 'short short', 'short long' are not valid C++ types
+- 'long char', 'long short' are not valid C++ types
+
+Valid combinations should be:
+- signed/unsigned + char/short/int/long
+- short + int
+- long + int/long
+
+Consider refining the logic to only accept valid C++ type modifier combinations.
+
+[REF 4] path=modules/python/src2/typing_stubs_generation/predefined_types.py lines=31-31 cat=Code Defect note=Potential coverage issue: the generator/parser may output canonical spellings like `long long int`, `signed long long`, or `unsigned long long`. Adding only `"long long"` might not match and won’t fix the original missing-type case. Also consider whether this becomes redundant with the existing `int64_t` entry, which could lead to inconsistent mapping depending on platform/type-emission. Suggest normalizing native type strings before lookup or adding the canonical variants explicitly.
+
+```suggestion
+    # Prefer canonical spellings (or normalize the native type string upstream)
+    PrimitiveTypeNode.int_("long long int"),
+    PrimitiveTypeNode.int_("signed long long"),
+    PrimitiveTypeNode.int_("unsigned long long"),
+```
+[REF 5] path=modules/videoio/misc/java/src/cpp/videoio_converters.cpp lines=3-6 cat=Code Defect note=Missing NULL check for GetObjectClass result. If GetObjectClass returns NULL (e.g., OutOfMemoryError), calling NewGlobalRef on NULL jclass will cause a crash. Also, if NewGlobalRef fails (returns NULL), the global ref is invalid but the destructor will still call DeleteGlobalRef on it. Consider adding proper error handling and cleanup.
+
+```suggestion
+JavaStreamReader::JavaStreamReader(JNIEnv* _env, jobject _obj) : env(_env)
+{
+    obj = env->NewGlobalRef(_obj);
+    if (!obj) return; // Handle allocation failure
+    jclass cls = env->GetObjectClass(obj);
+    if (!cls) return; // Handle allocation failure
+    m_read = env->GetMethodID(cls, "read", "([BJ)J");
+    m_seek = env->GetMethodID(cls, "seek", "(JI)J");
+}
+```
+[REF 6] path=modules/videoio/misc/java/src/cpp/videoio_converters.cpp lines=3-5 cat=Code Defect note=`JNIEnv*` is thread-affine; storing it as a member and using it later from another thread is undefined and can crash. Prefer storing `JavaVM*` and attaching/detaching per call (or document/enforce same-thread usage).
+[REF 7] path=modules/videoio/misc/java/src/cpp/videoio_converters.cpp lines=6-8 cat=Code Defect note=Potential JNI local reference leak: `GetObjectClass(obj)` returns a local ref that should be `DeleteLocalRef(cls)` after `GetMethodID` calls. In long-running/native loops this can exhaust the local ref table.
+[REF 8] path=modules/videoio/misc/java/src/cpp/videoio_converters.cpp lines=7-7 cat=Code Defect note=**Missing error handling**: The code doesn't check if `GetMethodID` succeeds. If the Java class doesn't implement the required methods correctly, `m_read` or `m_seek` will be null, which could lead to crashes.
+
+**Suggested fix**: Add error checking:
+```cpp
+if (!m_read || !m_seek) {
+    // Handle error - throw exception or log error
+}
+```
+[REF 9] path=modules/videoio/misc/java/src/cpp/videoio_converters.cpp lines=19-19 cat=Code Defect note=**Missing JNI exception check**: After calling `NewByteArray`, you should check for JNI exceptions. If memory allocation fails, this could throw an OutOfMemoryError that needs to be handled.
+
+**Suggested fix**:
+```cpp
+jbyteArray jBuffer = env->NewByteArray(static_cast<jsize>(size));
+if (!jBuffer || env->ExceptionCheck()) {
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    return 0;
+}
+```
+[REF 10] path=modules/videoio/misc/java/src/cpp/videoio_converters.cpp lines=20-20 cat=Security Vulnerability note=Size truncation risk: casting `size` (long long) to `jsize` can overflow for large values, leading to negative/incorrect allocation and memory issues. Validate `size` <= std::numeric_limits<jsize>::max() before `NewByteArray` / `GetByteArrayRegion`.
+[REF 11] path=modules/videoio/misc/java/src/cpp/videoio_converters.cpp lines=37-37 cat=Maintainability and Readability note=Const correctness: The function only reads from the vector, so the parameter should be const reference to prevent unintended modifications and enable const correctness.
+
+```suggestion
+jobject vector_VideoCaptureAPIs_to_List(JNIEnv* env, const std::vector<cv::VideoCaptureAPIs>& vs)
+```
+[REF 12] path=modules/videoio/misc/java/src/cpp/videoio_converters.hpp lines=12-12 cat=Code Defect note=Storing a thread-specific `JNIEnv*` in `JavaStreamReader` risks undefined behavior when accessed from non-creation threads. Replace with `JavaVM*` storage and use `GetEnv`/`AttachCurrentThread` for thread-safe JNI access.
+[REF 13] path=modules/videoio/misc/java/src/cpp/videoio_converters.hpp lines=23-23 cat=Maintainability and Readability note=Header completeness: this header uses `std::vector` in the declaration but doesn’t include `<vector>`. Relying on transitive includes is fragile; include `<vector>` here or forward declare with `namespace std { template<class T, class Allocator> class vector; }` (including `<vector>` is preferred).
+
+```suggestion
+#include <vector>
+
+jobject vector_VideoCaptureAPIs_to_List(JNIEnv* env, std::vector<cv::VideoCaptureAPIs>& vs);
+```
+[REF 14] path=modules/python/src2/cv2_convert.hpp lines=187-189 cat=Code Defect note=The type trait condition '!std::is_same<long long, int64>::value' may not work correctly since 'int64' is not a standard type. Consider using 'std::int64_t' instead if that's what's intended.
+
+[REF 15] path=modules/python/src2/hdr_parser.py lines=193-194 cat=Code Defect note=Logic issue: when parsing primitives like `unsigned int`, `arg_type` already contains `"unsigned"` from the previous iteration (since the default `else` appended it). This new branch then appends `" int"` but the loop will later hit the default `else` again for `w == "int"` and append `"int"` a second time, producing `"unsigned intint"` (or `"unsigned int int"` depending on spacing). Same risk for `long long`, etc. Fix by making this branch *consume* the token (e.g., `continue`) and/or preventing the default appending when this branch fires, and also consider basing the condition on `arg_type` (e.g., `arg_type in qualifiers`) rather than `prev_w` alone.
+[REF 16] path=modules/videoio/include/opencv2/videoio.hpp lines=730-730 cat=Code Defect note=The `read` method uses `char* buffer` as an output buffer. I noticed you added `CV_WRAP`. While Java bindings are explicitly handled in `gen_dict.json` (mapping to `byte[]`), please ensure Python bindings are also correct. Standard Python bindings usually map `char*` to input string, which would be incorrect here (as strings are immutable and this is an output buffer). You might need a custom converter or manual mapping for Python if this method is intended to be used from Python.
+
+[REF 17] path=modules/videoio/include/opencv2/videoio.hpp lines=739-739 cat=Code Defect note=Adding `CV_WRAP` to pure virtual methods exposes them to OpenCV’s language bindings. Please verify this is intended and safe for all generators:
+- Wrapping methods with a raw `char*` buffer parameter can be problematic for Java/Python (ownership, buffer length, mutability) and may require `CV_OUT`/`CV_INOUT`, `uchar*`, or special handling.
+- For abstract interfaces, wrappers typically cannot instantiate/override from target languages unless there is explicit director/proxy support; otherwise this may generate unusable APIs or generator errors.
+- Ensure this change doesn’t break binary compatibility expectations for existing bindings (added methods in wrappers / signature mapping). Consider adding/adjusting binding tests (e.g., Java/Python) if the intent is to make `IStreamReader` overridable/usable from bindings.
+[REF 18] path=modules/videoio/misc/java/filelist_common lines=1-1 cat=Code Defect note=This filelist entry adds only the header path. Please double-check how `filelist_common` is consumed (CMake/packaging): (1) whether paths are expected to be relative to `modules/videoio` or `modules/videoio/misc/java` (the current `misc/java/...` prefix may be wrong if the base is already `misc/java`), and (2) whether the corresponding implementation file (`misc/java/src/cpp/videoio_converters.cpp`) also needs to be listed for compilation/installation. If this list is used for Java wrapper sources, omitting the .cpp could cause build/link issues depending on the build scripts.
+[REF 19] path=modules/videoio/misc/java/gen_dict.json lines=2-2 cat=Maintainability and Readability note=Potential typo / inconsistent naming: key `func_arg_fix` differs from more common `func_args_fix`/`func_arg_fixes` style. If the generator expects an exact key name, verify this matches the consumer code to avoid the section being ignored.
+[REF 20] path=modules/videoio/misc/java/src/cpp/videoio_converters.cpp lines=43-44 cat=Code Defect note=Potential local reference leak in `vector_VideoCaptureAPIs_to_List`: `FindClass` returns a local ref; since `jInteger` is declared `static jclass` it should be promoted to a global ref (and local deleted), or re-fetched each call without `static`. As-is, the static will hold a local ref that becomes invalid across calls/threads.
+[REF 21] path=modules/videoio/misc/java/src/cpp/videoio_converters.hpp lines=14-15 cat=Maintainability and Readability note=The member functions `read` and `seek` do not modify any member variables, so they should be marked as `const` to properly express their const-correctness and allow them to be called on const instances of the class.
+
+```suggestion
+    long long read(char* buffer, long long size) const CV_OVERRIDE;
+    long long seek(long long offset, int way) const CV_OVERRIDE;
+```
+
+=== CANDIDATE FINDINGS (8) ===
+[FINDING 0] path=modules/videoio/misc/java/src/cpp/videoio_converters.hpp lines=18-18 cat=Code Defect comment=The adapter retains the creating thread's JNIEnv and reuses it in read, seek, and destruction. JNIEnv is thread-local: opening a capture on one Java thread and reading or releasing it on another can cause a JVM abort. Retain the JavaVM instead and obtain the current thread's JNIEnv when making JNI calls.
+[FINDING 1] path=modules/videoio/misc/java/src/cpp/videoio_converters.cpp lines=43-49 cat=Code Defect comment=FindClass returns a local reference, but jInteger is stored in a static variable. After the first native call returns, that reference is invalid, so a subsequent conversion of a nonempty backend list passes a stale class reference to NewObject. Use a global reference for the cached class or look up the class per call.
+[FINDING 2] path=modules/videoio/misc/java/src/cpp/videoio_converters.cpp lines=23-24 cat=Code Defect comment=If the Java read callback throws, CallLongMethod leaves a pending exception, but the adapter still calls GetByteArrayRegion. JNI does not permit that call with an exception pending, and CheckJNI can abort the VM. Check for the exception immediately after the callback and stop the read without copying.
+[FINDING 3] path=modules/videoio/misc/java/src/cpp/videoio_converters.cpp lines=20-26 cat=Code Defect comment=The requested size is narrowed to jsize for allocation but passed to Java at its original 64-bit value, so an out-of-range request can give the callback an array smaller than the size it was told to read. The adapter also copies the full requested size on a short read and returns the callback's count unchecked. Bound the request to the JNI array length range, validate the returned count, and copy only the bytes actually read.
+[FINDING 4] path=modules/java/generator/gen_java.py lines=93-98 cat=Code Defect comment=The byte-array conversion acquires elements with GetByteArrayElements but supplies no matching ReleaseByteArrayElements. This can leave the array pinned or leak a temporary copy. When JNI returns a copy, bytes written by native read also won't reach the caller's Java array without a release that copies them back.
+[FINDING 5] path=modules/videoio/misc/java/test/VideoCaptureTest.java lines=34-38 cat=Code Defect comment=Requiring OPENCV_TEST_DATA_PATH in setUp makes every test in this class fail when the variable is unset, including tests that do not use the AVI fixture. It also prevents the stream test from reaching its backend availability check. Move the fixture lookup into testConstructorStream after that check.
+[FINDING 6] path=modules/videoio/misc/java/test/VideoCaptureTest.java lines=119-125 cat=Code Defect comment=The test reader handles only an absolute seek. For relative or end-based seeks it returns the current position without moving, so a backend can receive an apparently successful result for a seek that never happened. This makes the test depend on which seek origins the selected backend uses.
+[FINDING 7] path=modules/videoio/misc/java/test/VideoCaptureTest.java lines=100-100 cat=Code Defect comment=The test opens a RandomAccessFile but never closes it, including when an assertion fails. Close it deterministically after releasing the capture that uses it.
+
+Return ONLY the JSON object with semantic matches.

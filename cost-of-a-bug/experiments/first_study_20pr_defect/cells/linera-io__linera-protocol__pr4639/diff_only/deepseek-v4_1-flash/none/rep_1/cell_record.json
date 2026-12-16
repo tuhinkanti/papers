@@ -1,0 +1,41 @@
+{
+  "context": "diff_only",
+  "cost_usd_reported": 0.0004863,
+  "effort": "none",
+  "elapsed_seconds": 5.598,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "The loop advances the offset only by the number of entries returned, assuming the returned received-log entries form a contiguous range starting at the requested offset and that offsets are dense indices into the log. If the server returns fewer entries than requested in the middle of the log (e.g., due to filtering or a sparse/missing index between `start` and `end`), `offset += received_entries` resynchronizes incorrectly: the next request will restart at a wrong position, causing entries to be skipped or duplicated. The termination check `received_entries < CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES` also conflates 'short page because range was clamped by log length/count' with 'short page due to a non-contiguous read', and since `chain.received_log.read(start..end).await?` can return fewer entries than `end - start`, the client can stop paginating prematurely and lose received certificates. The pagination should advance the offset to `start + read_count` based on the actual read range/returned boundary and only terminate when the end of the log is reached (e.g., via an explicit marker such as total count or a `has_more` flag), not on the returned length vs. the constant.",
+      "end_line": 860,
+      "path": "linera-core/src/client/mod.rs",
+      "severity": "high",
+      "side": "right",
+      "start_line": 843
+    },
+    {
+      "category": "Performance",
+      "comment": "`chain.received_log.count()` is called on every chain-info query that requests the received log. If `count()` is an O(n) or storage-backed operation (not a cached length), this adds a potentially expensive or extra I/O operation per query. Combined with the client's unbounded pagination loop (one query per page), fetching a large received log now performs an extra `count()` per page. Consider using `read(start..).await` and truncating to `CHAIN_INFO_MAX_RECEIVED_LOG_ENTRIES`, which achieves the bound without a separate count and avoids the potential extra I/O.",
+      "end_line": 1420,
+      "path": "linera-core/src/chain_worker/state.rs",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 1415
+    }
+  ],
+  "input_tokens": 1246,
+  "instance_id": "linera-io__linera-protocol#pr4639",
+  "language": "Rust",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 2,
+  "output_tokens": 499,
+  "pack_sha256": "5e212d971d1211371c83489fe55605804bcf55424c16612767de590369bcd487",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-11-30T04:50:28.917736Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

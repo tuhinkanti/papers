@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "player/command.c",
+   "start_line": 7727,
+   "end_line": 7947,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "mp_option_run_callbacks iterates directly over mpctx->option_callbacks with `for (int i = 0; i < mpctx->num_option_callbacks; i++)` and only resets `mpctx->num_option_callbacks = 0` after the loop ends. If any callback handler invoked inside the loop (such as `run_command_opts(mpctx)` for `&opts->input_commands` or subsystem reinitialization) triggers `mp_option_change_callback` for an option matching an entry at index `<= i`, the coalescing loop in `mp_option_change_callback` shifts subsequent entries left by one (`mpctx->option_callbacks[k] = mpctx->option_callbacks[k + 1]`) and writes the new entry at the end. That moves the unprocessed entry originally at `i + 1` into index `i`, causing the `for` loop to skip it on `i++` and permanently drop it when `mpctx->num_option_callbacks = 0` runs."
+  },
+  {
+   "path": "player/command.c",
+   "start_line": 7708,
+   "end_line": 7719,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The coalescing loop in `mp_option_change_callback` sets `drop = true` whenever `flags && flags == mpctx->option_callbacks[i].flags`, shifting out the earlier entry and overwriting the tail entry's `.co` with the new `co`. However, `mp_option_run_callbacks` dispatches not only on `flags`, but also on `opt_ptr` (`co ? co->data : NULL`) for specific options (such as `&opts->pause`, `&opts->vf_settings`, `&opts->af_settings`, `&opts->playback_speed`, `&opts->vo->fullscreen`, and `&opts->stream_id[order][type]`). If two distinct options (`co->data` differs) share the same non-zero `flags` and are updated before `mp_option_run_callbacks` runs, the first option's `co` pointer is discarded and its `opt_ptr`-specific handler will never execute."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 24516,
+ "output_tokens": 44416
+}

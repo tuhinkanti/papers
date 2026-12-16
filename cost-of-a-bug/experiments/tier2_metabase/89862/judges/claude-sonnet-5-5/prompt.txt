@@ -1,0 +1,210 @@
+{"c90c7639d067cab46": {"path": "src/metabase/transforms/db.clj", "start_line": 635, "end_line": 638, "side": "right", "category": "Code Defect", "severity": "medium", "comment": "This reset can race with an in-flight transform run: the run may save its checkpoint after this update, restoring the old checkpoint after the workspace schema changes. A later run would then resume from that checkpoint instead of reading the full source, defeating the reset. Coordinate the reset with active runs or ensure a run cannot persist a checkpoint based on the old target schema."}}
+
+Pinned diff
+diff --git a/.clj-kondo/config/modules/config.edn b/.clj-kondo/config/modules/config.edn
+index f82fdcb7ec35..c133078fa900 100644
+--- a/.clj-kondo/config/modules/config.edn
++++ b/.clj-kondo/config/modules/config.edn
+@@ -5297,6 +5297,7 @@
+            server
+            settings
+            sql-tools
++           transforms
+            util
+            warehouses
+            warehouses.secrets
+diff --git a/enterprise/backend/src/metabase_enterprise/workspaces/core.clj b/enterprise/backend/src/metabase_enterprise/workspaces/core.clj
+index dfb920ebf47d..236a409b4bf1 100644
+--- a/enterprise/backend/src/metabase_enterprise/workspaces/core.clj
++++ b/enterprise/backend/src/metabase_enterprise/workspaces/core.clj
+@@ -83,6 +83,7 @@
+    [metabase.lib.schema.id :as lib.schema.id]
+    [metabase.premium-features.core :refer [defenterprise]]
+    [metabase.settings.core :as setting]
++   [metabase.transforms.core :as transforms]
+    [metabase.util :as u]
+    [metabase.util.i18n :refer [tru]]
+    [metabase.util.log :as log]
+@@ -202,7 +203,8 @@
+   "Make this instance a workspace: set each database's `database-workspace-schema` from
+    `schemas`, a map of database id to schema, then turn `workspaces-enabled` on. Clears
+    the schema of every database not in `schemas`. A database whose schema changes, or is
+-   cleared because it is not in `schemas`, loses its remap rows. The writes run in one
++   cleared because it is not in `schemas`, loses its remap rows and the checkpoints of the
++   incremental transforms that write to it. The writes run in one
+    transaction, and the flag is written last. If the flag write throws, no schema is
+    stored. Other nodes see the flag only after the commit, so they see every schema no
+    later than the flag. On this node, other threads see the flag before the commit.
+@@ -224,7 +226,9 @@
+           (database/update-databases! (mapv #(workspace-schema-row % (get schemas (:id %))) changed) {:databases changed})
+           ;; Rows pointing at the old schema would keep redirecting reads there.
+           (when (seq changed)
+-            (table-remapping/delete-table-remappings-of-databases! (mapv :id changed))))
++            (table-remapping/delete-table-remappings-of-databases! (mapv :id changed))
++            ;; Their targets are gone, so a run from the checkpoint would write only the rows after it.
++            (transforms/forget-checkpoints! (mapv :id changed))))
+         (ws.settings/workspaces-enabled! true)))
+     (catch Throwable e
+       ;; The setter puts the flag in this process's settings cache before the commit, and a rollback does not
+@@ -234,10 +238,10 @@
+   nil)
+ 
+ (defn delete-stale-table-remappings!
+-  "Delete, in one statement, the remap rows of each Database of `changes`, `{:previous-object :object}` maps of its
+-  row before and after a write, whose `database-workspace-schema` the write changed from one it had. Those rows point
+-  at the old schema and would keep redirecting reads there. A database that had no schema has no rows of its own, and
+-  keeps the ones an upgrade carried over."
++  "Delete the remap rows of each Database of `changes`, `{:previous-object :object}` maps of its row before and after a
++  write, whose `database-workspace-schema` the write changed from one it had, and forget the checkpoints of the
++  incremental transforms that write to it. Those rows point at the old schema and would keep redirecting reads there.
++  A database that had no schema has no rows of its own, and keeps the ones an upgrade carried over."
+   [changes]
+   (when-let [database-ids (not-empty (into []
+                                            (comp (filter (fn [{:keys [previous-object object]}]
+@@ -246,7 +250,8 @@
+                                                                       (database-workspace-schema object)))))
+                                                  (map (comp :id :object)))
+                                            changes))]
+-    (table-remapping/delete-table-remappings-of-databases! database-ids))
++    (table-remapping/delete-table-remappings-of-databases! database-ids)
++    (transforms/forget-checkpoints! database-ids))
+   nil)
+ 
+ (defn clear-instance-workspace!
+diff --git a/enterprise/backend/test/metabase_enterprise/workspaces/settings_test.clj b/enterprise/backend/test/metabase_enterprise/workspaces/settings_test.clj
+index 4d8a672d4ac4..49a9860b1c0f 100644
+--- a/enterprise/backend/test/metabase_enterprise/workspaces/settings_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/workspaces/settings_test.clj
+@@ -12,6 +12,7 @@
+    [metabase.test.fixtures :as fixtures]
+    [metabase.transforms.execute :as transforms.execute]
+    [metabase.transforms.interface :as transforms.i]
++   [metabase.util :as u]
+    [metabase.util.encryption :as encryption]
+    [toucan2.core :as t2]))
+ 
+@@ -138,6 +139,71 @@
+                                     {:settings {:database-workspace-schema "ws_new"}})
+               (is (zero? (t2/count :model/TableRemapping :database_id db-id))))))))))
+ 
++(defn- checkpoint [transform-id]
++  (t2/select-one-fn :last_checkpoint_value :model/Transform :id transform-id))
++
++(defn- with-checkpointed-transform!
++  "Call `f` with the id of a Transform whose target is in `db-id` and whose checkpoint is \"9\"."
++  [db-id f]
++  (mt/with-temp [:model/Transform {transform-id :id} {:target {:type     "table"
++                                                               :name     (str "t_" (u/generate-nano-id))
++                                                               :database db-id}}]
++    ;; on the table: a plain insert derives no `target_db_id`, and a run saves the checkpoint this way
++    (t2/update! (t2/table-name :model/Transform) :id transform-id {:target_db_id db-id :last_checkpoint_value "9"})
++    (f transform-id)))
++
++(deftest another-schema-forgets-the-checkpoints-test
++  (testing "a database whose workspace schema changes, or is cleared, forgets the checkpoints of its transforms"
++    (mt/with-temp [:model/Database {db-a :id} {:engine :postgres}
++                   :model/Database {db-b :id} {:engine :postgres}]
++      (ws/set-instance-workspace! {db-a "ws_a" db-b "ws_b"})
++      (with-checkpointed-transform!
++        db-a
++        (fn [transform-a]
++          (with-checkpointed-transform!
++            db-b
++            (fn [transform-b]
++              (testing "the same schema keeps them"
++                (ws/set-instance-workspace! {db-a "ws_a" db-b "ws_b"})
++                (is (= ["9" "9"] [(checkpoint transform-a) (checkpoint transform-b)])))
++              (testing "another schema forgets only the checkpoints of its own database"
++                (ws/set-instance-workspace! {db-a "ws_a2" db-b "ws_b"})
++                (is (= [nil "9"] [(checkpoint transform-a) (checkpoint transform-b)])))
++              (testing "no schema forgets them too"
++                (ws/set-instance-workspace! {db-a "ws_a2"})
++                (is (nil? (checkpoint transform-b)))))))))))
++
++(deftest turning-the-workspace-off-and-on-with-another-schema-forgets-the-checkpoints-test
++  (mt/with-temp [:model/Database {db-id :id} {:engine :postgres}]
++    (ws/set-instance-workspace! {db-id "ws_old"})
++    (with-checkpointed-transform!
++      db-id
++      (fn [transform-id]
++        (ws/clear-instance-workspace!)
++        (ws/set-instance-workspace! {db-id "ws_old"})
++        (is (= "9" (checkpoint transform-id)) "the same schema again keeps it")
++        (ws/clear-instance-workspace!)
++        (ws/set-instance-workspace! {db-id "ws_new"})
++        (is (nil? (checkpoint transform-id)))))))
++
++(deftest put-database-schema-change-forgets-the-checkpoints-test
++  (testing "PUT /api/database/:id changing database-workspace-schema forgets the checkpoints of its transforms"
++    (mt/with-premium-features #{:workspaces}
++      (mt/with-temp [:model/Database {db-id :id} {:engine :h2 :details (:details (mt/db))}]
++        (workspaces.tu/with-workspace-db! db-id "ws_old"
++          (fn []
++            (with-checkpointed-transform!
++              db-id
++              (fn [transform-id]
++                (testing "unchanged schema, after trimming, keeps it"
++                  (mt/user-http-request :crowberto :put 200 (str "database/" db-id)
++                                        {:settings {:database-workspace-schema " ws_old "}})
++                  (is (= "9" (checkpoint transform-id))))
++                (testing "changed schema forgets it"
++                  (mt/user-http-request :crowberto :put 200 (str "database/" db-id)
++                                        {:settings {:database-workspace-schema "ws_new"}})
++                  (is (nil? (checkpoint transform-id))))))))))))
++
+ (deftest put-database-refuses-non-string-workspace-schema-test
+   (testing "PUT /api/database/:id refuses a non-string database-workspace-schema"
+     (mt/with-premium-features #{:workspaces}
+diff --git a/src/metabase/transforms/core.clj b/src/metabase/transforms/core.clj
+index 79109cbf84a8..65ff2ffa204e 100644
+--- a/src/metabase/transforms/core.clj
++++ b/src/metabase/transforms/core.clj
+@@ -36,7 +36,8 @@
+   transform-source-database
+   transform-source-type]
+  [metabase.transforms.models.transform
+-  assoc-permissions]
++  assoc-permissions
++  forget-checkpoints!]
+  [metabase.transforms.util
+   add-source-readable
+   is-temp-transform-table?]
+diff --git a/src/metabase/transforms/db.clj b/src/metabase/transforms/db.clj
+index 1bcd13a18dcb..3953168a8a19 100644
+--- a/src/metabase/transforms/db.clj
++++ b/src/metabase/transforms/db.clj
+@@ -627,6 +627,16 @@
+              0
+              (u/group-by val key id->dependencies-json)))
+ 
++(mu/defn forget-checkpoints-of-target-databases!
++  "Clear the last checkpoint value of every Transform whose target is in one of the Databases with `database-ids`, with
++  statements against their table that publish no event. Returns the number updated."
++  [database-ids :- [:sequential ::lib.schema.id/database]]
++  (mdb/sum-batched mdb/update-partition-size
++                   #(t2/update! (t2/table-name :model/Transform)
++                                {:target_db_id [:in %], :last_checkpoint_value [:not= nil]}
++                                {:last_checkpoint_value nil})
++                   database-ids))
++
+ (mu/defn cancel-active-runs!
+   "Mark the active TransformRuns among `run-ids` canceled because the user asked but the run could not be stopped."
+   [run-ids :- [:sequential ms/PositiveInt]]
+diff --git a/src/metabase/transforms/models/transform.clj b/src/metabase/transforms/models/transform.clj
+index 6d1e30c5e888..a5bef1d1f288 100644
+--- a/src/metabase/transforms/models/transform.clj
++++ b/src/metabase/transforms/models/transform.clj
+@@ -753,6 +753,13 @@
+   [id->dependencies-json :- [:map-of ::lib.schema.id/transform :string]]
+   (transforms.db/set-table-dependencies! id->dependencies-json))
+ 
++(mu/defn forget-checkpoints! :- :int
++  "Make the next run of every incremental Transform whose target is in one of the Databases with `database-ids` read its
++  whole source and write its target anew. For when the targets are gone, so that a run from the checkpoint would write
++  only the rows after it. Publishes no event: the checkpoint is a state of the runs, not a part of the definition."
++  [database-ids :- [:sequential ::lib.schema.id/database]]
++  (transforms.db/forget-checkpoints-of-target-databases! database-ids))
++
+ (defmethod database/delete-for-databases! :model/Transform
+   [_model databases]
+   (delete-transforms! (transforms.db/transform-ids-for-source-databases (mapv :id databases))))

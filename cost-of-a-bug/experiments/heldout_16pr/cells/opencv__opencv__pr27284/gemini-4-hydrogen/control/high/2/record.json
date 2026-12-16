@@ -1,0 +1,77 @@
+{
+ "context": "control",
+ "effort": "high",
+ "model": "gemini-4-hydrogen",
+ "pr": "opencv__opencv#pr27284",
+ "rep": 2,
+ "status": "DELIVERED",
+ "reported_model": "gemini-4-hydrogen-high",
+ "steps": [
+  "agent_response",
+  "user_input"
+ ],
+ "num_turns": 1,
+ "advertised_tools": 60,
+ "text": "{\"findings\": [{\"path\": \"modules/videoio/misc/java/src/cpp/videoio_converters.cpp\", \"start_line\": 1, \"end_line\": 34, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"JavaStreamReader stores the constructor's JNIEnv* pointer in `env` and reuses it in `~JavaStreamReader()`, `read()`, and `seek()`. In JNI, `JNIEnv*` is thread-local and only valid on the thread that obtained it; if `read()`, `seek()`, or destruction of the `Ptr<IStreamReader>` occurs on a different thread (such as a video decoding thread or Java GC/finalizer thread), using the cached `JNIEnv*` causes undefined behavior or crashes. Store a `JavaVM*` via `GetJavaVM` and obtain/attach the current thread's `JNIEnv*` instead.\"}, {\"path\": \"modules/videoio/misc/java/src/cpp/videoio_converters.cpp\", \"start_line\": 16, \"end_line\": 27, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"In `JavaStreamReader::read`, `size` (`long long`) is cast via `static_cast<jsize>(size)` without validating `size >= 0` or `size <= INT_MAX`, which can overflow/truncate when allocating `jBuffer` while passing the full `size` to Java `read`. Furthermore, `GetByteArrayRegion` is called without checking `env->ExceptionCheck()` after `CallLongMethod` (illegal JNI call if Java throws) and unconditionally copies `static_cast<jsize>(size)` bytes instead of validating `res` and copying only the bytes actually read.\"}, {\"path\": \"modules/videoio/misc/java/src/cpp/videoio_converters.cpp\", \"start_line\": 42, \"end_line\": 49, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"`static jclass jInteger = env->FindClass(\\\"java/lang/Integer\\\");` caches a JNI local reference in a `static` variable. Once the first native call returns, that local reference becomes invalid, so subsequent calls to `vector_VideoCaptureAPIs_to_List` pass a dangling reference to `env->NewObject(jInteger, ...)`, causing undefined behavior or a CheckJNI crash. Store a `NewGlobalRef` or look up the class per call. Additionally, `vs.size()` (`size_t`) is passed directly to the variadic `env->NewObject(juArrayList, m_create, vs.size())` instead of being cast to `jint`.\"}, {\"path\": \"modules/videoio/misc/java/gen_dict.json\", \"start_line\": 6, \"end_line\": 13, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"The `Ptr_IStreamReader` mapping hardcodes the argument name `source` in `jni_var` (`\\\"auto n_%(n)s = makePtr<JavaStreamReader>(env, source)\\\"`) instead of using `%(n)s`. Any wrapped function or constructor taking a `Ptr<IStreamReader>` parameter with a different name will fail to compile.\"}, {\"path\": \"modules/java/generator/gen_java.py\", \"start_line\": 93, \"end_line\": 99, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"The `\\\"byte[]\\\"` type dictionary entry obtains a `char*` via `env->GetByteArrayElements(%(n)s, NULL)` in `jni_var` with no corresponding `ReleaseByteArrayElements` call to release or commit the array. If the JVM returns a copy of the array, writes made to the `char*` buffer in C++ will not be copied back to the Java `byte[]`, and the pinned/copied array elements will leak.\"}]}\n",
+ "input_tokens": 20581,
+ "reasoning_tokens": 6628,
+ "output_tokens": 7533,
+ "usage_raw": {
+  "input_tokens": 20581,
+  "output_tokens": 7533,
+  "thinking_tokens": 6628,
+  "cache_read_tokens": 0,
+  "total_tokens": 28114
+ },
+ "reason": null,
+ "findings": [
+  {
+   "path": "modules/videoio/misc/java/src/cpp/videoio_converters.cpp",
+   "start_line": 1,
+   "end_line": 34,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "JavaStreamReader stores the constructor's JNIEnv* pointer in `env` and reuses it in `~JavaStreamReader()`, `read()`, and `seek()`. In JNI, `JNIEnv*` is thread-local and only valid on the thread that obtained it; if `read()`, `seek()`, or destruction of the `Ptr<IStreamReader>` occurs on a different thread (such as a video decoding thread or Java GC/finalizer thread), using the cached `JNIEnv*` causes undefined behavior or crashes. Store a `JavaVM*` via `GetJavaVM` and obtain/attach the current thread's `JNIEnv*` instead."
+  },
+  {
+   "path": "modules/videoio/misc/java/src/cpp/videoio_converters.cpp",
+   "start_line": 16,
+   "end_line": 27,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "In `JavaStreamReader::read`, `size` (`long long`) is cast via `static_cast<jsize>(size)` without validating `size >= 0` or `size <= INT_MAX`, which can overflow/truncate when allocating `jBuffer` while passing the full `size` to Java `read`. Furthermore, `GetByteArrayRegion` is called without checking `env->ExceptionCheck()` after `CallLongMethod` (illegal JNI call if Java throws) and unconditionally copies `static_cast<jsize>(size)` bytes instead of validating `res` and copying only the bytes actually read."
+  },
+  {
+   "path": "modules/videoio/misc/java/src/cpp/videoio_converters.cpp",
+   "start_line": 42,
+   "end_line": 49,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "`static jclass jInteger = env->FindClass(\"java/lang/Integer\");` caches a JNI local reference in a `static` variable. Once the first native call returns, that local reference becomes invalid, so subsequent calls to `vector_VideoCaptureAPIs_to_List` pass a dangling reference to `env->NewObject(jInteger, ...)`, causing undefined behavior or a CheckJNI crash. Store a `NewGlobalRef` or look up the class per call. Additionally, `vs.size()` (`size_t`) is passed directly to the variadic `env->NewObject(juArrayList, m_create, vs.size())` instead of being cast to `jint`."
+  },
+  {
+   "path": "modules/videoio/misc/java/gen_dict.json",
+   "start_line": 6,
+   "end_line": 13,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The `Ptr_IStreamReader` mapping hardcodes the argument name `source` in `jni_var` (`\"auto n_%(n)s = makePtr<JavaStreamReader>(env, source)\"`) instead of using `%(n)s`. Any wrapped function or constructor taking a `Ptr<IStreamReader>` parameter with a different name will fail to compile."
+  },
+  {
+   "path": "modules/java/generator/gen_java.py",
+   "start_line": 93,
+   "end_line": 99,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The `\"byte[]\"` type dictionary entry obtains a `char*` via `env->GetByteArrayElements(%(n)s, NULL)` in `jni_var` with no corresponding `ReleaseByteArrayElements` call to release or commit the array. If the JVM returns a copy of the array, writes made to the `char*` buffer in C++ will not be copied back to the Java `byte[]`, and the pinned/copied array elements will leak."
+  }
+ ],
+ "parse_error": null,
+ "wall_seconds": 43.263397216796875,
+ "packet_sha256": "2ad46fc60b78f966d1cd59632eeadac9ad3be6f5f8d4648b2dc6e6e16a0acccf"
+}

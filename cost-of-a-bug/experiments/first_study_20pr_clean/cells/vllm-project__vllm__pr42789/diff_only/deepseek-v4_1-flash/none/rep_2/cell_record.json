@@ -1,0 +1,113 @@
+{
+  "context": "diff_only",
+  "cost_usd_reported": 0.0069396,
+  "effort": "none",
+  "elapsed_seconds": 19.803,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "The constructed QuantKey uses a hard-coded ScaleDesc with scale dtype float32 for channel-wise and bfloat16 for group-wise, but the QuantKey has no notion of the actual group_size except via GroupShape. For group_size values other than 32/64/128 (e.g. 256, or other CompressedTensors configs), the constructed weight_key will not match any of the kInt4W4A8StaticGroup{32,64,128}Sym or the generic kInt4W4A8StaticGroupSym keys (since the generic key uses GroupShape(1,-1), not (1,group_size)). As a result, select_w4a8_int8_moe_backend will fail _supports_quant_scheme for valid but non-listed group sizes, which is a functional regression from the previous implementation that handled arbitrary group_size. Additionally, channel-wise uses GroupShape(-1,1) and float32 while the generic key uses bfloat16, so even the generic key is unreachable. The mapping from QuantizationArgs to QuantKey should be canonical or the support check should be relaxed to size-agnostic matching.",
+      "end_line": 110,
+      "path": "vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a8_int8.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 95
+    },
+    {
+      "category": "Code Defect",
+      "comment": "convert_to_w4a8_int8_moe_format always returns an empty `torch.empty(0)` for w13_weight_scale, w2_weight_scale, w13_bias, and w2_bias. The compressed-tensors method then unconditionally does replace_parameter(layer, \"w13_weight_scale\", torch.nn.Parameter(w13_weight_scale, ...)) etc., meaning scales and biases on the layer are replaced by empty tensors regardless of has_bias. If any downstream code (e.g. get_fused_moe_quant_config using block_shape, or shared-expert/quant logic) expects non-empty scales, or if a bias was present, this silently drops the bias data instead of preserving it. The prior code freed them to empty explicitly but only conditionally for bias; this refactor changes the scale replacement to empty unconditionally, which may break later consumers of layer.w13_weight_scale. The function's return tuple contract (returning empties as placeholders) is also surprising and error-prone.",
+      "end_line": 260,
+      "path": "vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a8_int8.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 225
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Both bias replacements use `if self.has_bias:` and replace w13_bias with `w13_bias` returned from convert_to_w4a8_int8_moe_format, but that function returns an empty tensor for the bias (the `empty` placeholder). So even when a model actually has bias (self.has_bias True), the layer's w13_bias/w2_bias parameters end up as empty tensors, losing the actual bias values. The packed weights embed the bias via _dyn_quant_pack_4bit_weight, so this may be acceptable at runtime, but the previous code also handled has_w13_bias vs has_w2_bias independently while this now uses one combined flag, which is a subtle behavior change if only one bias is defined.",
+      "end_line": 256,
+      "path": "vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a8_int8.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 246
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The apply() derives group_size from quant_config.block_shape[1] and falls back to is_per_act_token. But make_w4a8_int8_moe_quant_config is passed block_shape=(-1,1) for channel-wise, so block_shape[1] == 1 and is_per_act_token may not be true, leading to group_size=1 instead of -1 for the channel-wise case. That would make the kernel use group_num=1 semantics rather than channel-wise (group_size=-1), which is a functional bug in the channel-wise path. The check should explicitly detect block_shape == (-1, 1) (or channel scale) and set group_size=-1.",
+      "end_line": 200,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 175
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The docstring says the function returns (w13_packed, w2_packed) but it actually returns a 6-tuple where the scales and biases are empty placeholder tensors. Callers therefore cannot rely on the documented contract, and packing is silently returning empty tensors for scales/biases that are then written back into parameters. This is confusing and error-prone; the extra returns should be removed or clearly documented as placeholders (or better, return None).",
+      "end_line": 275,
+      "path": "vllm/model_executor/layers/fused_moe/oracle/w4a8_int8.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 245
+    },
+    {
+      "category": "Code Defect",
+      "comment": "pack_int4_weights_for_kleidi performs an in-place `int4_as_int8.add(8)` on the caller's tensor. In the previous inline implementation this was also done, but since the caller previously operated on layer weights just before packing and then freed them, it was fine. Now this oracle function is exposed as a reusable API; an in-place add corrupts the input (weight stays shifted by +8). It should use a non-in-place operation (`int4_as_int8 + 8`) to avoid mutating the input weight tensor.",
+      "end_line": 230,
+      "path": "vllm/model_executor/layers/fused_moe/oracle/w4a8_int8.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 195
+    },
+    {
+      "category": "Performance",
+      "comment": "The reference dequantization uses nested Python loops over every element of w13_ref/w2_ref for every expert (E * (2N*K + H*IN) iterations). With config (768, 2048, 16, 4, 64), that is 16 * (2*768*2048 + 2048*768) \u2248 75M Python-level iterations per test instance, across many parametrized combos/seeds. This will make the test extremely slow or time out in CI; it should be vectorized using broadcasting (e.g. int4.float() * scale.unsqueeze(-1)) instead of per-element loops.",
+      "end_line": 190,
+      "path": "tests/kernels/moe/test_cpu_int4_moe.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 160
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The test uses activation_kind=1 (SWIGLUOAI, SiLU(u)*g) but the reference `_silu_and_mul(x)` computes SiLU(x[..., :d]) * x[..., d:]. For activation kind 1 the order is SiLU(gate)*up versus SiLU(up)*gate depending on convention; the reference and kernel use of the gate/up ordering is not verified to match, and `select_experts` in the actual kernel path also differs from the reference's raw topk of softmax. In particular the kernel apply() applies renormalize based on routing method and select_experts semantics, while the test passes already-normalized topk_weights directly. This can produce mismatched reference vs kernel results without a clear failure cause. Consider deriving expected weights via the same select_experts helper or documenting the intended ordering.",
+      "end_line": 245,
+      "path": "tests/kernels/moe/test_cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 200
+    },
+    {
+      "category": "Code Defect",
+      "comment": "apply() calls self.moe_kernel.apply(...) with a signature that includes apply_router_weight_on_input, ep/global_num_experts, plus arguments such as `activation`, `expert_map`. This is the FusedMoEKernel.apply path for non-monolithic/decorator use. However, the PR previously only supported the monolithic path (apply_monolithic). If apply() is invoked, it likely takes a different argument ordering/semantics than expected by FusedMoEKernel.apply and may not handle the W4A8 prepacked weights; for example, the CPUExpertsInt4.expects_unquantized_inputs is True while the apply() method's topk_weights/topk_ids come from the router. Without verification the two paths diverge. Also apply_monolithic is asserted via `self.is_monolithic`, but the property `is_monolithic` was removed in this PR while still being referenced; if it is not inherited it will raise AttributeError.",
+      "end_line": 335,
+      "path": "vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a8_int8.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 290
+    },
+    {
+      "category": "Code Defect",
+      "comment": "apply_monolithic asserts `self.is_monolithic`, but this PR removed the `is_monolithic` property from this class (the diff shows `- @property - def is_monolithic`). Unless the base class provides it, this assert will fail with AttributeError at runtime rather than being a safe check. Use `self.moe_kernel is not None` or reintroduce the property.",
+      "end_line": 320,
+      "path": "vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a8_int8.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 305
+    }
+  ],
+  "input_tokens": 13920,
+  "instance_id": "vllm-project__vllm#pr42789",
+  "language": "Python",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 10,
+  "output_tokens": 2303,
+  "pack_sha256": "bf800b43d815296adb0b66066445a02be0ed921d12add0099155bd6347b07ec3",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-12-01T07:46:11.298399Z",
+  "replicate": 2,
+  "status": "DELIVERED"
+}

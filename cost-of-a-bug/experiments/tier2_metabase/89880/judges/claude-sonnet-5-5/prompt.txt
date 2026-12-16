@@ -1,0 +1,117 @@
+{"c65d0b56b9fb32cf8": {"path": "enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/utils.ts", "start_line": 68, "end_line": 68, "side": "right", "category": "Code Defect", "severity": "medium", "comment": "When sync is disabled, this now preselects read-only regardless of the saved sync type. If a user enables Git integration from this state without explicitly changing the radio selection, the form can submit read-only and replace the Library with the repository's content. The updated test only checks the selection, not this enable-and-save path; preserve the saved type or require an explicit choice before applying the destructive read-only setup."}}
+
+Pinned diff
+diff --git a/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/SettingsForm.unit.spec.tsx b/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/SettingsForm.unit.spec.tsx
+index 284aaea57535..1e4f94244af3 100644
+--- a/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/SettingsForm.unit.spec.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/SettingsForm.unit.spec.tsx
+@@ -250,6 +250,9 @@ describe("SettingsForm", () => {
+       await screen.findByLabelText("Repository URL"),
+       REPOSITORY_URL,
+     );
++    await userEvent.click(
++      screen.getByRole("radio", { name: /Use git-backed version control/ }),
++    );
+     await userEvent.click(screen.getByRole("button", { name: "Advanced" }));
+     expect(
+       await screen.findByRole("switch", { name: /Protect the main branch/ }),
+@@ -285,6 +288,9 @@ describe("SettingsForm", () => {
+       await screen.findByLabelText("Repository URL"),
+       REPOSITORY_URL,
+     );
++    await userEvent.click(
++      screen.getByRole("radio", { name: /Use git-backed version control/ }),
++    );
+     await userEvent.click(screen.getByRole("button", { name: "Advanced" }));
+     await userEvent.click(
+       await screen.findByRole("switch", { name: /Protect the main branch/ }),
+@@ -401,13 +407,11 @@ describe("SettingsForm", () => {
+     ).not.toBeInTheDocument();
+   });
+ 
+-  it("sets up read-write sync by default while sync is off, whatever type is saved", async () => {
+-    setup({ syncType: "read-only" });
++  it("preselects read-only sync while git integration is off, even when read-write is saved", async () => {
++    setup({ syncType: "read-write" });
+ 
+     expect(
+-      await screen.findByRole("radio", {
+-        name: /Use git-backed version control/,
+-      }),
++      await screen.findByRole("radio", { name: /Publish from Git/ }),
+     ).toBeChecked();
+   });
+ 
+@@ -438,25 +442,25 @@ describe("SettingsForm", () => {
+     expect(screen.queryByLabelText("Repository URL")).not.toBeInTheDocument();
+   });
+ 
+-  it("sets up read-write sync after switching back from read-only", async () => {
++  it("sets up read-only sync after switching back from read-write", async () => {
+     const { onSaved } = setup();
+ 
+     await userEvent.type(
+       await screen.findByLabelText("Repository URL"),
+       REPOSITORY_URL,
+     );
+-    await userEvent.click(screen.getByLabelText(/Publish from Git/));
+     await userEvent.click(
+       screen.getByLabelText(/Use git-backed version control/),
+     );
++    await userEvent.click(screen.getByLabelText(/Publish from Git/));
+     await userEvent.click(
+       screen.getByRole("button", { name: "Set up git integration" }),
+     );
+ 
+     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+     expect(await getSettingsRequestBody()).toMatchObject({
+-      "git-sync-type": "read-write",
+-      "git-sync-branch-read-only": false,
++      "git-sync-type": "read-only",
++      collections: null,
+     });
+   });
+ 
+@@ -510,9 +514,6 @@ describe("SettingsForm", () => {
+       await screen.findByLabelText("Repository URL"),
+       REPOSITORY_URL,
+     );
+-    await userEvent.click(
+-      screen.getByRole("radio", { name: /Publish from Git/ }),
+-    );
+     await userEvent.click(screen.getByRole("button", { name: "Advanced" }));
+ 
+     expect(
+diff --git a/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/SyncTypeRadioGroup/SyncTypeRadioGroup.tsx b/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/SyncTypeRadioGroup/SyncTypeRadioGroup.tsx
+index 8ea854c157f8..2e7ec3e20154 100644
+--- a/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/SyncTypeRadioGroup/SyncTypeRadioGroup.tsx
++++ b/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/SyncTypeRadioGroup/SyncTypeRadioGroup.tsx
+@@ -38,7 +38,7 @@ export function SyncTypeRadioGroup({
+         <Radio
+           value="read-write"
+           label={t`Use git-backed version control`}
+-          description={t`${applicationName} acts as a git client, allowing both pushing and pulling to the git repo.`}
++          description={t`${applicationName} acts as a git client: it can push changes to the git repo and pull changes from the repo.`}
+         />
+         {type === "read-only" && hasUnpushedChanges && (
+           <UnpushedChangesAlert>
+@@ -57,5 +57,5 @@ function getReadOnlyDescription(
+   if (hasNonDefaultWorktrees) {
+     return t`Delete the worktrees first: only git-backed version control can work in worktrees.`;
+   }
+-  return t`Content from your synced git repo will appear in ${applicationName}'s navigation, and won't be editable.`;
++  return t`Content from your synced git repo will appear in ${applicationName}'s navigation, and won't be editable. Setting this up replaces what's in your Library with the repo's content.`;
+ }
+diff --git a/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/utils.ts b/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/utils.ts
+index 065163340f31..dcd7ca631283 100644
+--- a/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/utils.ts
++++ b/enterprise/frontend/src/metabase-enterprise/remote_sync/components/SettingsForm/utils.ts
+@@ -65,7 +65,7 @@ function getInitialType(settings: EnterpriseSettings): RemoteSyncType {
+     .returnType<RemoteSyncType>()
+     .with({ mode: "folder" }, () => "read-only")
+     .with({ isEnabled: true }, () => settings["git-sync-type"] ?? "read-write")
+-    .otherwise(() => "read-write");
++    .otherwise(() => "read-only");
+ }
+ 
+ export function canChangeSyncedCollections(

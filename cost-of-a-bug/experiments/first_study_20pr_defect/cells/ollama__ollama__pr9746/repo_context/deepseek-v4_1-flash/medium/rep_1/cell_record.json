@@ -1,0 +1,77 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.0528018,
+  "effort": "medium",
+  "elapsed_seconds": 540.562,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "Errors from c.Chunked and r.chunksums are only reported through t.update and then the layer is skipped or the loop breaks. They are never returned to g.Wait, so Pull can proceed to c.Link and report success even when a layer was not downloaded. For example, a 500 or malformed response from the chunksums endpoint is traced but ignored.",
+      "end_line": 489,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 477
+    },
+    {
+      "category": "Code Defect",
+      "comment": "After the chunk downloads finish, Pull only waits for per-chunk errors and then links the manifest. It never verifies that the assembled blob has the expected total size and digest. checkWriter only validates individual chunks. If the chunksums response omits, overlaps, or returns no chunks, an incomplete or corrupt layer can be committed. The unused Chunker.digest and Chunker.size fields suggest the final whole-blob verification is missing.",
+      "end_line": 553,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 542
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Chunked opens an existing wrong-sized blob with O_CREATE|O_WRONLY but no O_TRUNC, and failed chunk writes leave partial data behind. Because chunks are written at independent offsets, a later chunk can extend the file to the full expected size even when an earlier chunk failed. Pull's exists check only compares size, so the next pull can treat this corrupt full-size file as cached and skip downloading it. Truncate/reset the file before writing and remove or truncate it on failure.",
+      "end_line": 36,
+      "path": "server/internal/cache/blob/chunked.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 26
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Close blindly dereferences c.f. Chunked returns &Chunker{} with a nil f when it finds an already-validated file, so callers that defer Close on the returned chunker can panic. This can occur for zero-byte blobs on disk or under a race between Pull's exists check and Chunked. Close should return nil when c.f == nil.",
+      "end_line": 65,
+      "path": "server/internal/cache/blob/chunked.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 63
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "The chunking pull test is skipped with an explicit 'TODO: BRING BACK BEFORE LANDING'. This leaves the new chunksums/chunked download path untested, including the new error and verification behavior.",
+      "end_line": 535,
+      "path": "server/internal/registry/server_test.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 535
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "MaxChunkSize is still exposed and documented as controlling chunk size, but this PR removes DefaultMaxChunkSize and maxChunkSize, and nothing reads this field anymore. Callers that set it will silently get default behavior, and the documentation references now-nonexistent symbols. Remove/deprecate the field or wire it back in and update the docs.",
+      "end_line": 220,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 216
+    }
+  ],
+  "input_tokens": 61538,
+  "instance_id": "ollama__ollama#pr9746",
+  "language": "Go",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 6,
+  "output_tokens": 28617,
+  "pack_sha256": "485585af04f16d32fecaf832d66aa97c2b588348f5b125cf022a1edefc8f5acc",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 112900,
+  "reasoning_tokens": 27900,
+  "recorded_at": "2026-11-30T03:09:07.519960Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

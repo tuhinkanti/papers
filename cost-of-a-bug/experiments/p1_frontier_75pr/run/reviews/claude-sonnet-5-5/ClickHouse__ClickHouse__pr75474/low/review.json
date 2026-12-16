@@ -1,0 +1,33 @@
+{
+ "model": "claude-sonnet-5-5",
+ "instance_id": "ClickHouse__ClickHouse#pr75474",
+ "arm": "low",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "src/Interpreters/ThreadStatusExt.cpp",
+   "start_line": 173,
+   "end_line": 206,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The ThreadGroupSwitcher constructor throws LOGICAL_ERROR when the thread is already attached to a different group and allow_existing_group is false, but it is noexcept and catches everything, so the error is only logged. In debug/sanitizer builds the failure is not surfaced to the caller, and in release builds the thread silently continues on the wrong group. Also, with allow_existing_group=true, the destructor calls detachFromGroupIfNotDetached and reattaches prev_thread_group, but the constructor's early-return path for an identical group leaves state reset; mixed nested use is easy to get wrong. The failure mode of swallowing errors hides misuse the new pool-level check is meant to catch."
+  },
+  {
+   "path": "src/Processors/Executors/CompletedPipelineExecutor.cpp",
+   "start_line": 35,
+   "end_line": 42,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The ThreadGroupSwitcher is now declared inside the try block, so it is destroyed (detaching the thread from its group) before the catch handler runs. The catch handler typically stores the exception and may log, call executor cancel, or touch memory/profile state, all of which now run detached from the query thread group. Previously the SCOPE_EXIT detached only after the catch. The same pattern applies to PullingAsyncPipelineExecutor, PushingAsyncPipelineExecutor, ParquetBlockInputFormat, ParquetBlockOutputFormat and DWARFBlockInputFormat. This changes memory accounting and may attribute exceptions or logging incorrectly, and the switcher should be declared outside the try."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 27462,
+ "output_tokens": 620,
+ "reasoning_tokens": 0,
+ "cost_usd_reported": 0.116044,
+ "seconds": 5.9,
+ "missing_usage": false
+}

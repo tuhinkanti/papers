@@ -1,0 +1,287 @@
+# Pull Request Under Review
+- Repository: microsoft/typescript-go
+- Language: Go
+- PR Number: #4106
+- Title: Add BigInt fallback for decorator metadata below ES2020
+- Base Commit: 804eb7a1a1a9b0722af207412921cc025dfbbd5a
+- Review Commit: 500bdaa7b578f1c69a23e5f05fc1c4451348440e
+
+## Unified Diff
+```diff
+diff --git a/internal/transformers/tstransforms/metadata.go b/internal/transformers/tstransforms/metadata.go
+index 89574d0d7f..58f5e2d04b 100644
+--- a/internal/transformers/tstransforms/metadata.go
++++ b/internal/transformers/tstransforms/metadata.go
+@@ -15,6 +15,7 @@ type MetadataTransformer struct {
+ 	resolver         printer.EmitResolver
+ 
+ 	serializer          *metadataSerializer
++	languageVersion     core.ScriptTarget
+ 	strictNullChecks    bool
+ 	parent              *ast.Node
+ 	currentLexicalScope *ast.Node
+@@ -24,6 +25,7 @@ func NewMetadataTransformer(opt *transformers.TransformOptions) *transformers.Tr
+ 	tx := &MetadataTransformer{
+ 		legacyDecorators: opt.CompilerOptions.ExperimentalDecorators.IsTrue(),
+ 		resolver:         opt.EmitResolver,
++		languageVersion:  opt.CompilerOptions.GetEmitScriptTarget(),
+ 		strictNullChecks: opt.CompilerOptions.GetStrictOptionValue(opt.CompilerOptions.StrictNullChecks),
+ 	}
+ 	return tx.NewTransformer(tx.visit, opt.Context)
+@@ -52,7 +54,7 @@ func (tx *MetadataTransformer) visit(node *ast.Node) *ast.Node {
+ 		defer tx.setParent(nil)
+ 		tx.currentLexicalScope = node
+ 		defer tx.setCurrentLexicalScope(nil)
+-		tx.serializer = newMetadataSerializer(tx.resolver, tx.Factory(), tx.EmitContext(), tx.strictNullChecks)
++		tx.serializer = newMetadataSerializer(tx.resolver, tx.Factory(), tx.EmitContext(), tx.languageVersion, tx.strictNullChecks)
+ 		updated := tx.Visitor().VisitEachChild(node)
+ 		tx.EmitContext().AddEmitHelper(updated, tx.EmitContext().ReadEmitHelpers()...)
+ 		return updated
+diff --git a/internal/transformers/tstransforms/typeserializer.go b/internal/transformers/tstransforms/typeserializer.go
+index d95296b3ab..8e20930a73 100644
+--- a/internal/transformers/tstransforms/typeserializer.go
++++ b/internal/transformers/tstransforms/typeserializer.go
+@@ -2,6 +2,7 @@ package tstransforms
+ 
+ import (
+ 	"github.com/microsoft/typescript-go/internal/ast"
++	"github.com/microsoft/typescript-go/internal/core"
+ 	"github.com/microsoft/typescript-go/internal/debug"
+ 	"github.com/microsoft/typescript-go/internal/printer"
+ 	"github.com/microsoft/typescript-go/internal/transformers"
+@@ -9,6 +10,7 @@ import (
+ 
+ type metadataSerializer struct {
+ 	resolver         printer.EmitResolver
++	languageVersion  core.ScriptTarget
+ 	strictNullChecks bool
+ 	f                *printer.NodeFactory
+ 	ec               *printer.EmitContext
+@@ -21,8 +23,8 @@ type metadataSerializerContext struct {
+ 	serializingConditionalTypeBranch bool
+ }
+ 
+-func newMetadataSerializer(resolver printer.EmitResolver, f *printer.NodeFactory, ec *printer.EmitContext, strictNullChecks bool) *metadataSerializer {
+-	return &metadataSerializer{resolver: resolver, f: f, ec: ec, strictNullChecks: strictNullChecks}
++func newMetadataSerializer(resolver printer.EmitResolver, f *printer.NodeFactory, ec *printer.EmitContext, languageVersion core.ScriptTarget, strictNullChecks bool) *metadataSerializer {
++	return &metadataSerializer{resolver: resolver, languageVersion: languageVersion, f: f, ec: ec, strictNullChecks: strictNullChecks}
+ }
+ 
+ func (s *metadataSerializer) setContext(ctx metadataSerializerContext) {
+@@ -203,7 +205,7 @@ func (s *metadataSerializer) serializeTypeNode(node *ast.Node) *ast.Node {
+ 	case ast.KindNumberKeyword:
+ 		return s.f.NewIdentifier("Number")
+ 	case ast.KindBigIntKeyword:
+-		return s.f.NewIdentifier("BigInt") // !!! todo: fallback for targets < es2020
++		return s.serializeBigIntConstructor()
+ 	case ast.KindSymbolKeyword:
+ 		return s.f.NewIdentifier("Symbol")
+ 	case ast.KindTypeReference:
+@@ -305,7 +307,7 @@ func (s *metadataSerializer) serializeLiteralOfLiteralTypeNode(node *ast.Node) *
+ 	case ast.KindNumericLiteral:
+ 		return s.f.NewIdentifier("Number")
+ 	case ast.KindBigIntLiteral:
+-		return s.f.NewIdentifier("BigInt") // !!! todo: fallback for targets < es2020
++		return s.serializeBigIntConstructor()
+ 	case ast.KindTrueKeyword, ast.KindFalseKeyword:
+ 		return s.f.NewIdentifier("Boolean")
+ 	case ast.KindNullKeyword:
+@@ -352,7 +354,7 @@ func (s *metadataSerializer) serializeTypeReferenceNode(node *ast.TypeReferenceN
+ 		return s.f.NewVoidZeroExpression()
+ 
+ 	case printer.TypeReferenceSerializationKindBigIntLikeType:
+-		return s.f.NewIdentifier("BigInt")
++		return s.serializeBigIntConstructor()
+ 
+ 	case printer.TypeReferenceSerializationKindBooleanType:
+ 		return s.f.NewIdentifier("Boolean")
+@@ -383,6 +385,19 @@ func (s *metadataSerializer) serializeTypeReferenceNode(node *ast.TypeReferenceN
+ 	}
+ }
+ 
++func (s *metadataSerializer) serializeBigIntConstructor() *ast.Node {
++	if s.languageVersion >= core.ScriptTargetES2020 {
++		return s.f.NewIdentifier("BigInt")
++	}
++	return s.f.NewConditionalExpression(
++		s.f.NewTypeCheck(s.f.NewIdentifier("BigInt"), "function"),
++		s.f.NewToken(ast.KindQuestionToken),
++		s.f.NewIdentifier("BigInt"),
++		s.f.NewToken(ast.KindColonToken),
++		s.f.NewIdentifier("Object"),
++	)
++}
++
+ /**
+ * Serializes an entity name as an expression for decorator type metadata.
+ * @param node The entity name to serialize.
+diff --git a/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).js b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).js
+new file mode 100644
+index 0000000000..0cc859b5e8
+--- /dev/null
++++ b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).js
+@@ -0,0 +1,27 @@
++//// [tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts] ////
++
++//// [emitDecoratorMetadataBigIntFallback.ts]
++declare function dec(...args: any[]): any;
++
++class C {
++    @dec prop!: bigint;
++}
++
++
++//// [emitDecoratorMetadataBigIntFallback.js]
++"use strict";
++var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
++    var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
++    if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
++    else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
++    return c > 3 && r && Object.defineProperty(target, key, r), r;
++};
++var __metadata = (this && this.__metadata) || function (k, v) {
++    if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
++};
++class C {
++}
++__decorate([
++    dec,
++    __metadata("design:type", typeof BigInt === "function" ? BigInt : Object)
++], C.prototype, "prop", void 0);
+diff --git a/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).symbols b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).symbols
+new file mode 100644
+index 0000000000..f1e1d58de0
+--- /dev/null
++++ b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).symbols
+@@ -0,0 +1,15 @@
++//// [tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts] ////
++
++=== emitDecoratorMetadataBigIntFallback.ts ===
++declare function dec(...args: any[]): any;
++>dec : Symbol(dec, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 0))
++>args : Symbol(args, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 21))
++
++class C {
++>C : Symbol(C, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 42))
++
++    @dec prop!: bigint;
++>dec : Symbol(dec, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 0))
++>prop : Symbol(C.prop, Decl(emitDecoratorMetadataBigIntFallback.ts, 2, 9))
++}
++
+diff --git a/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).types b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).types
+new file mode 100644
+index 0000000000..ab3d1e4dd8
+--- /dev/null
++++ b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2015).types
+@@ -0,0 +1,15 @@
++//// [tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts] ////
++
++=== emitDecoratorMetadataBigIntFallback.ts ===
++declare function dec(...args: any[]): any;
++>dec : (...args: any[]) => any
++>args : any[]
++
++class C {
++>C : C
++
++    @dec prop!: bigint;
++>dec : (...args: any[]) => any
++>prop : bigint
++}
++
+diff --git a/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).js b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).js
+new file mode 100644
+index 0000000000..a474412b8e
+--- /dev/null
++++ b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).js
+@@ -0,0 +1,27 @@
++//// [tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts] ////
++
++//// [emitDecoratorMetadataBigIntFallback.ts]
++declare function dec(...args: any[]): any;
++
++class C {
++    @dec prop!: bigint;
++}
++
++
++//// [emitDecoratorMetadataBigIntFallback.js]
++"use strict";
++var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
++    var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
++    if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
++    else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
++    return c > 3 && r && Object.defineProperty(target, key, r), r;
++};
++var __metadata = (this && this.__metadata) || function (k, v) {
++    if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
++};
++class C {
++}
++__decorate([
++    dec,
++    __metadata("design:type", BigInt)
++], C.prototype, "prop", void 0);
+diff --git a/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).symbols b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).symbols
+new file mode 100644
+index 0000000000..f1e1d58de0
+--- /dev/null
++++ b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).symbols
+@@ -0,0 +1,15 @@
++//// [tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts] ////
++
++=== emitDecoratorMetadataBigIntFallback.ts ===
++declare function dec(...args: any[]): any;
++>dec : Symbol(dec, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 0))
++>args : Symbol(args, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 21))
++
++class C {
++>C : Symbol(C, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 42))
++
++    @dec prop!: bigint;
++>dec : Symbol(dec, Decl(emitDecoratorMetadataBigIntFallback.ts, 0, 0))
++>prop : Symbol(C.prop, Decl(emitDecoratorMetadataBigIntFallback.ts, 2, 9))
++}
++
+diff --git a/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).types b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).types
+new file mode 100644
+index 0000000000..ab3d1e4dd8
+--- /dev/null
++++ b/testdata/baselines/reference/compiler/emitDecoratorMetadataBigIntFallback(target=es2020).types
+@@ -0,0 +1,15 @@
++//// [tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts] ////
++
++=== emitDecoratorMetadataBigIntFallback.ts ===
++declare function dec(...args: any[]): any;
++>dec : (...args: any[]) => any
++>args : any[]
++
++class C {
++>C : C
++
++    @dec prop!: bigint;
++>dec : (...args: any[]) => any
++>prop : bigint
++}
++
+diff --git a/testdata/tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts b/testdata/tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts
+new file mode 100644
+index 0000000000..7d3b53adc7
+--- /dev/null
++++ b/testdata/tests/cases/compiler/emitDecoratorMetadataBigIntFallback.ts
+@@ -0,0 +1,9 @@
++// @target: es2015, es2020
++// @experimentalDecorators: true
++// @emitDecoratorMetadata: true
++
++declare function dec(...args: any[]): any;
++
++class C {
++    @dec prop!: bigint;
++}
+
+```
+
+
+Review the Pull Request above and return ONLY the JSON object with your findings.

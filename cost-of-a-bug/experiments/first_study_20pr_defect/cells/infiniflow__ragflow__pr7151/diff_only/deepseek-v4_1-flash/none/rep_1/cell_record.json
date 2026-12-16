@@ -1,0 +1,86 @@
+{
+  "context": "diff_only",
+  "cost_usd_reported": null,
+  "effort": "none",
+  "elapsed_seconds": 9.686,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "When the \"remove\" value is a string, the code does `ty, de = clmns[v]` without checking that v exists in clmns, which will raise KeyError for unknown/invalid column names. Additionally the preceding line sets `de = \"\"` always (no effect), but the actual bug is the unguarded dict lookup and the fact that `newValue[k]` is set to the column's default `de` rather than physically removing the field. Also for the dict branch `del newValue[k]` is only executed inside the else, meaning `k` (the 'remove' key) may remain in newValue when v is a string, causing `table_instance.update(filter, newValue)` to receive an unexpected 'remove' column.",
+      "end_line": 590,
+      "path": "rag/utils/infinity_conn.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 570
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The removeValue logic assumes `old_v[k]` is a mutable list (`new_v = old_v[k].copy()` then `new_v.remove(remove_v)`). However getFields only returns a list when field_keyword(k) is true; for non-keyword columns it will be a scalar/default value, so `.copy()` and `.remove()` will raise AttributeError/TypeError. Also `remove_opt` uses `json.dumps([k, new_v])` as a dict key to group ids, but new_v differs per id, so this rarely groups \u2014 mostly harmless, but combined with the missing type check this path is broken.",
+      "end_line": 605,
+      "path": "rag/utils/infinity_conn.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 585
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The per-group update executes `table_instance.update(filter + \" AND id in (...)\", {k: \"###\".join(v)})`. If the removal leaves an empty list `v`, this writes an empty string, but getFields filtering out empty keywords and filter_fulltext later would not match; more importantly, after the loop the generic `table_instance.update(filter, newValue)` still runs, which can overwrite/re-add fields removed in the per-id update because newValue may still contain the removed column (when v is a str, `k` is not deleted from newValue). This leads to inconsistent removal semantics.",
+      "end_line": 605,
+      "path": "rag/utils/infinity_conn.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 600
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`entity_kwd = d[\"entity_kwd\"][0] if isinstance(d[\"entity_kwd\"], list) else d[\"entity_kwd\"]` assumes the list is non-empty. If the stored/parsed value is an empty list, this raises IndexError. Same for from_entity_kwd and to_entity_kwd below. Given these fields come from external storage (ES vs Infinity output), an empty list is plausible and should be guarded.",
+      "end_line": 590,
+      "path": "graphrag/utils.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 565
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`assert d[\"knowledge_graph_kwd\"] == \"relation\"` remains for relations, but with the pandas/getFields representation from Infinity, keyword fields are joined into strings; for a single-valued column this is fine, but if `knowledge_graph_kwd` is returned as a list from some backend the assert fails. More relevant: the loop was changed to no longer check `tot`/len before getFields, and break when `len(es_res)==0`; however the `flds` for the relations search is not shown, and it uses `json.loads(d[\"content_with_weight\"])`. If content is empty this raises. Low-confidence on the latter.",
+      "end_line": 610,
+      "path": "graphrag/utils.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 590
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "Newly added module-level `field_keyword` function is over-indented with 8 spaces for the body, which works but is inconsistent with module style and was moved verbatim from the class. This likely formed an accidental patch and should be normalized to standard 4-space indentation.",
+      "end_line": 47,
+      "path": "rag/utils/infinity_conn.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 42
+    },
+    {
+      "category": "Security Vulnerability",
+      "comment": "`equivalent_condition_to_str` now interpolates values directly into a `filter_fulltext('{k}', '{v}')` expression. For lists, item strings are escaped only for single quotes but for the non-list branch `'{v}'` is not escaped at all, allowing SQL/expression injection (or syntax breakage) if a user-provided keyword contains a single quote. The prior code also interpolated, but this new branch expands the attack surface to all `_kwd` and `source_id` values from user input. The value should be sanitized/escaped consistently for the scalar case.",
+      "end_line": 90,
+      "path": "rag/utils/infinity_conn.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 70
+    }
+  ],
+  "input_tokens": 2716,
+  "instance_id": "infiniflow__ragflow#pr7151",
+  "language": "Python",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 7,
+  "output_tokens": 1218,
+  "pack_sha256": "23fdc4724366c658d4f82c372cf6b1af4c9f9b3263ca6f398cb08016f497e39a",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-11-30T00:37:45.205884Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

@@ -1,0 +1,579 @@
+# Pull Request Under Review
+- Repository: gofr-dev/gofr
+- Language: Go
+- PR Number: #1355
+- Title: (unavailable)
+- Base Commit: 44e3eeb2786ad4d333dc1f528fb104236693d060
+- Review Commit: dc0b3e630423b72cb9b2f273fdc18a5c11d12984
+
+## Unified Diff
+```diff
+diff --git a/pkg/gofr/datasource/mongo/mongo.go b/pkg/gofr/datasource/mongo/mongo.go
+index cd74193..1e07456 100644
+--- a/pkg/gofr/datasource/mongo/mongo.go
++++ b/pkg/gofr/datasource/mongo/mongo.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"net/url"
+ 	"time"
+ 
+ 	"go.opentelemetry.io/otel/attribute"
+@@ -39,7 +40,12 @@ type Config struct {
+ 
+ const defaultTimeout = 5 * time.Second
+ 
+-var errStatusDown = errors.New("status down")
++var (
++	errStatusDown   = errors.New("status down")
++	errMissingField = errors.New("missing required field in config")
++	errIncorrectURI = errors.New("incorrect URI for mongo")
++	errParseHost    = errors.New("failed to parse host from MongoDB URI")
++)
+ 
+ /*
+ Developer Note: We could have accepted logger and metrics as part of the factory function `New`, but when mongo driver is
+@@ -83,15 +89,14 @@ func (c *Client) UseTracer(tracer any) {
+ 
+ // Connect establishes a connection to MongoDB and registers metrics using the provided configuration when the client was Created.
+ func (c *Client) Connect() {
+-	c.logger.Debugf("connecting to MongoDB at %v to database %v", c.config.URI, c.config.Database)
+-
+-	uri := c.config.URI
+-
+-	if uri == "" {
+-		uri = fmt.Sprintf("mongodb://%s:%s@%s:%d/%s?authSource=admin",
+-			c.config.User, c.config.Password, c.config.Host, c.config.Port, c.config.Database)
++	uri, host, err := generateMongoURI(c.config)
++	if err != nil {
++		c.logger.Errorf("error generating mongo URI: %v", err)
++		return
+ 	}
+ 
++	c.logger.Debugf("connecting to MongoDB at %v to database %v", c.config.Host, c.config.Database)
++
+ 	timeout := c.config.ConnectionTimeout
+ 	if timeout == 0 {
+ 		timeout = defaultTimeout
+@@ -108,18 +113,71 @@ func (c *Client) Connect() {
+ 	}
+ 
+ 	if err = m.Ping(ctx, nil); err != nil {
+-		c.logger.Errorf("could not connect to mongoDB at %v due to err: %v", c.config.URI, err)
++		c.logger.Errorf("could not connect to mongoDB at %v due to err: %v", host, err)
+ 		return
+ 	}
+ 
+-	c.logger.Logf("connected to mongoDB successfully at %v to database %v", c.config.URI, c.config.Database)
++	c.logger.Logf("connected to mongoDB successfully at %v to database %v", host, c.config.Database)
+ 
+ 	mongoBuckets := []float64{.05, .075, .1, .125, .15, .2, .3, .5, .75, 1, 2, 3, 4, 5, 7.5, 10}
+ 	c.metrics.NewHistogram("app_mongo_stats", "Response time of MONGO queries in milliseconds.", mongoBuckets...)
+ 
+ 	c.Database = m.Database(c.config.Database)
+ 
+-	c.logger.Logf("connected to MongoDB at %v to database %v", uri, c.Database)
++	c.logger.Logf("connected to MongoDB at %v to database %v", host, c.Database)
++}
++
++func generateMongoURI(config *Config) (uri, host string, err error) {
++	if config.URI != "" {
++		host, err = getDBHost(config.URI)
++		if err != nil {
++			return "", "", err
++		}
++
++		return config.URI, host, nil
++	}
++
++	switch {
++	case config.Host == "":
++		return "", "", fmt.Errorf("%w: host is empty", errMissingField)
++	case config.Port == 0:
++		return "", "", fmt.Errorf("%w: port is empty", errMissingField)
++	case config.Database == "":
++		return "", "", fmt.Errorf("%w: database is empty", errMissingField)
++	}
++
++	u := &url.URL{
++		Scheme: "mongodb",
++		Host:   fmt.Sprintf("%s:%d", config.Host, config.Port),
++		Path:   "/" + url.PathEscape(config.Database),
++	}
++
++	if config.User != "" && config.Password != "" {
++		u.User = url.UserPassword(url.QueryEscape(config.User), url.QueryEscape(config.Password))
++	}
++
++	q := u.Query()
++	q.Set("authSource", "admin")
++	u.RawQuery = q.Encode()
++
++	return u.String(), u.Hostname(), nil
++}
++
++func getDBHost(uri string) (host string, err error) {
++	parsedURL, err := url.Parse(uri)
++	if err != nil {
++		return "", err
++	}
++
++	if parsedURL.Scheme != "mongodb" {
++		return "", errIncorrectURI
++	}
++
++	if parsedURL.Hostname() == "" {
++		return "", errParseHost
++	}
++
++	return parsedURL.Hostname(), nil
+ }
+ 
+ // InsertOne inserts a single document into the specified collection.
+diff --git a/pkg/gofr/datasource/mongo/mongo_test.go b/pkg/gofr/datasource/mongo/mongo_test.go
+index e42c63e..36e963a 100644
+--- a/pkg/gofr/datasource/mongo/mongo_test.go
++++ b/pkg/gofr/datasource/mongo/mongo_test.go
+@@ -36,6 +36,145 @@ func Test_NewMongoClient(t *testing.T) {
+ 	assert.NotNil(t, client)
+ }
+ 
++func TestGenerateMongoURI(t *testing.T) {
++	tests := []struct {
++		name          string
++		config        Config
++		expectedURI   string
++		expectedHost  string
++		expectedError string
++	}{
++		{
++			name: "Valid Config",
++			config: Config{
++				User:     "admin",
++				Password: "password",
++				Host:     "localhost",
++				Port:     27017,
++				Database: "mydb",
++			},
++			expectedURI:   "mongodb://admin:password@localhost:27017/mydb?authSource=admin",
++			expectedHost:  "localhost",
++			expectedError: "",
++		},
++		{
++			name: "Predefined URI",
++			config: Config{
++				URI: "mongodb://admin:password@localhost:27017/mydb?authSource=admin",
++			},
++			expectedURI:   "mongodb://admin:password@localhost:27017/mydb?authSource=admin",
++			expectedHost:  "localhost",
++			expectedError: "",
++		},
++		{
++			name: "Empty Host",
++			config: Config{
++				User:     "admin",
++				Password: "password",
++				Port:     27017,
++				Database: "mydb",
++			},
++			expectedURI:   "",
++			expectedHost:  "",
++			expectedError: "missing required field in config: host is empty",
++		},
++		{
++			name: "Invalid Port",
++			config: Config{
++				User:     "admin",
++				Password: "password",
++				Host:     "localhost",
++				Database: "mydb",
++			},
++			expectedURI:   "",
++			expectedHost:  "",
++			expectedError: "missing required field in config: port is empty",
++		},
++		{
++			name: "Empty Database",
++			config: Config{
++				User:     "admin",
++				Password: "password",
++				Host:     "localhost",
++				Port:     27017,
++			},
++			expectedURI:   "",
++			expectedHost:  "",
++			expectedError: "missing required field in config: database is empty",
++		},
++	}
++
++	for _, test := range tests {
++		t.Run(test.name, func(t *testing.T) {
++			client := Client{config: &test.config}
++			uri, host, err := generateMongoURI(client.config)
++
++			assert.Equal(t, test.expectedURI, uri, "Unexpected URI")
++			assert.Equal(t, test.expectedHost, host, "Unexpected Host")
++
++			if test.expectedError != "" {
++				assert.EqualError(t, err, test.expectedError, "Unexpected error message")
++			} else {
++				assert.NoError(t, err, "Expected no error but got one")
++			}
++		})
++	}
++}
++
++func TestGetDBHost(t *testing.T) {
++	tests := []struct {
++		name        string
++		uri         string
++		expected    string
++		expectedErr string
++	}{
++		{
++			name:        "Valid URI with host and port",
++			uri:         "mongodb://username:password@hostname:27017/database?authSource=admin",
++			expected:    "hostname",
++			expectedErr: "",
++		},
++		{
++			name:        "Valid URI with IP address as host",
++			uri:         "mongodb://username:password@192.168.1.1:27017/database?authSource=admin",
++			expected:    "192.168.1.1",
++			expectedErr: "",
++		},
++		{
++			name:        "Invalid URI with no host",
++			uri:         "mongodb://username:password@:27017/database?authSource=admin",
++			expected:    "",
++			expectedErr: "failed to parse host from MongoDB URI",
++		},
++		{
++			name:        "Empty URI",
++			uri:         "",
++			expected:    "",
++			expectedErr: "incorrect URI for mongo",
++		},
++		{
++			name:        "Malformed URI",
++			uri:         "mongodb:/username:password@hostname:27017/database?authSource=admin",
++			expected:    "",
++			expectedErr: "failed to parse host from MongoDB URI",
++		},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			host, err := getDBHost(tt.uri)
++
++			assert.Equal(t, tt.expected, host, "Test case: %s", tt.name)
++
++			if tt.expectedErr == "" {
++				assert.NoError(t, err, "Test case: %s", tt.name)
++			} else {
++				assert.EqualError(t, err, tt.expectedErr, "Test case: %s", tt.name)
++			}
++		})
++	}
++}
++
+ func Test_NewMongoClientError(t *testing.T) {
+ 	ctrl := gomock.NewController(t)
+ 	defer ctrl.Finish()
+@@ -43,10 +182,9 @@ func Test_NewMongoClientError(t *testing.T) {
+ 	metrics := NewMockMetrics(ctrl)
+ 	logger := NewMockLogger(ctrl)
+ 
+-	logger.EXPECT().Debugf("connecting to MongoDB at %v to database %v", "mongo", "test")
+-	logger.EXPECT().Errorf("error while connecting to MongoDB, err:%v", gomock.Any())
++	logger.EXPECT().Errorf("error generating mongo URI: %v", gomock.Any())
+ 
+-	client := New(Config{URI: "mongo", Database: "test"})
++	client := New(Config{Host: "mongo", Database: "test"})
+ 	client.UseLogger(logger)
+ 	client.UseMetrics(metrics)
+ 	client.Connect()
+
+```
+
+## Source excerpt: pkg/gofr/datasource/mongo/mongo.go (line 1)
+package mongo
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
+	"go.mongodb.org/mongo-driver/mongo/readpref"
+)
+
+type Client struct {
+	*mongo.Database
+
+	uri      string
+	database string
+	logger   Logger
+	metrics  Metrics
+	config   *Config
+	tracer   trace.Tracer
+}
+
+type Config struct {
+	Host     string
+	User     string
+	Password string
+	Port     int
+	Database string
+	// Deprecated Provide Host User Password Port Instead and driver will generate the URI
+	URI               string
+	ConnectionTimeout time.Duration
+}
+
+const defaultTimeout = 5 * time.Second
+
+var (
+	errStatusDown   = errors.New("status down")
+	errMissingField = errors.New("missing required field in config")
+	errIncorrectURI = errors.New("incorrect URI for mongo")
+	errParseHost    = errors.New("failed to parse host from MongoDB URI")
+)
+
+/*
+Developer Note: We could have accepted logger and metrics as part of the factory function `New`, but when mongo driver is
+initialized in GoFr, We want to ensure that the user need not to provides logger and metrics and then connect to the database,
+i.e. by default observability features gets initialized when used with GoFr.
+*/
+
+// New initializes MongoDB driver with the provided configuration.
+// The Connect method must be called to establish a connection to MongoDB.
+// Usage:
+// client := New(config)
+// client.UseLogger(loggerInstance)
+// client.UseMetrics(metricsInstance)
+// client.Connect().
+
+//nolint:gocritic // Configs do not need to be passed by reference
+func New(c Config) *Client {
+	return &Client{config: &c}
+}
+
+// UseLogger sets the logger for the MongoDB client which asserts the Logger interface.
+func (c *Client) UseLogger(logger interface{}) {
+	if l, ok := logger.(Logger); ok {
+		c.logger = l
+	}
+}
+
+// UseMetrics sets the metrics for the MongoDB client which asserts the Metrics interface.
+func (c *Client) UseMetrics(metrics interface{}) {
+	if m, ok := metrics.(Metrics); ok {
+		c.metrics = m
+	}
+}
+
+// UseTracer sets the tracer for the MongoDB client.
+func (c *Client) UseTracer(tracer any) {
+	if tracer, ok := tracer.(trace.Tracer); ok {
+		c.tracer = tracer
+	}
+}
+
+// Connect establishes a connection to MongoDB and registers metrics using the provided configuration when the client was Created.
+func (c *Client) Connect() {
+	uri, host, err := generateMongoURI(c.config)
+	if err != nil {
+		c.logger.Errorf("error generating mongo URI: %v", err)
+		return
+	}
+
+	c.logger.Debugf("connecting to MongoDB at %v to database %v", c.config.Host, c.config.Database)
+
+	timeout := c.config.ConnectionTimeout
+	if timeout == 0 {
+		timeout = defaultTimeout
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	m, err := mongo.Connect(ctx, options.Client().ApplyURI(uri))
+	if err != nil {
+		c.logger.Errorf("error while connecting to MongoDB, err:%v", err)
+
+		return
+	}
+
+	if err = m.Ping(ctx, nil); err != nil {
+		c.logger.Errorf("could not connect to mongoDB at %v due to err: %v", host, err)
+		return
+	}
+
+	c.logger.Logf("connected to mongoDB successfully at %v to database %v", host, c.config.Database)
+
+	mongoBuckets := []float64{.05, .075, .1, .125, .15, .2, .3, .5, .75, 1, 2, 3, 4, 5, 7.5, 10}
+	c.metrics.NewHistogram("app_mongo_stats", "Response time of MONGO queries in milliseconds.", mongoBuckets...)
+
+	c.Database = m.Database(c.config.Database)
+
+	c.logger.Logf("connected to MongoDB at %v to database %v", host, c.Database)
+}
+
+func generateMongoURI(config *Config) (uri, host string, err error) {
+	if config.URI != "" {
+		host, err = getDBHost(config.URI)
+		if err != nil {
+			return "", "", err
+		}
+
+		return config.URI, host, nil
+	}
+
+	switch {
+	case config.Host == "":
+		return "", "", fmt.Errorf("%w: host is empty", errMissingField)
+	case config.Port == 0:
+		return "", "", fmt.Errorf("%w: port is empty", errMissingField)
+	case config.Database == "":
+		return "", "", fmt.Errorf("%w: database is empty", errMissingField)
+	}
+
+	u := &url.URL{
+		Scheme: "mongodb",
+		Host:   fmt.Sprintf("%s:%d", config.Host, config.Port),
+		Path:   "/" + url.PathEscape(config.Database),
+	}
+
+	if config.User != "" && config.Password != "" {
+		u.User = url.UserPassword(url.QueryEscape(config.User), url.QueryEscape(config.Password))
+	}
+
+	q := u.Query()
+	q.Set("authSource", "admin")
+	u.RawQuery = q.Encode()
+
+	return u.String(), u.Hostname(), nil
+}
+
+func getDBHost(uri string) (host string, err error) {
+	parsedURL, err := url.Parse(uri)
+	if err != nil {
+		return "", err
+	}
+
+	if parsedURL.Scheme != "mongodb" {
+		return "", errIncorrectURI
+	}
+
+	if parsedURL.Hostname() == "" {
+		return "", errParseHost
+	}
+
+	return parsedURL.Hostname(), nil
+}
+
+// InsertOne inserts a single document into the specified collection.
+func (c *Client) InsertOne(ctx context.Context, collection string, document interface{}) (interface{}, error) {
+	tracerCtx, span := c.addTrace(ctx, "insertOne", collection)
+
+	result, err := c.Database.Collection(collection).InsertOne(tracerCtx, document)
+
+	defer c.sendOperationStats(&QueryLog{Query: "insertOne", Collection: collection, Filter: document}, time.Now(),
+		"insert", span)
+
+	return result, err
+}
+
+// InsertMany inserts multiple documents into the specified collection.
+func (c *Client) InsertMany(ctx context.Context, collection string, documents []interface{}) ([]interface{}, error) {
+	tracerCtx, span := c.addTrace(ctx, "insertMany", collection)
+
+	res, err := c.Database.Collection(collection).InsertMany(tracerCtx, documents)
+	if err != nil {
+		return nil, err
+	}
+
+	defer c.sendOperationStats(&QueryLog{Query: "insertMany", Collection: collection, Filter: documents}, time.Now(),
+		"insertMany", span)
+
+	return res.InsertedIDs, nil
+}
+
+// Find retrieves documents from the specified collection based on the provided filter and binds response to result.
+func (c *Client) Find(ctx context.Context, collection string, filt
+## Source excerpt: pkg/gofr/datasource/mongo/logger.go (line 1)
+package mongo
+
+import (
+	"fmt"
+	"io"
+	"regexp"
+	"strings"
+)
+
+type Logger interface {
+	Debug(args ...interface{})
+	Debugf(pattern string, args ...interface{})
+	Logf(pattern string, args ...interface{})
+	Errorf(pattern string, args ...interface{})
+}
+
+type QueryLog struct {
+	Query      string      `json:"query"`
+	Duration   int64       `json:"duration"`
+	Collection string      `json:"collection,omitempty"`
+	Filter     interface{} `json:"filter,omitempty"`
+	ID         interface{} `json:"id,omitempty"`
+	Update     interface{} `json:"update,omitempty"`
+}
+
+func (ql *QueryLog) PrettyPrint(writer io.Writer) {
+	if ql.Filter == nil {
+		ql.Filter = ""
+	}
+
+	if ql.ID == nil {
+		ql.ID = ""
+	}
+
+	if ql.Update == nil {
+		ql.Update = ""
+	}
+
+	fmt.Fprintf(writer, "\u001B[38;5;8m%-32s \u001B[38;5;206m%-6s\u001B[0m %8d\u001B[38;5;8mµs\u001B[0m %s\n",
+		clean(ql.Query), "MONGO", ql.Duration,
+		clean(strings.Join([]string{ql.Collection, fmt.Sprint(ql.Filter), fmt.Sprint(ql.ID), fmt.Sprint(ql.Update)}, " ")))
+}
+
+// clean takes a string query as input and performs two operations to clean it up:
+// 1. It replaces multiple consecutive whitespace characters with a single space.
+// 2. It trims leading and trailing whitespace from the string.
+// The cleaned-up query string is then returned.
+func clean(query string) string {
+	// Replace multiple consecutive whitespace characters with a single space
+	query = regexp.MustCompile(`\s+`).ReplaceAllString(query, " ")
+
+	// Trim leading and trailing whitespace from the string
+	query = strings.TrimSpace(query)
+
+	return query
+}
+
+## Source excerpt: pkg/gofr/datasource/mongo/metrics.go (line 1)
+package mongo
+
+import "context"
+
+type Metrics interface {
+	NewHistogram(name, desc string, buckets ...float64)
+
+	RecordHistogram(ctx context.Context, name string, value float64, labels ...string)
+}

@@ -1,0 +1,512 @@
+# Pull Request Under Review
+- Repository: FreeCAD/FreeCAD
+- Language: C++
+- PR Number: #20336
+- Title: (unavailable)
+- Base Commit: 16968aa3ee1bc7f2caf4ce592d13066aa8755a80
+- Review Commit: 290bdc79d1ad92669431458a62205d694522586e
+
+## Unified Diff
+```diff
+diff --git a/src/App/PropertyLinks.cpp b/src/App/PropertyLinks.cpp
+index fdcfd551..75b9d646 100644
+--- a/src/App/PropertyLinks.cpp
++++ b/src/App/PropertyLinks.cpp
+@@ -1955,7 +1955,7 @@ std::vector<std::string> updateLinkSubs(const App::DocumentObject* obj,
+     std::vector<std::string> res;
+     for (auto it = subs.begin(); it != subs.end(); ++it) {
+         const auto& sub = *it;
+-        auto new_sub = (*f)(obj, sub.c_str(), std::forward<Args>(args)...);
++        auto new_sub = (*f)(obj, sub.c_str(), args...);
+         if (new_sub.size()) {
+             if (res.empty()) {
+                 res.reserve(subs.size());
+diff --git a/src/App/PropertyStandard.cpp b/src/App/PropertyStandard.cpp
+index b7eda1a9..77f12cd5 100644
+--- a/src/App/PropertyStandard.cpp
++++ b/src/App/PropertyStandard.cpp
+@@ -601,7 +601,11 @@ bool PropertyEnumeration::getPyPathValue(const ObjectIdentifier& path, Py::Objec
+     std::string p = path.getSubPathStr();
+     if (p == ".Enum" || p == ".All") {
+         Base::PyGILStateLocker lock;
+-        Py::Tuple res(_enum.maxValue() + 1);
++        auto maxEnumValue = _enum.maxValue();
++        if (maxEnumValue < 0) {
++            return false;  // The enum is invalid
++        }
++        Py::Tuple res(maxEnumValue + 1);
+         std::vector<std::string> enums = _enum.getEnumVector();
+         PropertyString tmp;
+         for (int i = 0; i < int(enums.size()); ++i) {
+diff --git a/src/Gui/WorkbenchManipulatorPython.cpp b/src/Gui/WorkbenchManipulatorPython.cpp
+index b85b49c9..b753fba3 100644
+--- a/src/Gui/WorkbenchManipulatorPython.cpp
++++ b/src/Gui/WorkbenchManipulatorPython.cpp
+@@ -153,6 +153,10 @@ void WorkbenchManipulatorPython::tryModifyMenuBar(const Py::Dict& dict, MenuItem
+         std::string command = static_cast<std::string>(Py::String(dict.getItem(remove)));
+         if (auto par = menuBar->findParentOf(command)) {
+             if (MenuItem* item = par->findItem(command)) {
++                if (item == menuBar) {
++                    // Can't remove the menubar itself - Coverity issue 512853
++                    return;
++                }
+                 par->removeItem(item);
+                 delete item;  // NOLINT
+             }
+@@ -310,6 +314,10 @@ void WorkbenchManipulatorPython::tryModifyToolBar(const Py::Dict& dict, ToolBarI
+         else {
+             for (auto it : toolBar->getItems()) {
+                 if (ToolBarItem* item = it->findItem(command)) {
++                    if (item == toolBar) {
++                        // Can't remove the toolBar itself - Coverity issue 513838
++                        return;
++                    }
+                     it->removeItem(item);
+                     delete item;  // NOLINT
+                     break;
+diff --git a/src/Mod/TechDraw/App/EdgeWalker.cpp b/src/Mod/TechDraw/App/EdgeWalker.cpp
+index a1775037..ae3d5b0a 100644
+--- a/src/Mod/TechDraw/App/EdgeWalker.cpp
++++ b/src/Mod/TechDraw/App/EdgeWalker.cpp
+@@ -450,6 +450,13 @@ std::vector<edge_t> EdgeWalker::getEmbeddingRow(int v)
+ //*******************************************
+ // WalkerEdge Methods
+ //*******************************************
++WalkerEdge::WalkerEdge()
++{
++    // Ensure the edge is properly initialized (Coverity defect 316559)
++    ed.m_source = 0;
++    ed.m_target = 0;
++}
++
+ bool WalkerEdge::isEqual(WalkerEdge w)
+ {
+     if ((v1 == w.v1 && v2 == w.v2)  ||
+diff --git a/src/Mod/TechDraw/App/EdgeWalker.h b/src/Mod/TechDraw/App/EdgeWalker.h
+index 98bbf37f..726f4490 100644
+--- a/src/Mod/TechDraw/App/EdgeWalker.h
++++ b/src/Mod/TechDraw/App/EdgeWalker.h
+@@ -71,14 +71,15 @@ using planar_embedding_t =
+ class TechDrawExport WalkerEdge
+ {
+ public:
++    WalkerEdge();
+     static bool weCompare(WalkerEdge i, WalkerEdge j);
+     bool isEqual(WalkerEdge w);
+     std::string dump();
+ 
+-    std::size_t v1;
+-    std::size_t v2;
++    std::size_t v1 {0};
++    std::size_t v2 {0};
+     edge_t ed;
+-    std::size_t idx;
++    std::size_t idx {0};
+ };
+ 
+ class TechDrawExport ewWire
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `src/Gui/WorkbenchManipulatorPython.cpp` (at 290bdc79d1ad)
+```
+    1 | // SPDX-License-Identifier: LGPL-2.1-or-later
+    2 | 
+    3 | /***************************************************************************
+    4 |  *   Copyright (c) 2023 Werner Mayer <wmayer[at]users.sourceforge.net>     *
+    5 |  *                                                                         *
+    6 |  *   This file is part of FreeCAD.                                         *
+    7 |  *                                                                         *
+    8 |  *   FreeCAD is free software: you can redistribute it and/or modify it    *
+    9 |  *   under the terms of the GNU Lesser General Public License as           *
+   10 |  *   published by the Free Software Foundation, either version 2.1 of the  *
+   11 |  *   License, or (at your option) any later version.                       *
+   12 |  *                                                                         *
+   13 |  *   FreeCAD is distributed in the hope that it will be useful, but        *
+   14 |  *   WITHOUT ANY WARRANTY; without even the implied warranty of            *
+   15 |  *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU      *
+   16 |  *   Lesser General Public License for more details.                       *
+   17 |  *                                                                         *
+   18 |  *   You should have received a copy of the GNU Lesser General Public      *
+   19 |  *   License along with FreeCAD. If not, see                               *
+   20 |  *   <https://www.gnu.org/licenses/>.                                      *
+   21 |  *                                                                         *
+   22 |  **************************************************************************/
+   23 | 
+   24 | 
+   25 | #include "PreCompiled.h"
+   26 | #include "WorkbenchManipulatorPython.h"
+   27 | #include "MenuManager.h"
+   28 | #include "ToolBarManager.h"
+   29 | #include <Base/Interpreter.h>
+   30 | 
+   31 | using namespace Gui;
+   32 | 
+   33 | void WorkbenchManipulatorPython::installManipulator(const Py::Object& obj)
+   34 | {
+   35 |     auto manip = std::make_shared<WorkbenchManipulatorPython>(obj);
+   36 |     WorkbenchManipulator::installManipulator(manip);
+   37 | }
+   38 | 
+   39 | void WorkbenchManipulatorPython::removeManipulator(const Py::Object& obj)
+   40 | {
+   41 |     auto manip = getManipulators();
+   42 |     for (const auto& it : manip) {
+   43 |         auto ptr = std::dynamic_pointer_cast<WorkbenchManipulatorPython>(it);
+   44 |         if (ptr && ptr->object == obj) {
+   45 |             WorkbenchManipulator::removeManipulator(ptr);
+   46 |             break;
+   47 |         }
+   48 |     }
+   49 | }
+   50 | 
+   51 | WorkbenchManipulatorPython::WorkbenchManipulatorPython(const Py::Object& obj)
+   52 |     : object(obj)
+   53 | {
+   54 | }
+   55 | 
+   56 | WorkbenchManipulatorPython::~WorkbenchManipulatorPython()
+   57 | {
+   58 |     Base::PyGILStateLocker lock;
+   59 |     object = Py::None();
+   60 | }
+   61 | 
+   62 | /*!
+   63 |  * \brief WorkbenchManipulatorPython::modifyMenuBar
+   64 |  * \param menuBar
+   65 |  * The Python manipulator can be implemented as
+   66 |  * \code
+   67 |  * class Manipulator:
+   68 |  *   def modifyMenuBar(self):
+   69 |  *     return [{"remove" : "Std_Quit"},
+   70 |  *             {"append" : "Std_About", "menuItem" : "Std_DlgMacroRecord"},
+   71 |  *             {"insert" : "Std_About", "menuItem" : "Std_DlgParameter"}
+   72 |  *             {"insert" : "Std_Windows", "menuItem" : "Std_DlgParameter", "after" : ""}]
+   73 |  *
+   74 |  * manip = Manipulator()
+   75 |  * Gui.addWorkbenchManipulator(manip)
+   76 |  * \endcode
+   77 |  * This manipulator removes the Std_Quit command, appends the Std_About command
+   78 |  * to the Macro menu, inserts it to the Tools menu before the Std_DlgParameter
+   79 |  * and adds the Std_Windows after the Std_DlgParameter command.
+   80 |  */
+   81 | void WorkbenchManipulatorPython::modifyMenuBar(MenuItem* menuBar)
+   82 | {
+   83 |     Base::PyGILStateLocker lock;
+   84 |     try {
+   85 |         tryModifyMenuBar(menuBar);
+   86 |     }
+   87 |     catch (Py::Exception&) {
+   88 |         Base::PyException exc; // extract the Python error text
+   89 |         exc.ReportException();
+   90 |     }
+   91 | }
+   92 | 
+   93 | void WorkbenchManipulatorPython::tryModifyMenuBar(MenuItem* menuBar)
+   94 | {
+   95 |     if (object.hasAttr(std::string("modifyMenuBar"))) {
+   96 |         Py::Callable method(object.getAttr(std::string("modifyMenuBar")));
+   97 |         Py::Tuple args;
+   98 |         Py::Object result = method.apply(args);
+   99 |         if (result.isDict()) {
+  100 |             tryModifyMenuBar(Py::Dict(result), menuBar);
+  101 |         }
+  102 |         else if (result.isSequence()) {
+  103 |             Py::Sequence list(result);
+  104 |             for (const auto& it : list) {
+  105 |                 if (it.isDict()) {
+  106 |                     tryModifyMenuBar(Py::Dict(it), menuBar);
+  107 |                 }
+  108 |             }
+  109 |         }
+  110 |     }
+  111 | }
+  112 | 
+  113 | // NOLINTNEXTLINE
+  114 | void WorkbenchManipulatorPython::tryModifyMenuBar(const Py::Dict& dict, MenuItem* menuBar)
+  115 | {
+  116 |     std::string insert("insert");
+  117 |     std::string append("append");
+  118 |     std::string remove("remove");
+  119 | 
+  120 |     // insert a new command
+  121 |     if (dict.hasKey(insert)) {
+  122 |         std::string command = static_cast<std::string>(Py::String(dict.getItem(insert)));
+  123 |         std::string itemName = static_cast<std::string>(Py::String(dict.getItem("menuItem")));
+  124 |         bool after = dict.hasKey(std::string("after"));
+  125 | 
+  126 |         if (auto par = menuBar->findParentOf(itemName)) {
+  127 |             if (MenuItem* item = par->findItem(itemName)) {
+  128 |                 if (after) {
+  129 |                     item = par->afterItem(item);
+  130 |                 }
+  131 | 
+  132 |                 if (item) {
+  133 |                     auto add = new MenuItem();  // NOLINT
+  134 |                     add->setCommand(command);
+  135 |                     par->insertItem(item, add);
+  136 |                 }
+  137 |             }
+  138 |         }
+  139 |     }
+  140 |     // append a command
+  141 |     else if (dict.hasKey(append)) {
+  142 |         std::string command = static_cast<std::string>(Py::String(dict.getItem(append)));
+  143 |         std::string itemName = static_cast<std::string>(Py::String(dict.getItem("menuItem")));
+  144 | 
+  145 |         if (auto par = menuBar->findParentOf(itemName)) {
+  146 |             auto add = new MenuItem();  // NOLINT
+  147 |             add->setCommand(command);
+  148 |             par->appendItem(add);
+  149 |         }
+  150 |     }
+  151 |     // remove a command
+  152 |     else if (dict.hasKey(remove)) {
+  153 |         std::string command = static_cast<std::string>(Py::String(dict.getItem(remove)));
+  154 |         if (auto par = menuBar->findParentOf(command)) {
+  155 |             if (MenuItem* item = par->findItem(command)) {
+  156 |                 if (item == menuBar) {
+  157 |                     // Can't remove the menubar itself - Coverity issue 512853
+  158 |                     return;
+  159 |                 }
+  160 |                 par->removeItem(item);
+  161 |                 delete item;  // NOLINT
+  162 |             }
+  163 |         }
+  164 | 
+  165 |     }
+  166 | }
+  167 | 
+  168 | /*!
+  169 |  * \brief WorkbenchManipulatorPython::modifyContextMenu
+  170 |  * \param menuBar
+  171 |  * The Python manipulator can be implemented as
+  172 |  * \code
+  173 |  * class Manipulator:
+  174 |  *   def modifyContextMenu(self, recipient):
+  175 |  *     if recipient == "View":
+  176 |  *       return [{"remove" : "Standard views"},
+  177 |  *               {"insert" : "Std_Windows", "menuItem" : "View_Measure_Toggle_All"}]
+  178 |  *
+  179 |  * manip = Manipulator()
+  180 |  * Gui.addWorkbenchManipulator(manip)
+  181 |  * \endcode
+  182 |  * This manipulator removes the "Standard views sub-menu and
+  183 |  * adds the Std_Windows before the View_Measure_Toggle_All command.
+  184 |  */
+  185 | void WorkbenchManipulatorPython::modifyContextMenu(const char* recipient, MenuItem* menuBar)
+  186 | {
+  187 |     Base::PyGILStateLocker lock;
+  188 |     try {
+  189 |         tryModifyContextMenu(recipient, menuBar);
+  190 |     }
+  191 |     catch (Py::Exception&) {
+  192 |         Base::PyException exc; // extract the Python error text
+  193 |         exc.ReportException();
+  194 |     }
+  195 | }
+  196 | 
+  197 | void WorkbenchManipulatorPython::tryModifyContextMenu(const char* recipient, MenuItem* menuBar)
+  198 | {
+  199 |     if (object.hasAttr(std::string("modifyContextMenu"))) {
+  200 |         Py::Callable method(object.getAttr(std::string("modifyContextMenu")));
+  201 |         Py::Tuple args(1);
+  202 |         args.setItem(0, Py::String(recipient));
+  203 |         Py::Object result = method.apply(args);
+  204 |         if (result.isDict()) {
+  205 |             tryModifyContextMenu(Py::Dict(result), menuBar);
+  206 |         }
+  207 |         else if (result.isSequence()) {
+  208 |             Py::Sequence list(result);
+  209 |             for (const auto& it : list) {
+  210 |                 if (it.isDict()) {
+  211 |                     tryModifyContextMenu(Py::Dict(it), menuBar);
+  212 |                 }
+  213 |             }
+  214 |         }
+  215 |     }
+  216 | }
+  217 | 
+  218 | void WorkbenchManipulatorPython::tryModifyContextMenu(const Py::Dict& dict, MenuItem* menuBar)
+  219 | {
+  220 |     tryModifyMenuBar(dict, menuBar);
+  221 | }
+  222 | 
+  223 | void WorkbenchManipulatorPython::modifyToolBars(ToolBarItem* toolBar)
+  224 | {
+  225 |     Base::PyGILStateLocker lock;
+  226 |     try {
+  227 |         tryModifyToolBar(toolBar);
+  228 |     }
+  229 |     catch (Py::Exception&) {
+  230 |         Base::PyException exc; // extract the Python error text
+  231 |         exc.ReportException();
+  232 |     }
+  233 | }
+  234 | 
+  235 | /*!
+  236 |  * \brief WorkbenchManipulatorPython::tryModifyToolBar
+  237 |  * \param toolBar
+  238 |  * The Python manipulator can be implemented as
+  239 |  * \code
+  240 |  * class Manipulator:
+  241 |  *   def modifyToolBars(self):
+  242 |        return [{"remove" : "Macro"},
+  243 |                {"append" : "Std_Quit", "toolBar" : "File"},
+  244 |  *             {"insert" : "Std_Cut", "toolItem" : "Std_New"}]
+  245 |  *
+  246 |  * manip = Manipulator()
+  247 |  * Gui.addWorkbenchManipulator(manip)
+  248 |  * \endcode
+  249 |  * This manipulator removes the Macro toolbar, adds the
+  250 |  * Std_Quit to the File toolbar and adds Std_Cut the
+  251 |  * command to the toolbar where Std_New is part of.
+  252 |  */
+  253 | void WorkbenchManipulatorPython::tryModifyToolBar(ToolBarItem* toolBar)
+  254 | {
+  255 |     if (object.hasAttr(std::string("modifyToolBars"))) {
+  256 |         Py::Callable method(object.getAttr(std::string("modifyToolBars")));
+  257 |         Py::Tuple args;
+  258 |         Py::Object result = method.apply(args);
+  259 |         if (result.isDict()) {
+  260 |             tryModifyToolBar(Py::Dict(result), toolBar);
+  261 |         }
+  262 |         else if (result.isSequence()) {
+  263 |             Py::Sequence list(result);
+  264 |             for (const auto& it : list) {
+  265 |                 if (it.isDict()) {
+  266 |                     tryModifyToolBar(Py::Dict(it), toolBar);
+  267 |                 }
+  268 |             }
+  269 |         }
+  270 |     }
+  271 | }
+  272 | 
+  273 | // NOLINTNEXTLINE
+  274 | void WorkbenchManipulatorPython::tryModifyToolBar(const Py::Dict& dict, ToolBarItem* toolBar)
+  275 | {
+  276 |     std::string insert("insert");
+  277 |     std::string append("append");
+  278 |     std::string remove("remove");
+  279 | 
+  280 |     // insert a new command
+  281 |     if (dict.hasKey(insert)) {
+  282 | 
+  283 |         std::string command = static_cast<std::string>(Py::String(dict.getItem(insert)));
+  284 |         std::string itemName = static_cast<std::string>(Py::String(dict.getItem("toolItem")));
+  285 | 
+  286 |         for (auto it : toolBar->getItems()) {
+  287 |             if (ToolBarItem* item = it->findItem(itemName)) {
+  288 |                 auto add = new ToolBarItem();  // NOLINT
+  289 |                 add->setCommand(command);
+  290 |                 it->insertItem(item, add);
+  291 |                 break;
+  292 |             }
+  293 |         }
+  294 |     }
+  295 |     // append a command
+  296 |     else if (dict.hasKey(append)) {
+  297 |         std::string command = static_cast<std::string>(Py::String(dict.getItem(append)));
+  298 |         std::string itemName = static_cast<std::string>(Py::String(dict.getItem("toolBar")));
+  299 | 
+  300 |         if (ToolBarItem* item = toolBar->findItem(itemName)) {
+  301 |             auto add = new ToolBarItem();  // NOLINT
+  302 |             add->setCommand(command);
+  303 |             item->appendItem(add);
+  304 |         }
+  305 |     }
+  306 |     // remove a command or toolbar
+  307 |     else if (dict.hasKey(remove)) {
+  308 |         std::string command = static_cast<std::string>(Py::String(dict.getItem(remove)));
+  309 | 
+  310 |         if (ToolBarItem* item = toolBar->findItem(command)) {
+  311 |             toolBar->removeItem(item);
+  312 |             delete item;  // NOLINT
+  313 |         }
+  314 |         else {
+  315 |             for (auto it : toolBar->getItems()) {
+  316 |                 if (ToolBarItem* item = it->findItem(command)) {
+  317 |                     if (item == toolBar) {
+  318 |                         // Can't remove the toolBar itself - Coverity issue 513838
+  319 |                         return;
+  320 |                     }
+  321 |                     it->removeItem(item);
+  322 |                     delete item;  // NOLINT
+  323 |                     break;
+  324 |                 }
+  325 |             }
+  326 |         }
+  327 |     }
+  328 | }
+  329 | 
+  330 | void WorkbenchManipulatorPython::modifyDockWindows(DockWindowItems* dockWindow)
+  331 | {
+  332 |     Base::PyGILStateLocker lock;
+  333 |     try {
+  334 |         tryModifyDockWindows(dockWindow);
+  335 |     }
+  336 |     catch (Py::Exception&) {
+  337 |         Base::PyException exc; // extract the Python error text
+  338 |         exc.ReportException();
+  339 |     }
+  340 | }
+  341 | 
+  342 | void WorkbenchManipulatorPython::tryModifyDockWindows(DockWindowItems* dockWindow)
+  343 | {
+  344 |     if (object.hasAttr(std::string("modifyDockWindows"))) {
+  345 |         Py::Callable method(object.getAttr(std::string("modifyDockWindows")));
+  346 |         Py::Tuple args;
+  347 |         Py::Object result = method.apply(args);
+  348 |         if (result.isDict()) {
+  349 |             tryModifyDockWindows(Py::Dict(result), dockWindow);
+  350 |         }
+  351 |         else if (result.isSequence()) {
+  352 |             Py::Sequence list(result);
+  353 |             for (const auto& it : list) {
+  354 |                 if (it.isDict()) {
+  355 |                     tryModifyDockWindows(Py::Dict(it), dockWindow);
+  356 |                 }
+  357 |             }
+  358 |         }
+  359 |     }
+  360 | }
+  361 | 
+  362 | void WorkbenchManipulatorPython::tryModifyDockWindows([[maybe_unused]]const Py::Dict& dict,
+  363 |                                                       [[maybe_unused]]DockWindowItems* dockWindow)
+  364 | {
+  365 | }
+```
+
+### File: `src/Mod/TechDraw/App/EdgeWalker.cpp` (at 290bdc79d1ad)
+```
+    1 | /***************************************************************************
+    2 |  *   Copyright (c) 2016 WandererFan <wandererfan@gmail.com>                *
+    3 |  *                                                                         *
+    4 |  *   This file is part of the FreeCAD CAx development system.              *
+    5 |  *                                                                         *
+    6 |  *   This library is free software; you can redistribute it and/or         *
+    7 |  *   modify it under the terms of the GNU Library General Public           *
+    8 |  *   License as published by the Free Software Foundation; either          *
+    9 |  *   version 2 of the License, or (at your option) any later version.      *
+   10 |  *                                                                         *
+   11 |  *   This library  is distributed in the hope that it will be useful,      *
+   12 |  *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
+   13 |  *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
+   14 |  *   GNU Library General Public License for more details.                  *
+   15 |  *                                                                         *
+   16 |  *   You should have received a copy of the GNU Library General Public     *
+   17 |  *   License along with this library; see the file COPYING.LIB. If not,    *
+   18 |  *   write to the Free Software Foundation, Inc., 59 Temple Place,         *
+   19 |  *   Suite 330, Boston, MA  02111-1307, USA                                *
+   20 |  *                                                                         *
+   21 |  ***************************************************************************/
+   22 | /*                                                                         *
+   23 |  * Some material based on Boost sample code                                */
+   24 | // Distributed under the Boost Software License, Version 1.0. (See
+   25 | // http://www.boost.org/LICENSE_1_0.txt)
+   26 | //**************************************************************************
+   27 | 
+   28 | #include "PreCompiled.h"
+   29 | 
+   30 | #ifndef _

@@ -1,0 +1,1446 @@
+# Pull Request Under Review
+- Repository: bitcoin/bitcoin
+- Language: C++
+- PR Number: #31886
+- Title: cli: return local services in -netinfo
+- Base Commit: d1b583181dcc31613cd586d63329cb4c4a586972
+- Review Commit: 724546e28a5778e1c3f5100406ed7237f76aab55
+
+## Unified Diff
+```diff
+diff --git a/src/bitcoin-cli.cpp b/src/bitcoin-cli.cpp
+index 75911d0..e51d4a3 100644
+--- a/src/bitcoin-cli.cpp
++++ b/src/bitcoin-cli.cpp
+@@ -481,6 +481,16 @@ private:
+         }
+         return str;
+     }
++    std::string ServicesList(const UniValue& services)
++    {
++        std::vector<std::string> v;
++        for (size_t i = 0; i < services.size(); ++i) {
++            std::string s{ToLower((services[i].get_str()))};
++            std::ranges::replace(s, '_', ' ');
++            v.push_back(s);
++        }
++        return Join(v, ", ");
++    }
+ 
+ public:
+     static constexpr int ID_PEERINFO = 0;
+@@ -572,7 +582,8 @@ public:
+         }
+ 
+         // Generate report header.
+-        std::string result{strprintf("%s client %s%s - server %i%s\n\n", CLIENT_NAME, FormatFullVersion(), ChainToString(), networkinfo["protocolversion"].getInt<int>(), networkinfo["subversion"].get_str())};
++        const std::string_view services{DetailsRequested() ? strprintf(" - services %s", FormatServices(networkinfo["localservicesnames"])) : ""};
++        std::string result{strprintf("%s client %s%s - server %i%s%s\n\n", CLIENT_NAME, FormatFullVersion(), ChainToString(), networkinfo["protocolversion"].getInt<int>(), networkinfo["subversion"].get_str(), services)};
+ 
+         // Report detailed peer connections list sorted by direction and minimum ping time.
+         if (DetailsRequested() && !m_peers.empty()) {
+@@ -654,6 +665,9 @@ public:
+         }
+ 
+         // Report local addresses, ports, and scores.
++        if (!DetailsRequested()) {
++            result += strprintf("\n\nLocal services: %s", ServicesList(networkinfo["localservicesnames"]));
++        }
+         result += "\n\nLocal addresses";
+         const std::vector<UniValue>& local_addrs{networkinfo["localaddresses"].getValues()};
+         if (local_addrs.empty()) {
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `src/bitcoin-cli.cpp` (at 724546e28a57)
+```
+    1 | // Copyright (c) 2009-2010 Satoshi Nakamoto
+    2 | // Copyright (c) 2009-2022 The Bitcoin Core developers
+    3 | // Distributed under the MIT software license, see the accompanying
+    4 | // file COPYING or http://www.opensource.org/licenses/mit-license.php.
+    5 | 
+    6 | #include <bitcoin-build-config.h> // IWYU pragma: keep
+    7 | 
+    8 | #include <chainparamsbase.h>
+    9 | #include <clientversion.h>
+   10 | #include <common/args.h>
+   11 | #include <common/system.h>
+   12 | #include <compat/compat.h>
+   13 | #include <compat/stdin.h>
+   14 | #include <policy/feerate.h>
+   15 | #include <rpc/client.h>
+   16 | #include <rpc/mining.h>
+   17 | #include <rpc/protocol.h>
+   18 | #include <rpc/request.h>
+   19 | #include <tinyformat.h>
+   20 | #include <univalue.h>
+   21 | #include <util/chaintype.h>
+   22 | #include <util/exception.h>
+   23 | #include <util/strencodings.h>
+   24 | #include <util/time.h>
+   25 | #include <util/translation.h>
+   26 | 
+   27 | #include <algorithm>
+   28 | #include <chrono>
+   29 | #include <cmath>
+   30 | #include <cstdio>
+   31 | #include <functional>
+   32 | #include <memory>
+   33 | #include <optional>
+   34 | #include <string>
+   35 | #include <tuple>
+   36 | 
+   37 | #ifndef WIN32
+   38 | #include <unistd.h>
+   39 | #endif
+   40 | 
+   41 | #include <event2/buffer.h>
+   42 | #include <event2/keyvalq_struct.h>
+   43 | #include <support/events.h>
+   44 | 
+   45 | using util::Join;
+   46 | using util::ToString;
+   47 | 
+   48 | // The server returns time values from a mockable system clock, but it is not
+   49 | // trivial to get the mocked time from the server, nor is it needed for now, so
+   50 | // just use a plain system_clock.
+   51 | using CliClock = std::chrono::system_clock;
+   52 | 
+   53 | const TranslateFn G_TRANSLATION_FUN{nullptr};
+   54 | 
+   55 | static const char DEFAULT_RPCCONNECT[] = "127.0.0.1";
+   56 | static const int DEFAULT_HTTP_CLIENT_TIMEOUT=900;
+   57 | static constexpr int DEFAULT_WAIT_CLIENT_TIMEOUT = 0;
+   58 | static const bool DEFAULT_NAMED=false;
+   59 | static const int CONTINUE_EXECUTION=-1;
+   60 | static constexpr uint8_t NETINFO_MAX_LEVEL{4};
+   61 | static constexpr int8_t UNKNOWN_NETWORK{-1};
+   62 | // See GetNetworkName() in netbase.cpp
+   63 | static constexpr std::array NETWORKS{"not_publicly_routable", "ipv4", "ipv6", "onion", "i2p", "cjdns", "internal"};
+   64 | static constexpr std::array NETWORK_SHORT_NAMES{"npr", "ipv4", "ipv6", "onion", "i2p", "cjdns", "int"};
+   65 | static constexpr std::array UNREACHABLE_NETWORK_IDS{/*not_publicly_routable*/0, /*internal*/6};
+   66 | 
+   67 | /** Default number of blocks to generate for RPC generatetoaddress. */
+   68 | static const std::string DEFAULT_NBLOCKS = "1";
+   69 | 
+   70 | /** Default -color setting. */
+   71 | static const std::string DEFAULT_COLOR_SETTING{"auto"};
+   72 | 
+   73 | static void SetupCliArgs(ArgsManager& argsman)
+   74 | {
+   75 |     SetupHelpOptions(argsman);
+   76 | 
+   77 |     const auto defaultBaseParams = CreateBaseChainParams(ChainType::MAIN);
+   78 |     const auto testnetBaseParams = CreateBaseChainParams(ChainType::TESTNET);
+   79 |     const auto testnet4BaseParams = CreateBaseChainParams(ChainType::TESTNET4);
+   80 |     const auto signetBaseParams = CreateBaseChainParams(ChainType::SIGNET);
+   81 |     const auto regtestBaseParams = CreateBaseChainParams(ChainType::REGTEST);
+   82 | 
+   83 |     argsman.AddArg("-version", "Print version and exit", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+   84 |     argsman.AddArg("-conf=<file>", strprintf("Specify configuration file. Relative paths will be prefixed by datadir location. (default: %s)", BITCOIN_CONF_FILENAME), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+   85 |     argsman.AddArg("-datadir=<dir>", "Specify data directory", ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION, OptionsCategory::OPTIONS);
+   86 |     argsman.AddArg("-generate",
+   87 |                    strprintf("Generate blocks, equivalent to RPC getnewaddress followed by RPC generatetoaddress. Optional positional integer "
+   88 |                              "arguments are number of blocks to generate (default: %s) and maximum iterations to try (default: %s), equivalent to "
+   89 |                              "RPC generatetoaddress nblocks and maxtries arguments. Example: bitcoin-cli -generate 4 1000",
+   90 |                              DEFAULT_NBLOCKS, DEFAULT_MAX_TRIES),
+   91 |                    ArgsManager::ALLOW_ANY, OptionsCategory::CLI_COMMANDS);
+   92 |     argsman.AddArg("-addrinfo", "Get the number of addresses known to the node, per network and total, after filtering for quality and recency. The total number of addresses known to the node may be higher.", ArgsManager::ALLOW_ANY, OptionsCategory::CLI_COMMANDS);
+   93 |     argsman.AddArg("-getinfo", "Get general information from the remote server. Note that unlike server-side RPC calls, the output of -getinfo is the result of multiple non-atomic requests. Some entries in the output may represent results from different states (e.g. wallet balance may be as of a different block from the chain state reported)", ArgsManager::ALLOW_ANY, OptionsCategory::CLI_COMMANDS);
+   94 |     argsman.AddArg("-netinfo", strprintf("Get network peer connection information from the remote server. An optional argument from 0 to %d can be passed for different peers listings (default: 0). If a non-zero value is passed, an additional \"outonly\" (or \"o\") argument can be passed to see outbound peers only. Pass \"help\" (or \"h\") for detailed help documentation.", NETINFO_MAX_LEVEL), ArgsManager::ALLOW_ANY, OptionsCategory::CLI_COMMANDS);
+   95 | 
+   96 |     SetupChainParamsBaseOptions(argsman);
+   97 |     argsman.AddArg("-color=<when>", strprintf("Color setting for CLI output (default: %s). Valid values: always, auto (add color codes when standard output is connected to a terminal and OS is not WIN32), never. Only applies to the output of -getinfo.", DEFAULT_COLOR_SETTING), ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION, OptionsCategory::OPTIONS);
+   98 |     argsman.AddArg("-named", strprintf("Pass named instead of positional arguments (default: %s)", DEFAULT_NAMED), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+   99 |     argsman.AddArg("-rpcclienttimeout=<n>", strprintf("Timeout in seconds during HTTP requests, or 0 for no timeout. (default: %d)", DEFAULT_HTTP_CLIENT_TIMEOUT), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+  100 |     argsman.AddArg("-rpcconnect=<ip>", strprintf("Send commands to node running on <ip> (default: %s)", DEFAULT_RPCCONNECT), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+  101 |     argsman.AddArg("-rpccookiefile=<loc>", "Location of the auth cookie. Relative paths will be prefixed by a net-specific datadir location. (default: data dir)", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+  102 |     argsman.AddArg("-rpcpassword=<pw>", "Password for JSON-RPC connections", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+  103 |     argsman.AddArg("-rpcport=<port>", strprintf("Connect to JSON-RPC on <port> (default: %u, testnet: %u, testnet4: %u, signet: %u, regtest: %u)", defaultBaseParams->RPCPort(), testnetBaseParams->RPCPort(), testnet4BaseParams->RPCPort(), signetBaseParams->RPCPort(), regtestBaseParams->RPCPort()), ArgsManager::ALLOW_ANY | ArgsManager::NETWORK_ONLY, OptionsCategory::OPTIONS);
+  104 |     argsman.AddArg("-rpcuser=<user>", "Username for JSON-RPC connections", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+  105 |     argsman.AddArg("-rpcwait", "Wait for RPC server to start", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+  106 |     argsman.AddArg("-rpcwaittimeout=<n>", strprintf("Timeout in seconds to wait for the RPC server to start, or 0 for no timeout. (default: %d)", DEFAULT_WAIT_CLIENT_TIMEOUT), ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION, OptionsCategory::OPTIONS);
+  107 |     argsman.AddArg("-rpcwallet=<walletname>", "Send RPC for non-default wallet on RPC server (needs to exactly match corresponding -wallet option passed to bitcoind). This changes the RPC endpoint used, e.g. http://127.0.0.1:8332/wallet/<walletname>", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+  108 |     argsman.AddArg("-stdin", "Read extra arguments from standard input, one per line until EOF/Ctrl-D (recommended for sensitive information such as passphrases). When combined with -stdinrpcpass, the first line from standard input is used for the RPC password.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+  109 |     argsman.AddArg("-stdinrpcpass", "Read RPC password from standard input as a single line. When combined with -stdin, the first line from standard input is used for the RPC password. When combined with -stdinwalletpassphrase, -stdinrpcpass consumes the first line, and -stdinwalletpassphrase consumes the second.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+  110 |     argsman.AddArg("-stdinwalletpassphrase", "Read wallet passphrase from standard input as a single line. When combined with -stdin, the first line from standard input is used for the wallet passphrase.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+  111 | }
+  112 | 
+  113 | std::optional<std::string> RpcWalletName(const ArgsManager& args)
+  114 | {
+  115 |     // Check IsArgNegated to return nullopt instead of "0" if -norpcwallet is specified
+  116 |     if (args.IsArgNegated("-rpcwallet")) return std::nullopt;
+  117 |     return args.GetArg("-rpcwallet");
+  118 | }
+  119 | 
+  120 | /** libevent event log callback */
+  121 | static void libevent_log_cb(int severity, const char *msg)
+  122 | {
+  123 |     // Ignore everything other than errors
+  124 |     if (severity >= EVENT_LOG_ERR) {
+  125 |         throw std::runtime_error(strprintf("libevent error: %s", msg));
+  126 |     }
+  127 | }
+  128 | 
+  129 | //
+  130 | // Exception thrown on connection error.  This error is used to determine
+  131 | // when to wait if -rpcwait is given.
+  132 | //
+  133 | class CConnectionFailed : public std::runtime_error
+  134 | {
+  135 | public:
+  136 | 
+  137 |     explicit inline CConnectionFailed(const std::string& msg) :
+  138 |         std::runtime_error(msg)
+  139 |     {}
+  140 | 
+  141 | };
+  142 | 
+  143 | //
+  144 | // This function returns either one of EXIT_ codes when it's expected to stop the process or
+  145 | // CONTINUE_EXECUTION when it's expected to continue further.
+  146 | //
+  147 | static int AppInitRPC(int argc, char* argv[])
+  148 | {
+  149 |     SetupCliArgs(gArgs);
+  150 |     std::string error;
+  151 |     if (!gArgs.ParseParameters(argc, argv, error)) {
+  152 |         tfm::format(std::cerr, "Error parsing command line arguments: %s\n", error);
+  153 |         return EXIT_FAILURE;
+  154 |     }
+  155 |     if (argc < 2 || HelpRequested(gArgs) || gArgs.GetBoolArg("-version", false)) {
+  156 |         std::string strUsage = CLIENT_NAME " RPC client version " + FormatFullVersion() + "\n";
+  157 | 
+  158 |         if (gArgs.GetBoolArg("-version", false)) {
+  159 |             strUsage += FormatParagraph(LicenseInfo());
+  160 |         } else {
+  161 |             strUsage += "\n"
+  162 |                 "The bitcoin-cli utility provides a command line interface to interact with a " CLIENT_NAME " RPC server.\n"
+  163 |                 "\nIt can be used to query network information, manage wallets, create or broadcast transactions, and control the " CLIENT_NAME " server.\n"
+  164 |                 "\nUse the \"help\" command to list all commands. Use \"help <command>\" to show help for that command.\n"
+  165 |                 "The -named option allows you to specify parameters using the key=value format, eliminating the need to pass unused positional parameters.\n"
+  166 |                 "\n"
+  167 |                 "Usage: bitcoin-cli [options] <command> [params]\n"
+  168 |                 "or:    bitcoin-cli [options] -named <command> [name=value]...\n"
+  169 |                 "or:    bitcoin-cli [options] help\n"
+  170 |                 "or:    bitcoin-cli [options] help <command>\n"
+  171 |                 "\n";
+  172 |             strUsage += "\n" + gArgs.GetHelpMessage();
+  173 |         }
+  174 | 
+  175 |         tfm::format(std::cout, "%s", strUsage);
+  176 |         if (argc < 2) {
+  177 |             tfm::format(std::cerr, "Error: too few parameters\n");
+  178 |             return EXIT_FAILURE;
+  179 |         }
+  180 |         return EXIT_SUCCESS;
+  181 |     }
+  182 |     if (!CheckDataDirOption(gArgs)) {
+  183 |         tfm::format(std::cerr, "Error: Specified data directory \"%s\" does not exist.\n", gArgs.GetArg("-datadir", ""));
+  184 |         return EXIT_FAILURE;
+  185 |     }
+  186 |     if (!gArgs.ReadConfigFiles(error, true)) {
+  187 |         tfm::format(std::cerr, "Error reading configuration file: %s\n", error);
+  188 |         return EXIT_FAILURE;
+  189 |     }
+  190 |     // Check for chain settings (BaseParams() calls are only valid after this clause)
+  191 |     try {
+  192 |         SelectBaseParams(gArgs.GetChainType());
+  193 |     } catch (const std::exception& e) {
+  194 |         tfm::format(std::cerr, "Error: %s\n", e.what());
+  195 |         return EXIT_FAILURE;
+  196 |     }
+  197 |     return CONTINUE_EXECUTION;
+  198 | }
+  199 | 
+  200 | 
+  201 | /** Reply structure for request_done to fill in */
+  202 | struct HTTPReply
+  203 | {
+  204 |     HTTPReply() = default;
+  205 | 
+  206 |     int status{0};
+  207 |     int error{-1};
+  208 |     std::string body;
+  209 | };
+  210 | 
+  211 | static std::string http_errorstring(int code)
+  212 | {
+  213 |     switch(code) {
+  214 |     case EVREQ_HTTP_TIMEOUT:
+  215 |         return "timeout reached";
+  216 |     case EVREQ_HTTP_EOF:
+  217 |         return "EOF reached";
+  218 |     case EVREQ_HTTP_INVALID_HEADER:
+  219 |         return "error while reading header, or invalid header";
+  220 |     case EVREQ_HTTP_BUFFER_ERROR:
+  221 |         return "error encountered while reading or writing";
+  222 |     case EVREQ_HTTP_REQUEST_CANCEL:
+  223 |         return "request was canceled";
+  224 |     case EVREQ_HTTP_DATA_TOO_LONG:
+  225 |         return "response body is larger than allowed";
+  226 |     default:
+  227 |         return "unknown";
+  228 |     }
+  229 | }
+  230 | 
+  231 | static void http_request_done(struct evhttp_request *req, void *ctx)
+  232 | {
+  233 |     HTTPReply *reply = static_cast<HTTPReply*>(ctx);
+  234 | 
+  235 |     if (req == nullptr) {
+  236 |         /* If req is nullptr, it means an error occurred while connecting: the
+  237 |          * error code will have been passed to http_error_cb.
+  238 |          */
+  239 |         reply->status = 0;
+  240 |         return;
+  241 |     }
+  242 | 
+  243 |     reply->status = evhttp_request_get_response_code(req);
+  244 | 
+  245 |     struct evbuffer *buf = evhttp_request_get_input_buffer(req);
+  246 |     if (buf)
+  247 |     {
+  248 |         size_t size = evbuffer_get_length(buf);
+  249 |         const char *data = (const char*)evbuffer_pullup(buf, size);
+  250 |         if (data)
+  251 |             reply->body = std::string(data, size);
+  252 |         evbuffer_drain(buf, size);
+  253 |     }
+  254 | }
+  255 | 
+  256 | static void http_error_cb(enum evhttp_request_error err, void *ctx)
+  257 | {
+  258 |     HTTPReply *reply = static_cast<HTTPReply*>(ctx);
+  259 |     reply->error = err;
+  260 | }
+  261 | 
+  262 | /** Class that handles the conversion from a command-line to a JSON-RPC request,
+  263 |  * as well as converting back to a JSON object that can be shown as result.
+  264 |  */
+  265 | class BaseRequestHandler
+  266 | {
+  267 | public:
+  268 |     virtual ~BaseRequestHandler() = default;
+  269 |     virtual UniValue PrepareRequest(const std::string& method, const std::vector<std::string>& args) = 0;
+  270 |     virtual UniValue ProcessReply(const UniValue &batch_in) = 0;
+  271 | };
+  272 | 
+  273 | /** Process addrinfo requests */
+  274 | class AddrinfoRequestHandler : public BaseRequestHandler
+  275 | {
+  276 | private:
+  277 |     int8_t NetworkStringToId(const std::string& str) const
+  278 |     {
+  279 |         for (size_t i = 0; i < NETWORKS.size(); ++i) {
+  280 |             if (str == NETWORKS[i]) return i;
+  281 |         }
+  282 |         return UNKNOWN_NETWORK;
+  283 |     }
+  284 | 
+  285 | public:
+  286 |     UniValue PrepareRequest(const std::string& method, const std::vector<std::string>& args) override
+  287 |     {
+  288 |         if (!args.empty()) {
+  289 |             throw std::runtime_error("-addrinfo takes no arguments");
+  290 |         }
+  291 |         UniValue params{RPCConvertValues("getnodeaddresses", std::vector<std::string>{{"0"}})};
+  292 |         return JSONRPCRequestObj("getnodeaddresses", params, 1);
+  293 |     }
+  294 | 
+  295 |     UniValue ProcessReply(const UniValue& reply) override
+  296 |     {
+  297 |         if (!reply["error"].isNull()) return reply;
+  298 |         const std::vector<UniValue>& nodes{reply["result"].getValues()};
+  299 |         if (!nodes.empty() && nodes.at(0)["network"].isNull()) {
+  300 |             throw std::runtime_error("-addrinfo requires bitcoind server to be running v22.0 and up");
+  301 |         }
+  302 |         // Count the number of peers known to our node, by network.
+  303 |         std::array<uint64_t, NETWORKS.size()> counts{{}};
+  304 |         for (const UniValue& node : nodes) {
+  305 |             std::string network_name{node["network"].get_str()};
+  306 |             const int8_t network_id{NetworkStringToId(network_name)};
+  307 |             if (network_id == UNKNOWN_NETWORK) continue;
+  308 |             ++counts.at(network_id);
+  309 |         }
+  310 |         // Prepare result to return to user.
+  311 |         UniValue result{UniValue::VOBJ}, addresses{UniValue::VOBJ};
+  312 |         uint64_t total{0}; // Total address count
+  313 |         for (size_t i = 1; i < NETWORKS.size() - 1; ++i) {
+  314 |             addresses.pushKV(NETWORKS[i], counts.at(i));
+  315 |             total += counts.at(i);
+  316 |         }
+  317 |         addresses.pushKV("total", total);
+  318 |         result.pushKV("addresses_known", std::move(addresses));
+  319 |         return JSONRPCReplyObj(std::move(result), NullUniValue, /*id=*/1, JSONRPCVersion::V2);
+  320 |     }
+  321 | };
+  322 | 
+  323 | /** Process getinfo requests */
+  324 | class GetinfoRequestHandler: public BaseRequestHandler
+  325 | {
+  326 | public:
+  327 |     const int ID_NETWORKINFO = 0;
+  328 |     const int ID_BLOCKCHAININFO = 1;
+  329 |     const int ID_WALLETINFO = 2;
+  330 |     const int ID_BALANCES = 3;
+  331 | 
+  332 |     /** Create a simulated `getinfo` request. */
+  333 |     UniValue PrepareRequest(const std::string& method, const std::vector<std::string>& args) override
+  334 |     {
+  335 |         if (!args.empty()) {
+  336 |             throw std::runtime_error("-getinfo takes no arguments");
+  337 |         }
+  338 |         UniValue result(UniValue::VARR);
+  339 |         result.push_back(JSONRPCRequestObj("getnetworkinfo", NullUniValue, ID_NETWORKINFO));
+  340 |         result.push_back(JSONRPCRequestObj("getblockchaininfo", NullUniValue, ID_BLOCKCHAININFO));
+  341 |         result.push_back(JSONRPCRequestObj("getwalletinfo", NullUniValue, ID_WALLETINFO));
+  342 |         result.push_back(JSONRPCRequestObj("getbalances", NullUniValue, ID_BALANCES));
+  343 |         return result;
+  344 |     }
+  345 | 
+  346 |     /** Collect values from the batch and form a simulated `getinfo` reply. */
+  347 |     UniValue ProcessReply(const UniValue &batch_in) override
+  348 |     {
+  349 |         UniValue result(UniValue::VOBJ);
+  350 |         const std::vector<UniValue> batch = JSONRPCProcessBatchReply(batch_in);
+  351 |         // Errors in getnetworkinfo() and getblockchaininfo() are fatal, pass them on;
+  352 |         // getwalletinfo() and getbalances() are allowed to fail if there is no wallet.
+  353 |         if (!batch[ID_NETWORKINFO]["error"].isNull()) {
+  354 |             return batch[ID_NETWORKINFO];
+  355 |         }
+  356 |         if (!batch[ID_BLOCKCHAININFO]["error"].isNull()) {
+  357 |             return batch[ID_BLOCKCHAININFO];
+  358 |         }
+  359 |         result.pushKV("version", batch[ID_NETWORKINFO]["result"]["version"]);
+  360 |         result.pushKV("blocks", batch[ID_BLOCKCHAININFO]["result"]["blocks"]);
+  361 |         result.pushKV("headers", batch[ID_BLOCKCHAININFO]["result"]["headers"]);
+  362 |         result.pushKV("verificationprogress", batch[ID_BLOCKCHAININFO]["result"]["verificationprogress"]);
+  363 |         result.pushKV("timeoffset", batch[ID_NETWORKINFO]["result"]["timeoffset"]);
+  364 | 
+  365 |         UniValue connections(UniValue::VOBJ);
+  366 |         connections.pushKV("in", batch[ID_NETWORKINFO]["result"]["connections_in"]);
+  367 |         connections.pushKV("out", batch[ID_NETWORKINFO]["result"]["connections_out"]);
+  368 |         connections.pushKV("total", batch[ID_NETWORKINFO]["result"]["connections"]);
+  369 |         result.pushKV("connections", std::move(connections));
+  370 | 
+  371 |         result.pushKV("networks", batch[ID_NETWORKINFO]["result"]["networks"]);
+  372 |         result.pushKV("difficulty", batch[ID_BLOCKCHAININFO]["result"]["difficulty"]);
+  373 |         result.pushKV("chain", UniValue(batch[ID_BLOCKCHAININFO]["result"]["chain"]));
+  374 |         if (!batch[ID_WALLETINFO]["result"].isNull()) {
+  375 |             result.pushKV("has_wallet", true);
+  376 |             result.pushKV("keypoolsize", batch[ID_WALLETINFO]["result"]["keypoolsize"]);
+  377 |             result.pushKV("walletname", batch[ID_WALLETINFO]["result"]["walletname"]);
+  378 |             if (!batch[ID_WALLETINFO]["result"]["unlocked_until"].isNull()) {
+  379 |                 result.pushKV("unlocked_until", batch[ID_WALLETINFO]["result"]["unlocked_until"]);
+  380 |             }
+  381 |             result.pushKV("paytxfee", batch[ID_WALLETINFO]["result"]["paytxfee"]);
+  382 |         }
+  383 |         if (!batch[ID_BALANCES]["result"].isNull()) {
+  384 |             result.pushKV("balance", batch[ID_BALANCES]["result"]["mine"]["trusted"]);
+  385 |         }
+  386 |         result.pushKV("relayfee", batch[ID_NETWORKINFO]["result"]["relayfee"]);
+  387 |         result.pushKV("warnings", batch[ID_NETWORKINFO]["result"]["warnings"]);
+  388 |         return JSONRPCReplyObj(std::move(result), NullUniValue,  /*id=*/1, JSONRPCVersion::V2);
+  389 |     }
+  390 | };
+  391 | 
+  392 | /** Process netinfo requests */
+  393 | class NetinfoRequestHandler : public BaseRequestHandler
+  394 | {
+  395 | private:
+  396 |     std::array<std::array<uint16_t, NETWORKS.size() + 1>, 3> m_counts{{{}}}; //!< Peer counts by (in/out/total, networks/total)
+  397 |     uint8_t m_block_relay_peers_count{0};
+  398 |     uint8_t m_manual_peers_count{0};
+  399 |     int8_t NetworkStringToId(const std::string& str) const
+  400 |     {
+  401 |         for (size_t i = 0; i < NETWORKS.size(); ++i) {
+  402 |             if (str == NETWORKS[i]) return i;
+  403 |         }
+  404 |         return UNKNOWN_NETWORK;
+  405 |     }
+  406 |     uint8_t m_details_level{0}; //!< Optional user-supplied arg to set dashboard details level
+  407 |     bool DetailsRequested() const { return m_details_level > 0 && m_details_level < 5; }
+  408 |     bool IsAddressSelected() const { return m_details_level == 2 || m_details_level == 4; }
+  409 |     bool IsVersionSelected() const { return m_details_level == 3 || m_details_level == 4; }
+  410 |     bool m_outbound_only_selected{false};
+  411 |     bool m_is_asmap_on{false};
+  412 |     size_t m_max_addr_length{0};
+  413 |     size_t m_max_addr_processed_length{5};
+  414 |     size_t m_max_addr_rate_limited_length{6};
+  415 |     size_t m_max_age_length{5};
+  416 |     size_t m_max_id_length{2};
+  417 |     size_t m_max_services_length{6};
+  418 |     struct Peer {
+  419 |         std::string addr;
+  420 |         std::string sub_version;
+  421 |         std::string conn_type;
+  422 |         std::string network;
+  423 |         std::string age;
+  424 |         std::string services;
+  425 |         std::string transport_protocol_type;
+  426 |         double min_ping;
+  427 |         double ping;
+  428 |         int64_t addr_processed;
+  429 |         int64_t addr_rate_limited;
+  430 |         int64_t last_blck;
+  431 |         int64_t last_recv;
+  432 |         int64_t last_send;
+  433 |         int64_t last_trxn;
+  434 |         int id;
+  435 |         int mapped_as;
+  436 |         int version;
+  437 |         bool is_addr_relay_enabled;
+  438 |         bool is_bip152_hb_from;
+  439 |         bool is_bip152_hb_to;
+  440 |         bool is_outbound;
+  441 |         bool is_tx_relay;
+  442 |         bool operator<(const Peer& rhs) const { return std::tie(is_outbound, min_ping) < std::tie(rhs.is_outbound, rhs.min_ping); }
+  443 |     };
+  444 |     std::vector<Peer> m_peers;
+  445 |     std::string ChainToString() const
+  446 |     {
+  447 |         switch (gArgs.GetChainType()) {
+  448 |         case ChainType::TESTNET4:
+  449 |             return " testnet4";
+  450 |         case ChainType::TESTNET:
+  451 |             return " testnet";
+  452 |         case ChainType::SIGNET:
+  453 |             return " signet";
+  454 |         case ChainType::REGTEST:
+  455 |             return " regtest";
+  456 |         case ChainType::MAIN:
+  457 |             return "";
+  458 |         }
+  459 |         assert(false);
+  460 |     }
+  461 |     std::string PingTimeToString(double seconds) const
+  462 |     {
+  463 |         if (seconds < 0) return "";
+  464 |         const double milliseconds{round(1000 * seconds)};
+  465 |         return milliseconds > 999999 ? "-" : ToString(milliseconds);
+  466 |     }
+  467 |     std::string ConnectionTypeForNetinfo(const std::string& conn_type) const
+  468 |     {
+  469 |         if (conn_type == "outbound-full-relay") return "full";
+  470 |         if (conn_type == "block-relay-only") return "block";
+  471 |         if (conn_type == "manual" || conn_type == "feeler") return conn_type;
+  472 |         if (conn_type == "addr-fetch") return "addr";
+  473 |         return "";
+  474 |     }
+  475 |     std::string FormatServices(const UniValue& services)
+  476 |     {
+  477 |         std::string str;
+  478 |         for (size_t i = 0; i < services.size(); ++i) {
+  479 |             const std::string s{services[i].get_str()};
+  480 |             str += s == "NETWORK_LIMITED" ? 'l' : s == "P2P_V2" ? '2' : ToLower(s[0]);
+  481 |         }
+  482 |         return str;
+  483 |     }
+  484 |     std::string ServicesList(const UniValue& services)
+  485 |     {
+  486 |         std::vector<std::string> v;
+  487 |         for (size_t i = 0; i < services.size(); ++i) {
+  488 |             std::string s{ToLower((services[i].get_str()))};
+  489 |             std::ranges::replace(s, '_', ' ');
+  490 |             v.push_back(s);
+  491 |         }
+  492 |         return Join(v, ", ");
+  493 |     }
+  494 | 
+  495 | public:
+  496 |     static constexpr int ID_PEERINFO = 0;
+  497 |     static constexpr int ID_NETWORKINFO = 1;
+  498 | 
+  499 |     UniValue PrepareRequest(const std::string& method, const std::vector<std::string>& args) override
+  500 |     {
+  501 |         if (!args.empty()) {
+  502 |             uint8_t n{0};
+  503 |             if (ParseUInt8(args.at(0), &n)) {
+  504 |                 m_details_level = std::min(n, NETINFO_MAX_LEVEL);
+  505 |             } else {
+  506 |                 throw std::runtime_error(strprintf("invalid -netinfo level argument: %s\nFor more information, run: bitcoin-cli -netinfo help", args.at(0)));
+  507 |             }
+  508 |             if (args.size() > 1) {
+  509 |                 if (std::string_view s{args.at(1)}; n && (s == "o" || s == "outonly")) {
+  510 |                     m_outbound_only_selected = true;
+  511 |                 } else if (n) {
+  512 |                     throw std::runtime_error(strprintf("invalid -netinfo outonly argument: %s\nFor more information, run: bitcoin-cli -netinfo help", s));
+  513 |                 } else {
+  514 |                     throw std::runtime_error(strprintf("invalid -netinfo outonly argument: %s\nThe outonly argument is only valid for a level greater than 0 (the first argument). For more information, run: bitcoin-cli -netinfo help", s));
+  515 |                 }
+  516 |             }
+  517 |         }
+  518 |         UniValue result(UniValue::VARR);
+  519 |         result.push_back(JSONRPCRequestObj("getpeerinfo", NullUniValue, ID_PEERINFO));
+  520 |         result.push_back(JSONRPCRequestObj("getnetworkinfo", NullUniValue, ID_NETWORKINFO));
+  521 |         return result;
+  522 |     }
+  523 | 
+  524 |     UniValue ProcessReply(const UniValue& batch_in) override
+  525 |     {
+  526 |         const std::vector<UniValue> batch{JSONRPCProcessBatchReply(batch_in)};
+  527 |         if (!batch[ID_PEERINFO]["error"].isNull()) return batch[ID_PEERINFO];
+  528 |         if (!batch[ID_NETWORKINFO]["error"].isNull()) return batch[ID_NETWORKINFO];
+  529 | 
+  530 |         const UniValue& networkinfo{batch[ID_NETWORKINFO]["result"]};
+  531 |         if (networkinfo["version"].getInt<int>() < 209900) {
+  532 |             throw std::runtime_error("-netinfo requires bitcoind server to be running v0.21.0 and up");
+  533 |         }
+  534 |         const int64_t time_now{TicksSinceEpoch<std::chrono::seconds>(CliClock::now())};
+  535 | 
+  536 |         // Count peer connection totals, and if DetailsRequested(), store peer data in a vector of structs.
+  537 |         for (const UniValue& peer : batch[ID_PEERINFO]["result"].getValues()) {
+  538 |             const std::string network{peer["network"].get_str()};
+  539 |             const int8_t network_id{NetworkStringToId(network)};
+  540 |             if (network_id == UNKNOWN_NETWORK) continue;
+  541 |             const bool is_outbound{!peer["inbound"].get_bool()};
+  542 |             const bool is_tx_relay{peer["relaytxes"].isNull() ? true : peer["relaytxes"].get_bool()};
+  543 |             const std::string conn_type{peer["connection_type"].get_str()};
+  544 |             ++m_counts.at(is_outbound).at(network_id);      // in/out by network
+  545 |             ++m_counts.at(is_outbound).at(NETWORKS.size()); // in/out overall
+  546 |             ++m_counts.at(2).at(network_id);                // total by network
+  547 |             ++m_counts.at(2).at(NETWORKS.size());           // total overall
+  548 |             if (conn_type == "block-relay-only") ++m_block_relay_peers_count;
+  549 |             if (conn_type == "manual") ++m_manual_peers_count;
+  550 |             if (m_outbound_only_selected && !is_outbound) continue;
+  551 |             if (DetailsRequested()) {
+  552 |                 // Push data for this peer to the peers vector.
+  553 |                 const int peer_id{peer["id"].getInt<int>()};
+  554 |                 const int mapped_as{peer["mapped_as"].isNull() ? 0 : peer["mapped_as"].getInt<int>()};
+  555 |                 const int version{peer["version"].getInt<int>()};
+  556 |                 const int64_t addr_processed{peer["addr_processed"].isNull() ? 0 : peer["addr_processed"].getInt<int64_t>()};
+  557 |                 const int64_t addr_rate_limited{peer["addr_rate_limited"].isNull() ? 0 : peer["addr_rate_limited"].getInt<int64_t>()};
+  558 |                 const int64_t conn_time{peer["conntime"].getInt<int64_t>()};
+  559 |                 const int64_t last_blck{peer["last_block"].getInt<int64_t>()};
+  560 |                 const int64_t last_recv{peer["lastrecv"].getInt<int64_t>()};
+  561 |                 const int64_t last_send{peer["lastsend"].getInt<int64_t>()};
+  562 |                 const int64_t last_trxn{peer["last_transaction"].getInt<int64_t>()};
+  563 |                 const double min_ping{peer["minping"].isNull() ? -1 : peer["minping"].get_real()};
+  564 |                 const double ping{peer["pingtime"].isNull() ? -1 : peer["pingtime"].get_real()};
+  565 |                 const std::string addr{peer["addr"].get_str()};
+  566 |                 const std::string age{conn_time == 0 ? "" : ToString((time_now - conn_time) / 60)};
+  567 |                 const std::string services{FormatServices(peer["servicesnames"])};
+  568 |                 const std::string sub_version{peer["subver"].get_str()};
+  569 |                 const std::string transport{peer["transport_protocol_type"].isNull() ? "v1" : peer["transport_protocol_type"].get_str()};
+  570 |                 const bool is_addr_relay_enabled{peer["addr_relay_enabled"].isNull() ? false : peer["addr_relay_enabled"].get_bool()};
+  571 |                 const bool is_bip152_hb_from{peer["bip152_hb_from"].get_bool()};
+  572 |                 const bool is_bip152_hb_to{peer["bip152_hb_to"].get_bool()};
+  573 |                 m_peers.push_back({addr, sub_version, conn_type, NETWORK_SHORT_NAMES[network_id], age, services, transport, min_ping, ping, addr_processed, addr_rate_limited, last_blck, last_recv, last_send, last_trxn, peer_id, mapped_as, version, is_addr_relay_enabled, is_bip152_hb_from, is_bip152_hb_to, is_outbound, is_tx_relay});
+  574 |                 m_max_addr_length = std::max(addr.length() + 1, m_max_addr_length);
+  575 |                 m_max_addr_processed_length = std::max(ToString(addr_processed).length(), m_max_addr_processed_length);
+  576 |                 m_max_addr_rate_limited_length = std::max(ToString(addr_rate_limited).length(), m_max_addr_rate_limited_length);
+  577 |                 m_max_age_length = std::max(age.length(), m_max_age_length);
+  578 |                 m_max_id_length = std::max(ToString(peer_id).length(), m_max_id_length);
+  579 |                 m_max_services_length = std::max(services.length(), m_max_services_length);
+  580 |                 m_is_asmap_on |= (mapped_as != 0);
+  581 |             }
+  582 |         }
+  583 | 
+  584 |         // Generate report header.
+  585 |         const std::string_view services{DetailsRequested() ? strprintf(" - services %s", FormatServices(networkinfo["localservicesnames"])) : ""};
+  586 |         std::string result{strprintf("%s client %s%s - server %i%s%s\n\n", CLIENT_NAME, FormatFullVersion(), ChainToString(), networkinfo["protocolversion"].getInt<int>(), networkinfo["subversion"].get_str(), services)};
+  587 | 
+  588 |         // Report detailed peer connections list sorted by direction and minimum ping time.
+  589 |         if (DetailsRequested() && !m_peers.empty()) {
+  590 |             std::sort(m_peers.begin(), m_peers.end());
+  591 |             result += strprintf("<->   type   net %*s  v  mping   ping send recv  txn  blk  hb %*s%*s%*s ",
+  592 |                                 m_max_services_length, "serv",
+  593 |                                 m_max_addr_processed_length, "addrp",
+  594 |                                 m_max_addr_rate_limited_length, "addrl",
+  595 |                                 m_max_age_length, "age");
+  596 |             if (m_is_asmap_on) result += " asmap ";
+  597 |             result += strprintf("%*s %-*s%s\n", m_max_id_length, "id", IsAddressSelected() ? m_max_addr_length : 0, IsAddressSelected() ? "address" : "", IsVersionSelected() ? "version" : "");
+  598 |             for (const Peer& peer : m_peers) {
+  599 |                 std::string version{ToString(peer.version) + peer.sub_version};
+  600 |                 result += strprintf(
+  601 |                     "%3s %6s %5s %*s %2s%7s%7s%5s%5s%5s%5s  %2s %*s%*s%*s%*i %*s %-*s%s\n",
+  602 |                     peer.is_outbound ? "out" : "in",
+  603 |                     ConnectionTypeForNetinfo(peer.conn_type),
+  604 |                     peer.network,
+  605 |                     m_max_services_length, // variable spacing
+  606 |                     peer.services,
+  607 |                     (peer.transport_protocol_type.size() == 2 && peer.transport_protocol_type[0] == 'v') ? peer.transport_protocol_type[1] : ' ',
+  608 |                     PingTimeToString(peer.min_ping),
+  609 |                     PingTimeToString(peer.ping),
+  610 |                     peer.last_send ? ToString(time_now - peer.last_send) : "",
+  611 |                     peer.last_recv ? ToString(time_now - peer.last_recv) : "",
+  612 |                     peer.last_trxn ? ToString((time_now - peer.last_trxn) / 60) : peer.is_tx_relay ? "" : "*",
+  613 |                     peer.last_blck ? ToString((time_now - peer.last_blck) / 60) : "",
+  614 |                     strprintf("%s%s", peer.is_bip152_hb_to ? "." : " ", peer.is_bip152_hb_from ? "*" : " "),
+  615 |                     m_max_addr_processed_length, // variable spacing
+  616 |                     peer.addr_processed ? ToString(peer.addr_processed) : peer.is_addr_relay_enabled ? "" : ".",
+  617 |                     m_max_addr_rate_limited_length, // variable spacing
+  618 |                     peer.addr_rate_limited ? ToString(peer.addr_rate_limited) : "",
+  619 |                     m_max_age_length, // variable spacing
+  620 |                     peer.age,
+  621 |                     m_is_asmap_on ? 7 : 0, // variable spacing
+  622 |                     m_is_asmap_on && peer.mapped_as ? ToString(peer.mapped_as) : "",
+  623 |                     m_max_id_length, // variable spacing
+  624 |                     peer.id,
+  625 |                     IsAddressSelected() ? m_max_addr_length : 0, // variable spacing
+  626 |                     IsAddressSelected() ? peer.addr : "",
+  627 |                     IsVersionSelected() && version != "0" ? version : "");
+  628 |             }
+  629 |             result += strprintf("                %*s         ms     ms  sec  sec  min  min                %*s\n\n", m_max_services_length, "", m_max_age_length, "min");
+  630 |         }
+  631 | 
+  632 |         // Report peer connection totals by type.
+  633 |         result += "     ";
+  634 |         std::vector<int8_t> reachable_networks;
+  635 |         for (const UniValue& network : networkinfo["networks"].getValues()) {
+  636 |             if (network["reachable"].get_bool()) {
+  637 |                 const std::string& network_name{network["name"].get_str()};
+  638 |                 const int8_t network_id{NetworkStringToId(network_name)};
+  639 |                 if (network_id == UNKNOWN_NETWORK) continue;
+  640 |                 result += strprintf("%8s", network_name); // column header
+  641 |                 reachable_networks.push_back(network_id);
+  642 |             }
+  643 |         };
+  644 | 
+  645 |         for (const size_t network_id : UNREACHABLE_NETWORK_IDS) {
+  646 |             if (m_counts.at(2).at(network_id) == 0) continue;
+  647 |             result += strprintf("%8s", NETWORK_SHORT_NAMES.at(network_id)); // column header
+  648 |             reachable_networks.push_back(network_id);
+  649 |         }
+  650 | 
+  651 |         result += "   total   block";
+  652 |         if (m_manual_peers_count) result += "  manual";
+  653 | 
+  654 |         const std::array rows{"in", "out", "total"};
+  655 |         for (size_t i = 0; i < rows.size(); ++i) {
+  656 |             result += strprintf("\n%-5s", rows[i]); // row header
+  657 |             for (int8_t n : reachable_networks) {
+  658 |                 result += strprintf("%8i", m_counts.at(i).at(n)); // network peers count
+  659 |             }
+  660 |             result += strprintf("   %5i", m_counts.at(i).at(NETWORKS.size())); // total peers count
+  661 |             if (i == 1) { // the outbound row has two extra columns for block relay and manual peer counts
+  662 |                 result += strprintf("   %5i", m_block_relay_peers_count);
+  663 |                 if (m_manual_peers_count) result += strprintf("   %5i", m_manual_peers_count);
+  664 |             }
+  665 |         }
+  666 | 
+  667 |         // Report local addresses, ports, and scores.
+  668 |         if (!DetailsRequested()) {
+  669 |             result += strprintf("\n\nLocal services: %s", ServicesList(networkinfo["localservicesnames"]));
+  670 |         }
+  671 |         result += "\n\nLocal addresses";
+  672 |         const std::vector<UniValue>& local_addrs{networkinfo["localaddresses"].getValues()};
+  673 |         if (local_addrs.empty()) {
+  674 |             result += ": n/a\n";
+  675 |         } else {
+  676 |             size_t max_addr_size{0};
+  677 |             for (const UniValue& addr : local_addrs) {
+  678 |                 max_addr_size = std::max(addr["address"].get_str().length() + 1, max_addr_size);
+  679 |             }
+  680 |             for (const UniValue& addr : local_addrs) {
+  681 |                 result += strprintf("\n%-*s    port %6i    score %6i", max_addr_size, addr["address"].get_str(), addr["port"].getInt<int>(), addr["score"].getInt<int>());
+  682 |             }
+  683 |         }
+  684 | 
+  685 |         return JSONRPCReplyObj(UniValue{result}, NullUniValue, /*id=*/1, JSONRPCVersion::V2);
+  686 |     }
+  687 | 
+  688 |     const std::string m_help_doc{
+  689 |         "-netinfo (level [outonly]) | help\n\n"
+  690 |         "Returns a network peer connections dashboard with information from the remote server.\n"
+  691 |         "This human-readable interface will change regularly and is not intended to be a stable API.\n"
+  692 |         "Under the hood, -netinfo fetches the data by calling getpeerinfo and getnetworkinfo.\n"
+  693 |         + strprintf("An optional argument from 0 to %d can be passed for different peers listings; values above %d up to 255 are parsed as %d.\n", NETINFO_MAX_LEVEL, NETINFO_MAX_LEVEL, NETINFO_MAX_LEVEL) +
+  694 |         "If that argument is passed, an optional additional \"outonly\" argument may be passed to obtain the listing with outbound peers only.\n"
+  695 |         "Pass \"help\" or \"h\" to see this detailed help documentation.\n"
+  696 |         "If more than two arguments are passed, only the first two are read and parsed.\n"
+  697 |         "Suggestion: use -netinfo with the Linux watch(1) command for a live dashboard; see example below.\n\n"
+  698 |         "Arguments:\n"
+  699 |         + strprintf("1. level (integer 0-%d, optional)  Specify the info level of the peers dashboard (default 0):\n", NETINFO_MAX_LEVEL) +
+  700 |         "                                  0 - Peer counts for each reachable network as well as for block relay peers\n"
+  701 |         "                                      and manual peers, and the list of local addresses and ports\n"
+  702 |         "                                  1 - Like 0 but preceded by a peers listing (without address and version columns)\n"
+  703 |         "                                  2 - Like 1 but with an address column\n"
+  704 |         "                                  3 - Like 1 but with a version column\n"
+  705 |         "                                  4 - Like 1 but with both address and version columns\n"
+  706 |         "2. outonly (\"outonly\" or \"o\", optional) Return the peers listing with outbound peers only, i.e. to save screen space\n"
+  707 |         "                                        when a node has many inbound peers. Only valid if a level is passed.\n\n"
+  708 |         "help (\"help\" or \"h\", optional) Print this help documentation instead of the dashboard.\n\n"
+  709 |         "Result:\n\n"
+  710 |         + strprintf("* The peers listing in levels 1-%d displays all of the peers sorted by direction and minimum ping time:\n\n", NETINFO_MAX_LEVEL) +
+  711 |         "  Column   Description\n"
+  712 |         "  ------   -----------\n"
+  713 |         "  <->      Direction\n"
+  714 |         "           \"in\"  - inbound connections are those initiated by the peer\n"
+  715 |         "           \"out\" - outbound connections are those initiated by us\n"
+  716 |         "  type     Type of peer connection\n"
+  717 |         "           \"full\"   - full relay, the default\n"
+  718 |         "           \"block\"  - block relay; like full relay but does not relay transactions or addresses\n"
+  719 |         "           \"manual\" - peer we manually added using RPC addnode or the -addnode/-connect config options\n"
+  720 |         "           \"feeler\" - short-lived connection for testing addresses\n"
+  721 |         "           \"addr\"   - address fetch; short-lived connection for requesting addresses\n"
+  722 |         "  net      Network the peer connected through (\"ipv4\", \"ipv6\", \"onion\", \"i2p\", \"cjdns\", or \"npr\" (not publicly routable))\n"
+  723 |         "  serv     Services offered by the peer\n"
+  724 |         "           \"n\" - NETWORK: peer can serve the full block chain\n"
+  725 |         "           \"b\" - BLOOM: peer can handle bloom-filtered connections (see BIP 111)\n"
+  726 |         "           \"w\" - WITNESS: peer can be asked for blocks and transactions with witness data (SegWit)\n"
+  727 |         "           \"c\" - COMPACT_FILTERS: peer can handle basic block filter requests (see BIPs 157 and 158)\n"
+  728 |         "           \"l\" - NETWORK_LIMITED: peer limited to serving only the last 288 blocks (~2 days)\n"
+  729 |         "           \"2\" - P2P_V2: peer supports version 2 P2P transport protocol, as defined in BIP 324\n"
+  730 |         "           \"u\" - UNKNOWN: unrecognized bit flag\n"
+  731 |         "  v        Version of transport protocol used for the connection\n"
+  732 |         "  mping    Minimum observed ping time, in milliseconds (ms)\n"
+  733 |         "  ping     Last observed ping time, in milliseconds (ms)\n"
+  734 |         "  send     Time since last message sent to the peer, in seconds\n"
+  735 |         "  recv     Time since last message received from the peer, in seconds\n"
+  736 |         "  txn      Time since last novel transaction received from the peer and accepted into our mempool, in minutes\n"
+  737 |         "           \"*\" - we do not relay transactions to this peer (getpeerinfo \"relaytxes\" is false)\n"
+  738 |         "  blk      Time since last novel block passing initial validity checks received from the peer, in minutes\n"
+  739 |         "  hb       High-bandwidth BIP152 compact block relay\n"
+  740 |         "           \".\" (to)   - we selected the peer as a high-bandwidth peer\n"
+  741 |         "           \"*\" (from) - the peer selected us as a high-bandwidth peer\n"
+  742 |         "  addrp    Total number of addresses processed, excluding those dropped due to rate limiting\n"
+  743 |         "           \".\" - we do not relay addresses to this peer (getpeerinfo \"addr_relay_enabled\" is false)\n"
+  744 |         "  addrl    Total number of addresses dropped due to rate limiting\n"
+  745 |         "  age      Duration of connection to the peer, in minutes\n"
+  746 |         "  asmap    Mapped AS (Autonomous System) number at the end of the BGP route to the peer, used for diversifying\n"
+  747 |         "           peer selection (only displayed if the -asmap config option is set)\n"
+  748 |         "  id       Peer index, in increasing order of peer connections since node startup\n"
+  749 |         "  address  IP address and port of the peer\n"
+  750 |         "  version  Peer version and subversion concatenated, e.g. \"70016/Satoshi:21.0.0/\"\n\n"
+  751 |         "* The peer counts table displays the number of peers for each reachable network as well as\n"
+  752 |         "  the number of block relay peers and manual peers.\n\n"
+  753 |         "* The local addresses table lists each local address broadcast by the node, the port, and the score.\n\n"
+  754 |         "Examples:\n\n"
+  755 |         "Peer counts table of reachable networks and list of local addresses\n"
+  756 |         "> bitcoin-cli -netinfo\n\n"
+  757 |         "The same, preceded by a peers listing without address and version columns\n"
+  758 |         "> bitcoin-cli -netinfo 1\n\n"
+  759 |         "Full dashboard\n"
+  760 |         + strprintf("> bitcoin-cli -netinfo %d\n\n", NETINFO_MAX_LEVEL) +
+  761 |         "Full dashboard, but with outbound peers only\n"
+  762 |         + strprintf("> bitcoin-cli -netinfo %d outonly\n\n", NETINFO_MAX_LEVEL) +
+  763 |         "Full live dashboard, adjust --interval or --no-title as needed (Linux)\n"
+  764 |         + strprintf("> watch --interval 1 --no-title bitcoin-cli -netinfo %d\n\n", NETINFO_MAX_LEVEL) +
+  765 |         "See this help\n"
+  766 |         "> bitcoin-cli -netinfo help\n"};
+  767 | };
+  768 | 
+  769 | /** Process RPC generatetoaddress request. */
+  770 | class GenerateToAddressRequestHandler : public BaseRequestHandler
+  771 | {
+  772 | public:
+  773 |     UniValue PrepareRequest(const std::string& method, const std::vector<std::string>& args) override
+  774 |     {
+  775 |         address_str = args.at(1);
+  776 |         UniValue params{RPCConvertValues("generatetoaddress", args)};
+  777 |         return JSONRPCRequestObj("generatetoaddress", params, 1);
+  778 |     }
+  779 | 
+  780 |     UniValue ProcessReply(const UniValue &reply) override
+  781 |     {
+  782 |         UniValue result(UniValue::VOBJ);
+  783 |         result.pushKV("address", address_str);
+  784 |         result.pushKV("blocks", reply.get_obj()["result"]);
+  785 |         return JSONRPCReplyObj(std::move(result), NullUniValue, /*id=*/1, JSONRPCVersion::V2);
+  786 |     }
+  787 | protected:
+  788 |     std::string address_str;
+  789 | };
+  790 | 
+  791 | /** Process default single requests */
+  792 | class DefaultRequestHandler: public BaseRequestHandler {
+  793 | public:
+  794 |     UniValue PrepareRequest(const std::string& method, const std::vector<std::string>& args) override
+  795 |     {
+  796 |         UniValue params;
+  797 |         if(gArgs.GetBoolArg("-named", DEFAULT_NAMED)) {
+  798 |             params = RPCConvertNamedValues(method, args);
+  799 |         } else {
+  800 |             params = RPCConvertValues(method, args);
+  801 |         }
+  802 |         return JSONRPCRequestObj(method, params, 1);
+  803 |     }
+  804 | 
+  805 |     UniValue ProcessReply(const UniValue &reply) override
+  806 |     {
+  807 |         return reply.get_obj();
+  808 |     }
+  809 | };
+  810 | 
+  811 | static UniValue CallRPC(BaseRequestHandler* rh, const std::string& strMethod, const std::vector<std::string>& args, const std::optional<std::string>& rpcwallet = {})
+  812 | {
+  813 |     std::string host;
+  814 |     // In preference order, we choose the following for the port:
+  815 |     //     1. -rpcport
+  816 |     //     2. port in -rpcconnect (ie following : in ipv4 or ]: in ipv6)
+  817 |     //     3. default port for chain
+  818 |     uint16_t port{BaseParams().RPCPort()};
+  819 |     {
+  820 |         uint16_t rpcconnect_port{0};
+  821 |         const std::string rpcconnect_str = gArgs.GetArg("-rpcconnect", DEFAULT_RPCCONNECT);
+  822 |         if (!SplitHostPort(rpcconnect_str, rpcconnect_port, host)) {
+  823 |             // Uses argument provided as-is
+  824 |             // (rather than value parsed)
+  825 |             // to aid the user in troubleshooting
+  826 |             throw std::runtime_error(strprintf("Invalid port provided in -rpcconnect: %s", rpcconnect_str));
+  827 |         } else {
+  828 |             if (rpcconnect_port != 0) {
+  829 |                 // Use the valid port provided in rpcconnect
+  830 |                 port = rpcconnect_port;
+  831 |             } // else, no port was provided in rpcconnect (continue using default one)
+  832 |         }
+  833 | 
+  834 |         if (std::optional<std::string> rpcport_arg = gArgs.GetArg("-rpcport")) {
+  835 |             // -rpcport was specified
+  836 |             const uint16_t rpcport_int{ToIntegral<uint16_t>(rpcport_arg.value()).value_or(0)};
+  837 |             if (rpcport_int == 0) {
+  838 |                 // Uses argument provided as-is
+  839 |                 // (rather than value parsed)
+  840 |                 // to aid the user in troubleshooting
+  841 |                 throw std::runtime_error(strprintf("Invalid port provided in -rpcport: %s", rpcport_arg.value()));
+  842 |             }
+  843 | 
+  844 |             // Use the valid port provided
+  845 |             port = rpcport_int;
+  846 | 
+  847 |             // If there was a valid port provided in rpcconnect,
+  848 |             // rpcconnect_port is non-zero.
+  849 |             if (rpcconnect_port != 0) {
+  850 |                 tfm::format(std::cerr, "Warning: Port specified in both -rpcconnect and -rpcport. Using -rpcport %u\n", port);
+  851 |             }
+  852 |         }
+  853 |     }
+  854 | 
+  855 |     // Obtain event base
+  856 |     raii_event_base base = obtain_event_base();
+  857 | 
+  858 |     // Synchronously look up hostname
+  859 |     raii_evhttp_connection evcon = obtain_evhttp_connection_base(base.get(), host, port);
+  860 | 
+  861 |     // Set connection timeout
+  862 |     {
+  863 |         const int timeout = gArgs.GetIntArg("-rpcclienttimeout", DEFAULT_HTTP_CLIENT_TIMEOUT);
+  864 |         if (timeout > 0) {
+  865 |             evhttp_connection_set_timeout(evcon.get(), timeout);
+  866 |         } else {
+  867 |             // Indefinite request timeouts are not possible in libevent-http, so we
+  868 |             // set the timeout to a very long time period instead.
+  869 | 
+  870 |             constexpr int YEAR_IN_SECONDS = 31556952; // Average length of year in Gregorian calendar
+  871 |             evhttp_connection_set_timeout(evcon.get(), 5 * YEAR_IN_SECONDS);
+  872 |         }
+  873 |     }
+  874 | 
+  875 |     HTTPReply response;
+  876 |     raii_evhttp_request req = obtain_evhttp_request(http_request_done, (void*)&response);
+  877 |     if (req == nullptr) {
+  878 |         throw std::runtime_error("create http request failed");
+  879 |     }
+  880 | 
+  881 |     evhttp_request_set_error_cb(req.get(), http_error_cb);
+  882 | 
+  883 |     // Get credentials
+  884 |     std::string strRPCUserColonPass;
+  885 |     bool failedToGetAuthCookie = false;
+  886 |     if (gArgs.GetArg("-rpcpassword", "") == "") {
+  887 |         // Try fall back to cookie-based authentication if no password is provided
+  888 |         if (!GetAuthCookie(&strRPCUserColonPass)) {
+  889 |             failedToGetAuthCookie = true;
+  890 |         }
+  891 |     } else {
+  892 |         strRPCUserColonPass = gArgs.GetArg("-rpcuser", "") + ":" + gArgs.GetArg("-rpcpassword", "");
+  893 |     }
+  894 | 
+  895 |     struct evkeyvalq* output_headers = evhttp_request_get_output_headers(req.get());
+  896 |     assert(output_headers);
+  897 |     evhttp_add_header(output_headers, "Host", host.c_str());
+  898 |     evhttp_add_header(output_headers, "Connection", "close");
+  899 |     evhttp_add_header(output_headers, "Content-Type", "application/json");
+  900 |     evhttp_add_header(output_headers, "Authorization", (std::string("Basic ") + EncodeBase64(strRPCUserColonPass)).c_str());
+  901 | 
+  902 |     // Attach request data
+  903 |     std::string strRequest = rh->PrepareRequest(strMethod, args).write() + "\n";
+  904 |     struct evbuffer* output_buffer = evhttp_request_get_output_buffer(req.get());
+  905 |     assert(output_buffer);
+  906 |     evbuffer_add(output_buffer, strRequest.data(), strRequest.size());
+  907 | 
+  908 |     // check if we should use a special wallet endpoint
+  909 |     std::string endpoint = "/";
+  910 |     if (rpcwallet) {
+  911 |         char* encodedURI = evhttp_uriencode(rpcwallet->data(), rpcwallet->size(), false);
+  912 |         if (encodedURI) {
+  913 |             endpoint = "/wallet/" + std::string(encodedURI);
+  914 |             free(encodedURI);
+  915 |         } else {
+  916 |             throw CConnectionFailed("uri-encode failed");
+  917 |         }
+  918 |     }
+  919 |     int r = evhttp_make_request(evcon.get(), req.get(), EVHTTP_REQ_POST, endpoint.c_str());
+  920 |     req.release(); // ownership moved to evcon in above call
+  921 |     if (r != 0) {
+  922 |         throw CConnectionFailed("send http request failed");
+  923 |     }
+  924 | 
+  925 |     event_base_dispatch(base.get());
+  926 | 
+  927 |     if (response.status == 0) {
+  928 |         std::string responseErrorMessage;
+  929 |         if (response.error != -1) {
+  930 |             responseErrorMessage = strprintf(" (error code %d - \"%s\")", response.error, http_errorstring(response.error));
+  931 |         }
+  932 |         throw CConnectionFailed(strprintf("Could not connect to the server %s:%d%s\n\n"
+  933 |                     "Make sure the bitcoind server is running and that you are connecting to the correct RPC port.\n"
+  934 |                     "Use \"bitcoin-cli -help\" for more info.",
+  935 |                     host, port, responseErrorMessage));
+  936 |     } else if (response.status == HTTP_UNAUTHORIZED) {
+  937 |         if (failedToGetAuthCookie) {
+  938 |             throw std::runtime_error(strprintf(
+  939 |                 "Could not locate RPC credentials. No authentication cookie could be found, and RPC password is not set.  See -rpcpassword and -stdinrpcpass.  Configuration file: (%s)",
+  940 |                 fs::PathToString(gArgs.GetConfigFilePath())));
+  941 |         } else {
+  942 |             throw std::runtime_error("Authorization failed: Incorrect rpcuser or rpcpassword");
+  943 |         }
+  944 |     } else if (response.status == HTTP_SERVICE_UNAVAILABLE) {
+  945 |         throw std::runtime_error(strprintf("Server response: %s", response.body));
+  946 |     } else if (response.status >= 400 && response.status != HTTP_BAD_REQUEST && response.status != HTTP_NOT_FOUND && response.status != HTTP_INTERNAL_SERVER_ERROR)
+  947 |         throw std::runtime_error(strprintf("server returned HTTP error %d", response.status));
+  948 |     else if (response.body.empty())
+  949 |         throw std::runtime_error("no response from server");
+  950 | 
+  951 |     // Parse reply
+  952 |     UniValue valReply(UniValue::VSTR);
+  953 |     if (!valReply.read(response.body))
+  954 |         throw std::runtime_error("couldn't parse reply from server");
+  955 |     UniValue reply = rh->ProcessReply(valReply);
+  956 |     if (reply.empty())
+  957 |         throw std::runtime_error("expected reply to have result, error and id properties");
+  958 | 
+  959 |     return reply;
+  960 | }
+  961 | 
+  962 | /**
+  963 |  * ConnectAndCallRPC wraps CallRPC with -rpcwait and an exception handler.
+  964 |  *
+  965 |  * @param[in] rh         Pointer to RequestHandler.
+  966 |  * @param[in] strMethod  Reference to const string method to forward to CallRPC.
+  967 |  * @param[in] rpcwallet  Reference to const optional string wallet name to forward to CallRPC.
+  968 |  * @returns the RPC response as a UniValue object.
+  969 |  * @throws a CConnectionFailed std::runtime_error if connection failed or RPC server still in warmup.
+  970 |  */
+  971 | static UniValue ConnectAndCallRPC(BaseRequestHandler* rh, const std::string& strMethod, const std::vector<std::string>& args, const std::optional<std::string>& rpcwallet = {})
+  972 | {
+  973 |     UniValue response(UniValue::VOBJ);
+  974 |     // Execute and handle connection failures with -rpcwait.
+  975 |     const bool fWait = gArgs.GetBoolArg("-rpcwait", false);
+  976 |     const int timeout = gArgs.GetIntArg("-rpcwaittimeout", DEFAULT_WAIT_CLIENT_TIMEOUT);
+  977 |     const auto deadline{std::chrono::steady_clock::now() + 1s * timeout};
+  978 | 
+  979 |     do {
+  980 |         try {
+  981 |             response = CallRPC(rh, strMethod, args, rpcwallet);
+  982 |             if (fWait) {
+  983 |                 const UniValue& error = response.find_value("error");
+  984 |                 if (!error.isNull() && error["code"].getInt<int>() == RPC_IN_WARMUP) {
+  985 |                     throw CConnectionFailed("server in warmup");
+  986 |                 }
+  987 |             }
+  988 |             break; // Connection succeeded, no need to retry.
+  989 |         } catch (const CConnectionFailed& e) {
+  990 |             if (fWait && (timeout <= 0 || std::chrono::steady_clock::now() < deadline)) {
+  991 |                 UninterruptibleSleep(1s);
+  992 |             } else {
+  993 |                 throw CConnectionFailed(strprintf("timeout on transient error: %s", e.what()));
+  994 |             }
+  995 |         }
+  996 |     } while (fWait);
+  997 |     return response;
+  998 | }
+  999 | 
+ 1000 | /** Parse UniValue result to update the message to print to std::cout. */
+ 1001 | static void ParseResult(const UniValue& result, std::string& strPrint)
+ 1002 | {
+ 1003 |     if (result.isNull()) return;
+ 1004 |     strPrint = result.isStr() ? result.get_str() : result.write(2);
+ 1005 | }
+ 1006 | 
+ 1007 | /** Parse UniValue error to update the message to print to std::cerr and the code to return. */
+ 1008 | static void ParseError(const UniValue& error, std::string& strPrint, int& nRet)
+ 1009 | {
+ 1010 |     if (error.isObject()) {
+ 1011 |         const UniValue& err_code = error.find_value("code");
+ 1012 |         const UniValue& err_msg = error.find_value("message");
+ 1013 |         if (!err_code.isNull()) {
+ 1014 |             strPrint = "error code: " + err_code.getValStr() + "\n";
+ 1015 |         }
+ 1016 |         if (err_msg.isStr()) {
+ 1017 |             strPrint += ("error message:\n" + err_msg.get_str());
+ 1018 |         }
+ 1019 |         if (err_code.isNum() && err_code.getInt<int>() == RPC_WALLET_NOT_SPECIFIED) {
+ 1020 |             strPrint += " Or for the CLI, specify the \"-rpcwallet=<walletname>\" option before the command";
+ 1021 |             strPrint += " (run \"bitcoin-cli -h\" for help or \"bitcoin-cli listwallets\" to see which wallets are currently loaded).";
+ 1022 |         }
+ 1023 |     } else {
+ 1024 |         strPrint = "error: " + error.write();
+ 1025 |     }
+ 1026 |     nRet = abs(error["code"].getInt<int>());
+ 1027 | }
+ 1028 | 
+ 1029 | /**
+ 1030 |  * GetWalletBalances calls listwallets; if more than one wallet is loaded, it then
+ 1031 |  * fetches mine.trusted balances for each loaded wallet and pushes them to `result`.
+ 1032 |  *
+ 1033 |  * @param result  Reference to UniValue object the wallet names and balances are pushed to.
+ 1034 |  */
+ 1035 | static void GetWalletBalances(UniValue& result)
+ 1036 | {
+ 1037 |     DefaultRequestHandler rh;
+ 1038 |     const UniValue listwallets = ConnectAndCallRPC(&rh, "listwallets", /* args=*/{});
+ 1039 |     if (!listwallets.find_value("error").isNull()) return;
+ 1040 |     const UniValue& wallets = listwallets.find_value("result");
+ 1041 |     if (wallets.size() <= 1) return;
+ 1042 | 
+ 1043 |     UniValue balances(UniValue::VOBJ);
+ 1044 |     for (const UniValue& wallet : wallets.getValues()) {
+ 1045 |         const std::string& wallet_name = wallet.get_str();
+ 1046 |         const UniValue getbalances = ConnectAndCallRPC(&rh, "getbalances", /* args=*/{}, wallet_name);
+ 1047 |         const UniValue& balance = getbalances.find_value("result")["mine"]["trusted"];
+ 1048 |         balances.pushKV(wallet_name, balance);
+ 1049 |     }
+ 1050 |     result.pushKV("balances", std::move(balances));
+ 1051 | }
+ 1052 | 
+ 1053 | /**
+ 1054 |  * GetProgressBar constructs a progress bar with 5% intervals.
+ 1055 |  *
+ 1056 |  * @param[in]   progress      The proportion of the progress bar to be filled between 0 and 1.
+ 1057 |  * @param[out]  progress_bar  String representation of the progress bar.
+ 1058 |  */
+ 1059 | static void GetProgressBar(double progress, std::string& progress_bar)
+ 1060 | {
+ 1061 |     if (progress < 0 || progress > 1) return;
+ 1062 | 
+ 1063 |     static constexpr double INCREMENT{0.05};
+ 1064 |     static const std::string COMPLETE_BAR{"\u2592"};
+ 1065 |     static const std::string INCOMPLETE_BAR{"\u2591"};
+ 1066 | 
+ 1067 |     for (int i = 0; i < progress / INCREMENT; ++i) {
+ 1068 |         progress_bar += COMPLETE_BAR;
+ 1069 |     }
+ 1070 | 
+ 1071 |     for (int i = 0; i < (1 - progress) / INCREMENT; ++i) {
+ 1072 |         progress_bar += INCOMPLETE_BAR;
+ 1073 |     }
+ 1074 | }
+ 1075 | 
+ 1076 | /**
+ 1077 |  * ParseGetInfoResult takes in -getinfo result in UniValue object and parses it
+ 1078 |  * into a user friendly UniValue string to be printed on the console.
+ 1079 |  * @param[out] result  Reference to UniValue result containing the -getinfo output.
+ 1080 |  */
+ 1081 | static void ParseGetInfoResult(UniValue& result)
+ 1082 | {
+ 1083 |     if (!result.find_value("error").isNull()) return;
+ 1084 | 
+ 1085 |     std::string RESET, GREEN, BLUE, YELLOW, MAGENTA, CYAN;
+ 1086 |     bool should_colorize = false;
+ 1087 | 
+ 1088 | #ifndef WIN32
+ 1089 |     if (isatty(fileno(stdout))) {
+ 1090 |         // By default, only print colored text if OS is not WIN32 and stdout is connected to a terminal.
+ 1091 |         should_colorize = true;
+ 1092 |     }
+ 1093 | #endif
+ 1094 | 
+ 1095 |     if (gArgs.IsArgSet("-color")) {
+ 1096 |         const std::string color{gArgs.GetArg("-color", DEFAULT_COLOR_SETTING)};
+ 1097 |         if (color == "always") {
+ 1098 |             should_colorize = true;
+ 1099 |         } else if (color == "never") {
+ 1100 |             should_colorize = false;
+ 1101 |         } else if (color != "auto") {
+ 1102 |             throw std::runtime_error("Invalid value for -color option. Valid values: always, auto, never.");
+ 1103 |         }
+ 1104 |     }
+ 1105 | 
+ 1106 |     if (should_colorize) {
+ 1107 |         RESET = "\x1B[0m";
+ 1108 |         GREEN = "\x1B[32m";
+ 1109 |         BLUE = "\x1B[34m";
+ 1110 |         YELLOW = "\x1B[33m";
+ 1111 |         MAGENTA = "\x1B[35m";
+ 1112 |         CYAN = "\x1B[36m";
+ 1113 |     }
+ 1114 | 
+ 1115 |     std::string result_string = strprintf("%sChain: %s%s\n", BLUE, result["chain"].getValStr(), RESET);
+ 1116 |     result_string += strprintf("Blocks: %s\n", result["blocks"].getValStr());
+ 1117 |     result_string += strprintf("Headers: %s\n", result["headers"].getValStr());
+ 1118 | 
+ 1119 |     const double ibd_progress{result["verificationprogress"].get_real()};
+ 1120 |     std::string ibd_progress_bar;
+ 1121 |     // Display the progress bar only if IBD progress is less than 99%
+ 1122 |     if (ibd_progress < 0.99) {
+ 1123 |       GetProgressBar(ibd_progress, ibd_progress_bar);
+ 1124 |       // Add padding between progress bar and IBD progress
+ 1125 |       ibd_progress_bar += " ";
+ 1126 |     }
+ 1127 | 
+ 1128 |     result_string += strprintf("Verification progress: %s%.4f%%\n", ibd_progress_bar, ibd_progress * 100);
+ 1129 |     result_string += strprintf("Difficulty: %s\n\n", result["difficulty"].getValStr());
+ 1130 | 
+ 1131 |     result_string += strprintf(
+ 1132 |         "%sNetwork: in %s, out %s, total %s%s\n",
+ 1133 |         GREEN,
+ 1134 |         result["connections"]["in"].getValStr(),
+ 1135 |         result["connections"]["out"].getValStr(),
+ 1136 |         result["connections"]["total"].getValStr(),
+ 1137 |         RESET);
+ 1138 |     result_string += strprintf("Version: %s\n", result["version"].getValStr());
+ 1139 |     result_string += strprintf("Time offset (s): %s\n", result["timeoffset"].getValStr());
+ 1140 | 
+ 1141 |     // proxies
+ 1142 |     std::map<std::string, std::vector<std::string>> proxy_networks;
+ 1143 |     std::vector<std::string> ordered_proxies;
+ 1144 | 
+ 1145 |     for (const UniValue& network : result["networks"].getValues()) {
+ 1146 |         const std::string proxy = network["proxy"].getValStr();
+ 1147 |         if (proxy.empty()) continue;
+ 1148 |         // Add proxy to ordered_proxy if has not been processed
+ 1149 |         if (proxy_networks.find(proxy) == proxy_networks.end()) ordered_proxies.push_back(proxy);
+ 1150 | 
+ 1151 |         proxy_networks[proxy].push_back(network["name"].getValStr());
+ 1152 |     }
+ 1153 | 
+ 1154 |     std::vector<std::string> formatted_proxies;
+ 1155 |     formatted_proxies.reserve(ordered_proxies.size());
+ 1156 |     for (const std::string& proxy : ordered_proxies) {
+ 1157 |         formatted_proxies.emplace_back(strprintf("%s (%s)", proxy, Join(proxy_networks.find(proxy)->second, ", ")));
+ 1158 |     }
+ 1159 |     result_string += strprintf("Proxies: %s\n", formatted_proxies.empty() ? "n/a" : Join(formatted_proxies, ", "));
+ 1160 | 
+ 1161 |     result_string += strprintf("Min tx relay fee rate (%s/kvB): %s\n\n", CURRENCY_UNIT, result["relayfee"].getValStr());
+ 1162 | 
+ 1163 |     if (!result["has_wallet"].isNull()) {
+ 1164 |         const std::string walletname = result["walletname"].getValStr();
+ 1165 |         result_string += strprintf("%sWallet: %s%s\n", MAGENTA, walletname.empty() ? "\"\"" : walletname, RESET);
+ 1166 | 
+ 1167 |         result_string += strprintf("Keypool size: %s\n", result["keypoolsize"].getValStr());
+ 1168 |         if (!result["unlocked_until"].isNull()) {
+ 1169 |             result_string += strprintf("Unlocked until: %s\n", result["unlocked_until"].getValStr());
+ 1170 |         }
+ 1171 |         result_string += strprintf("Transaction fee rate (-paytxfee) (%s/kvB): %s\n\n", CURRENCY_UNIT, result["paytxfee"].getValStr());
+ 1172 |     }
+ 1173 |     if (!result["balance"].isNull()) {
+ 1174 |         result_string += strprintf("%sBalance:%s %s\n\n", CYAN, RESET, result["balance"].getValStr());
+ 1175 |     }
+ 1176 | 
+ 1177 |     if (!result["balances"].isNull()) {
+ 1178 |         result_string += strprintf("%sBalances%s\n", CYAN, RESET);
+ 1179 | 
+ 1180 |         size_t max_balance_length{10};
+ 1181 | 
+ 1182 |         for (const std::string& wallet : result["balances"].getKeys()) {
+ 1183 |             max_balance_length = std::max(result["balances"][wallet].getValStr().length(), max_balance_length);
+ 1184 |         }
+ 1185 | 
+ 1186 |         for (const std::string& wallet : result["balances"].getKeys()) {
+ 1187 |             result_string += strprintf("%*s %s\n",
+ 1188 |                                        max_balance_length,
+ 1189 |                                        result["balances"][wallet].getValStr(),
+ 1190 |                                        wallet.empty() ? "\"\"" : wallet);
+ 1191 |         }
+ 1192 |         result_string += "\n";
+ 1193 |     }
+ 1194 | 
+ 1195 |     const std::string warnings{result["warnings"].getValStr()};
+ 1196 |     result_string += strprintf("%sWarnings:%s %s", YELLOW, RESET, warnings.empty() ? "(none)" : warnings);
+ 1197 | 
+ 1198 |     result.setStr(result_string);
+ 1199 | }
+ 1200 | 
+ 1201 | /**
+ 1202 |  * Call RPC getnewaddress.
+ 1203 |  * @returns getnewaddress response as a UniValue object.
+ 1204 |  */
+ 1205 | static UniValue GetNewAddress()
+ 1206 | {
+ 1207 |     DefaultRequestHandler rh;
+ 1208 |     return ConnectAndCallRPC(&rh, "getnewaddress", /* args=*/{}, RpcWalletName(gArgs));
+ 1209 | }
+ 1210 | 
+ 1211 | /**
+ 1212 |  * Check bounds and set up args for RPC generatetoaddress params: nblocks, address, maxtries.
+ 1213 |  * @param[in] address  Reference to const string address to insert into the args.
+ 1214 |  * @param     args     Reference to vector of string args to modify.
+ 1215 |  */
+ 1216 | static void SetGenerateToAddressArgs(const std::string& address, std::vector<std::string>& args)
+ 1217 | {
+ 1218 |     if (args.size() > 2) throw std::runtime_error("too many arguments (maximum 2 for nblocks and maxtries)");
+ 1219 |     if (args.size() == 0) {
+ 1220 |         args.emplace_back(DEFAULT_NBLOCKS);
+ 1221 |     } else if (args.at(0) == "0") {
+ 1222 |         throw std::runtime_error("the first argument (number of blocks to generate, default: " + DEFAULT_NBLOCKS + ") must be an integer value greater than zero");
+ 1223 |     }
+ 1224 |     args.emplace(args.begin() + 1, address);
+ 1225 | }
+ 1226 | 
+ 1227 | static int CommandLineRPC(int argc, char *argv[])
+ 1228 | {
+ 1229 |     std::string strPrint;
+ 1230 |     int nRet = 0;
+ 1231 |     try {
+ 1232 |         // Skip switches
+ 1233 |         while (argc > 1 && IsSwitchChar(argv[1][0])) {
+ 1234 |             argc--;
+ 1235 |             argv++;
+ 1236 |         }
+ 1237 |         std::string rpcPass;
+ 1238 |         if (gArgs.GetBoolArg("-stdinrpcpass", false)) {
+ 1239 |             NO_STDIN_ECHO();
+ 1240 |             if (!StdinReady()) {
+ 1241 |                 fputs("RPC password> ", stderr);
+ 1242 |                 fflush(stderr);
+ 1243 |             }
+ 1244 |             if (!std::getline(std::cin, rpcPass)) {
+ 1245 |                 throw std::runtime_error("-stdinrpcpass specified but failed to read from standard input");
+ 1246 |             }
+ 1247 |             if (StdinTerminal()) {
+ 1248 |                 fputc('\n', stdout);
+ 1249 |             }
+ 1250 |             gArgs.ForceSetArg("-rpcpassword", rpcPass);
+ 1251 |         }
+ 1252 |         std::vector<std::string> args = std::vector<std::string>(&argv[1], &argv[argc]);
+ 1253 |         if (gArgs.GetBoolArg("-stdinwalletpassphrase", false)) {
+ 1254 |             NO_STDIN_ECHO();
+ 1255 |             std::string walletPass;
+ 1256 |             if (args.size() < 1 || args[0].substr(0, 16) != "walletpassphrase") {
+ 1257 |                 throw std::runtime_error("-stdinwalletpassphrase is only applicable for walletpassphrase(change)");
+ 1258 |             }
+ 1259 |             if (!StdinReady()) {
+ 1260 |                 fputs("Wallet passphrase> ", stderr);
+ 1261 |                 fflush(stderr);
+ 1262 |             }
+ 1263 |             if (!std::getline(std::cin, walletPass)) {
+ 1264 |                 throw std::runtime_error("-stdinwalletpassphrase specified but failed to read from standard input");
+ 1265 |             }
+ 1266 |             if (StdinTerminal()) {
+ 1267 |                 fputc('\n', stdout);
+ 1268 |             }
+ 1269 |             args.insert(args.begin() + 1, walletPass);
+ 1270 |         }
+ 1271 |         if (gArgs.GetBoolArg("-stdin", false)) {
+ 1272 |             // Read one arg per line from stdin and append
+ 1273 |             std::string line;
+ 1274 |             while (std::getline(std::cin, line)) {
+ 1275 |                 args.push_back(line);
+ 1276 |             }
+ 1277 |             if (StdinTerminal()) {
+ 1278 |                 fputc('\n', stdout);
+ 1279 |             }
+ 1280 |         }
+ 1281 |         gArgs.CheckMultipleCLIArgs();
+ 1282 |         std::unique_ptr<BaseRequestHandler> rh;
+ 1283 |         std::string method;
+ 1284 |         if (gArgs.IsArgSet("-getinfo")) {
+ 1285 |             rh.reset(new GetinfoRequestHandler());
+ 1286 |         } else if (gArgs.GetBoolArg("-netinfo", false)) {
+ 1287 |             if (!args.empty() && (args.at(0) == "h" || args.at(0) == "help")) {
+ 1288 |                 tfm::format(std::cout, "%s\n", NetinfoRequestHandler().m_help_doc);
+ 1289 |                 return 0;
+ 1290 |             }
+ 1291 |             rh.reset(new NetinfoRequestHandler());
+ 1292 |         } else if (gArgs.GetBoolArg("-generate", false)) {
+ 1293 |             const UniValue getnewaddress{GetNewAddress()};
+ 1294 |             const UniValue& error{getnewaddress.find_value("error")};
+ 1295 |             if (error.isNull()) {
+ 1296 |                 SetGenerateToAddressArgs(getnewaddress.find_value("result").get_str(), args);
+ 1297 |                 rh.reset(new GenerateToAddressRequestHandler());
+ 1298 |             } else {
+ 1299 |                 ParseError(error, strPrint, nRet);
+ 1300 |             }
+ 1301 |         } else if (gArgs.GetBoolArg("-addrinfo", false)) {
+ 1302 |             rh.reset(new AddrinfoRequestHandler());
+ 1303 |         } else {
+ 1304 |             rh.reset(new DefaultRequestHandler());
+ 1305 |             if (args.size() < 1) {
+ 1306 |                 throw std::runtime_error("too few parameters (need at least command)");
+ 1307 |             }
+ 1308 |             method = args[0];
+ 1309 |             args.erase(args.begin()); // Remove trailing method name from arguments vector
+ 1310 |         }
+ 1311 |         if (nRet == 0) {
+ 1312 |             // Perform RPC call
+ 1313 |             const std::optional<std::string> wallet_name{RpcWalletName(gArgs)};
+ 1314 |             const UniValue reply = ConnectAndCallRPC(rh.get(), method, args, wallet_name);
+ 1315 | 
+ 1316 |             // Parse reply
+ 1317 |             UniValue result = reply.find_value("result");
+ 1318 |             const UniValue& error = reply.find_value("error");
+ 1319 |             if (error.isNull()) {
+ 1320 |                 if (gArgs.GetBoolArg("-getinfo", false)) {
+ 1321 |                     if (!wallet_name) {
+ 1322 |                         GetWalletBalances(result); // fetch multiwallet balances and append to result
+ 1323 |                     }
+ 1324 |                     ParseGetInfoResult(result);
+ 1325 |                 }
+ 1326 | 
+ 1327 |                 ParseResult(result, strPrint);
+ 1328 |             } else {
+ 1329 |                 ParseError(error, strPrint, nRet);
+ 1330 |             }
+ 1331 |         }
+ 1332 |     } catch (const std::exception& e) {
+ 1333 |         strPrint = std::string("error: ") + e.what();
+ 1334 |         nRet = EXIT_FAILURE;
+ 1335 |     } catch (...) {
+ 1336 |         PrintExceptionContinue(nullptr, "CommandLineRPC()");
+ 1337 |         throw;
+ 1338 |     }
+ 1339 | 
+ 1340 |     if (strPrint != "") {
+ 1341 |         tfm::format(nRet == 0 ? std::cout : std::cerr, "%s\n", strPrint);
+ 1342 |     }
+ 1343 |     return nRet;
+ 1344 | }
+ 1345 | 
+ 1346 | MAIN_FUNCTION
+ 1347 | {
+ 1348 | #ifdef WIN32
+ 1349 |     common::WinCmdLineArgs winArgs;
+ 1350 |     std::tie(argc, argv) = winArgs.get();
+ 1351 | #endif
+ 1352 |     SetupEnvironment();
+ 1353 |     if (!SetupNetworking()) {
+ 1354 |         tfm::format(std::cerr, "Error: Initializing networking failed\n");
+ 1355 |         return EXIT_FAILURE;
+ 1356 |     }
+ 1357 |     event_set_log_callback(&libevent_log_cb);
+ 1358 | 
+ 1359 |     try {
+ 1360 |         int ret = AppInitRPC(argc, argv);
+ 1361 |         if (ret != CONTINUE_EXECUTION)
+ 1362 |             return ret;
+ 1363 |     }
+ 1364 |     catch (const std::exception& e) {
+ 1365 |         PrintExceptionContinue(&e, "AppInitRPC()");
+ 1366 |         return EXIT_FAILURE;
+ 1367 |     } catch (...) {
+ 1368 |         PrintExceptionContinue(nullptr, "AppInitRPC()");
+ 1369 |         return EXIT_FAILURE;
+ 1370 |     }
+ 1371 | 
+ 1372 |     int ret = EXIT_FAILURE;
+ 1373 |     try {
+ 1374 |         ret = CommandLineRPC(argc, argv);
+ 1375 |     }
+ 1376 |     catch (const std::exception& e) {
+ 1377 |         PrintExceptionContinue(&e, "CommandLineRPC()");
+ 1378 |     } catch (...) {
+ 1379 |         PrintExceptionContinue(nullptr, "CommandLineRPC()");
+ 1380 |     }
+ 1381 |     return ret;
+ 1382 | }
+```
+
+## 1-Hop Related Repository Files (at Review Commit)
+(No 1-hop local imports/siblings resolved.)
+
+
+Review the Pull Request above and return ONLY the JSON object with your findings.

@@ -1,0 +1,68 @@
+Pull Request: timescale__timescaledb#pr7915
+
+=== REFERENCE COMMENTS (9) ===
+[REF 0] path=sql/updates/latest-dev.sql lines=2-13 cat=Code Defect note=Upgrade robustness: `DROP FUNCTION` without `IF EXISTS` can fail the migration if the old signature isn’t present (e.g., fresh install path, already-upgraded DB, or partial upgrade). Consider using `DROP FUNCTION IF EXISTS ...` (and same in reverse script) to make the update idempotent/safe across states.
+
+```suggestion
+DROP FUNCTION IF EXISTS @extschema@.add_continuous_aggregate_policy(
+    continuous_aggregate REGCLASS,
+    start_offset "any",
+    end_offset "any",
+    schedule_interval INTERVAL,
+    if_not_exists BOOL,
+    initial_start TIMESTAMPTZ,
+    timezone TEXT,
+    include_tiered_data BOOL,
+    buckets_per_batch INTEGER,
+    max_batches_per_execution INTEGER
+);
+```
+[REF 1] path=sql/updates/latest-dev.sql lines=29-29 cat=Code Defect note=**Issue: Incorrect C function name in migration script**
+
+The migration script is using `ts_update_placeholder` as the C function name, but it should be `ts_policy_refresh_cagg_add` to match the actual implementation in `sql/policy_api.sql`.
+
+The line should be:
+```sql
+AS '@MODULE_PATHNAME@', 'ts_policy_refresh_cagg_add'
+```
+
+Instead of:
+```sql
+AS '@MODULE_PATHNAME@', 'ts_update_placeholder'
+```
+
+This will cause the function to fail at runtime when called during upgrades, as it will reference a non-existent or incorrect C function.
+
+Reference: See the correct function name in sql/policy_api.sql line 97
+[REF 2] path=sql/updates/reverse-dev.sql lines=29-29 cat=Code Defect note=**Issue: Incorrect C function name in reverse migration script**
+
+The reverse migration script is using `ts_update_placeholder` as the C function name, but it should be `ts_policy_refresh_cagg_add` to match the actual implementation in `sql/policy_api.sql`.
+
+The line should be:
+```sql
+AS '@MODULE_PATHNAME@', 'ts_policy_refresh_cagg_add'
+```
+
+Instead of:
+```sql
+AS '@MODULE_PATHNAME@', 'ts_update_placeholder'
+```
+
+This will cause the function to fail at runtime when called during downgrades, as it will reference a non-existent or incorrect C function.
+
+Reference: See the correct function name in sql/policy_api.sql line 97
+[REF 3] path=tsl/src/bgw_policy/continuous_aggregate_api.c lines=171-181 cat=Code Defect note=Potential robustness issue: this helper assumes `config` is non-NULL. If callers can pass NULL (e.g., missing config), `ts_jsonb_get_bool_field` may dereference it and crash. Consider either (1) asserting non-NULL, or (2) treating NULL as “not found” and returning the default (true) explicitly.
+
+Also, if `ts_jsonb_get_bool_field` can error on malformed types, consider whether you want to propagate/raise or fall back to default; currently only the “field missing” case falls back.
+
+[REF 4] path=tsl/src/bgw_policy/job.c lines=508-509 cat=Performance note=The assignment of `refresh_newest_first` should be moved inside the subsequent `if (policy_data)` block to prevent unnecessary execution when `policy_data` is undefined. This avoids redundant function calls outside the conditional scope where the variable is actually used.
+[REF 5] path=tsl/src/continuous_aggs/refresh.c lines=1145-1145 cat=Performance note=`psprintf()` allocates memory in the current memory context. If this function can be called repeatedly in a long-lived context (e.g., background worker loop), the per-call allocation may accumulate. Consider building the query string without heap allocation (e.g., keep two constant query strings for ASC/DESC), or ensure this runs in a short-lived context / explicitly reset the context around this call.
+[REF 6] path=sql/updates/latest-dev.sql lines=24-26 cat=Maintainability and Readability note=Verify that the parameter order maintains logical grouping. Consider if refresh_newest_first should be positioned closer to other refresh-related parameters like buckets_per_batch and max_batches_per_execution for better organization.
+
+[REF 7] path=sql/updates/latest-dev.sql lines=26-26 cat=Code Defect note=Behavior/backward-compat: adding `refresh_newest_first BOOL = true` changes default execution order for callers that don’t pass the new arg. Please confirm `true` is the intended default for existing users (or explicitly call out the behavior change in release notes). Also ensure this default matches the stable SQL API (`sql/policy_api.sql`) and C implementation expectations.
+[REF 8] path=tsl/src/continuous_aggs/refresh.h lines=26-26 cat=Maintainability and Readability note=There is a typo in the comment: 'bathes' should be 'batches'.
+
+=== CANDIDATE FINDINGS (1) ===
+[FINDING 0] path=sql/policy_api.sql lines=94-94 cat=Code Defect comment=The new SQL argument is not wired into policy creation. The patch adds a reader for `refresh_newest_first` in the job's JSON configuration, but does not change the `ts_policy_refresh_cagg_add` path to read and persist the argument. A policy created with `refresh_newest_first => false` therefore has no configuration key, so execution falls back to `true` and still refreshes newest first. Persist the option at creation time and add a regression assertion that a run capped at one batch refreshes the oldest eligible batch first.
+
+Return ONLY the JSON object with semantic matches.

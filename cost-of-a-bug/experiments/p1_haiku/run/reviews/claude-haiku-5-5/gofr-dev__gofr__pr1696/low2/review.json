@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "pkg/gofr/handler.go",
+   "start_line": 71,
+   "end_line": 75,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "ServeHTTP mutates the shared `h.container.Logger` field per request. `h.container` is a pointer shared by all concurrent requests, so request A can overwrite the logger that request B set, causing B's logs to carry A's trace ID or none at all. The `defer` that restores `origLogger` can also run while a handler goroutine is still executing, since the `select` returns on timeout or panic without waiting for `done`. That goroutine then reads `h.container.Logger` (line 87 and line 91) after it has been restored, which is a data race and can log through the wrong logger. The trace-scoped logger should be passed explicitly through the request context or the `Context` rather than swapped into shared container state."
+  },
+  {
+   "path": "pkg/gofr/logging/logger.go",
+   "start_line": 247,
+   "end_line": 262,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`extractTraceIDAndFilterArgs` treats any caller-supplied `map[string]any` containing a `__trace_id__` string key as trace metadata and silently removes it from the message. Application data that happens to use this key is dropped from output and can spoof the trace ID printed for the log line. Because the marker is an in-band, untyped map, any argument can impersonate it. A private, unexported type (for example, a struct wrapper) would make the marker unforgeable and avoid losing user data."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 19153,
+ "output_tokens": 1533
+}

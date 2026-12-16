@@ -1,0 +1,62 @@
+{
+ "one_low": [
+  {
+   "path": ".github/workflows/release-publish.yml",
+   "start_line": 106,
+   "end_line": 106,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "`build-args` is a literal multi-line input to docker/build-push-action. GitHub Actions doesn't run shell command substitution there, and the action doesn't either. `$(date -u +\"%Y-%m-%dT%H:%M:%SZ\")` is therefore passed as the literal string for N8N_RELEASE_DATE. The image label and env var will hold that text. The config parser then logs 'Invalid timestamp value' and leaves releaseDate undefined. The 6-week expiry never takes effect for published images. Compute the date in an earlier step with `date` and write it to `$GITHUB_OUTPUT`. Then reference it as `${{ steps.x.outputs.date }}`."
+  },
+  {
+   "path": "packages/core/src/errors/error-reporter.ts",
+   "start_line": 82,
+   "end_line": 93,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The expiry check returns early from `init` when the release is already expired. This happens after the `uncaughtException` handler is registered but before Sentry is initialised, and nothing marks the reporter as disabled. `this.enabled` stays true, so other code that calls the reporter may behave inconsistently. The `setTimeout` is also not `unref()`'d, so it keeps the event loop alive. That can delay process exit and affect short-lived commands and tests. Set `this.enabled = false` on the early-return path. Call `.unref()` on the timer. Also note that `setTimeout` delays above 2^31-1 ms (~24.8 days) overflow and fire immediately. The 6-week window is about 42 days, so a recent release date still gives a delay above that limit. Error tracking would be disabled almost right away. Clamp the delay or use a periodic check instead."
+  }
+ ],
+ "one_high": [
+  {
+   "path": ".github/workflows/release-publish.yml",
+   "start_line": 106,
+   "end_line": 106,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The `build-args` value is a literal multi-line string passed to `docker/build-push-action`. GitHub Actions does not run shell command substitution on it, so `$(date -u +\"%Y-%m-%dT%H:%M:%SZ\")` is never evaluated. The build arg becomes the literal text `$(date -u ...)`, and the Dockerfile writes that into the `org.opencontainers.image.created` label and the `N8N_RELEASE_DATE` env var. At runtime `Date.parse` rejects the value, so the config logs a warning and leaves `releaseDate` undefined. The six-week expiry therefore never takes effect for published images, which defeats the feature. The date needs to be computed in an earlier step, for example by writing it to `$GITHUB_OUTPUT` and referencing it as `${{ steps.x.outputs.date }}`. Alternatively, use an expression or the metadata action."
+  },
+  {
+   "path": "packages/core/src/errors/error-reporter.ts",
+   "start_line": 80,
+   "end_line": 94,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "When the release is already expired, `init` returns early. This skips Sentry initialization and the later setup, and it also leaves `this.enabled` as true. The `setTimeout` for a not-yet-expired release is not `unref()`'d, so it can keep the process alive. It also runs before the `if (!dsn) return;` check, so it is created even when no DSN is configured. Separately, `releaseExpiresInMs` can exceed the 2^31-1 ms limit for `setTimeout` if `releaseDate` is far in the future, for example through a bad or future-dated env value. Node then fires the timer after 1 ms, which wrongly disables error reporting right away. Set `this.enabled = false` on the expired path. Call `unref()` on the timer, and skip it when no DSN is set. Clamp or reject delays that exceed the limit."
+  }
+ ],
+ "two_low": [
+  {
+   "path": ".github/workflows/release-publish.yml",
+   "start_line": 106,
+   "end_line": 106,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The `build-args` input of docker/build-push-action is a literal multi-line string, and GitHub Actions does not run shell command substitution on it. `$(date -u +\"%Y-%m-%dT%H:%M:%SZ\")` is therefore passed to Docker as the literal text, not as a timestamp. `N8N_RELEASE_DATE` ends up as that string in the image label and the ENV. At runtime `Date.parse` fails on it, so a warning is logged and `releaseDate` stays undefined. The 6-week expiry never takes effect. The `org.opencontainers.image.created` label is also wrong. Compute the date in an earlier step, for example with `echo \"date=$(date -u ...)\" >> $GITHUB_OUTPUT`, and reference it as `${{ steps.x.outputs.date }}`."
+  },
+  {
+   "path": ".github/workflows/release-publish.yml",
+   "start_line": 106,
+   "end_line": 106,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "`build-args` is a literal multi-line input to docker/build-push-action. GitHub Actions doesn't run shell command substitution there, and the action doesn't either. `$(date -u +\"%Y-%m-%dT%H:%M:%SZ\")` is therefore passed as the literal string for N8N_RELEASE_DATE. The image label and env var will hold that text. The config parser then logs 'Invalid timestamp value' and leaves releaseDate undefined. The 6-week expiry never takes effect for published images. Compute the date in an earlier step with `date` and write it to `$GITHUB_OUTPUT`. Then reference it as `${{ steps.x.outputs.date }}`."
+  }
+ ]
+}

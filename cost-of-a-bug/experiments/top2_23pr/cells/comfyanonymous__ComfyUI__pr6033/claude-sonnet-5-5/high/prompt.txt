@@ -1,0 +1,524 @@
+# Pull Request Under Review
+- Repository: comfyanonymous/ComfyUI
+- Language: Python
+- PR Number: #6033
+- Title: (unavailable)
+- Base Commit: 6c0377f43e7b6ed58d48ae05cff9bc45b52ef5e0
+- Review Commit: 0bb60235132cc72daea81427107a40ba1ccb5ddf
+
+## Unified Diff
+```diff
+diff --git a/api_server/routes/internal/internal_routes.py b/api_server/routes/internal/internal_routes.py
+index aaefa93..8f74529 100644
+--- a/api_server/routes/internal/internal_routes.py
++++ b/api_server/routes/internal/internal_routes.py
+@@ -40,7 +40,7 @@ class InternalRoutes:
+             return web.json_response("".join([(l["t"] + " - " + l["m"]) for l in app.logger.get_logs()]))
+ 
+         @self.routes.get('/logs/raw')
+-        async def get_logs(request):
++        async def get_raw_logs(request):
+             self.terminal_service.update_size()
+             return web.json_response({
+                 "entries": list(app.logger.get_logs()),
+diff --git a/comfy/controlnet.py b/comfy/controlnet.py
+index 666014e..7f59883 100644
+--- a/comfy/controlnet.py
++++ b/comfy/controlnet.py
+@@ -821,7 +821,7 @@ def load_t2i_adapter(t2i_data, model_options={}): #TODO: model_options
+         for i in range(4):
+             for j in range(2):
+                 prefix_replace["adapter.body.{}.resnets.{}.".format(i, j)] = "body.{}.".format(i * 2 + j)
+-            prefix_replace["adapter.body.{}.".format(i, j)] = "body.{}.".format(i * 2)
++            prefix_replace["adapter.body.{}.".format(i, )] = "body.{}.".format(i * 2)
+         prefix_replace["adapter."] = ""
+         t2i_data = comfy.utils.state_dict_prefix_replace(t2i_data, prefix_replace)
+     keys = t2i_data.keys()
+diff --git a/comfy/ldm/modules/sub_quadratic_attention.py b/comfy/ldm/modules/sub_quadratic_attention.py
+index 6d2de0f..7c5f1d9 100644
+--- a/comfy/ldm/modules/sub_quadratic_attention.py
++++ b/comfy/ldm/modules/sub_quadratic_attention.py
+@@ -22,7 +22,6 @@ except ImportError:
+ 	from typing import Optional, NamedTuple, List
+ 	from typing_extensions import Protocol
+ 
+-from torch import Tensor
+ from typing import List
+ 
+ from comfy import model_management
+diff --git a/comfy/patcher_extension.py b/comfy/patcher_extension.py
+index 5144691..8367977 100644
+--- a/comfy/patcher_extension.py
++++ b/comfy/patcher_extension.py
+@@ -113,7 +113,7 @@ class WrapperExecutor:
+     def _create_next_executor(self) -> 'WrapperExecutor':
+         new_idx = self.idx + 1
+         if new_idx > len(self.wrappers):
+-            raise Exception(f"Wrapper idx exceeded available wrappers; something went very wrong.")
++            raise Exception("Wrapper idx exceeded available wrappers; something went very wrong.")
+         if self.class_obj is None:
+             return WrapperExecutor.new_executor(self.original, self.wrappers, new_idx)
+         return WrapperExecutor.new_class_executor(self.original, self.class_obj, self.wrappers, new_idx)
+diff --git a/comfy_extras/nodes_clip_sdxl.py b/comfy_extras/nodes_clip_sdxl.py
+index 70764b2..14269ca 100644
+--- a/comfy_extras/nodes_clip_sdxl.py
++++ b/comfy_extras/nodes_clip_sdxl.py
+@@ -22,14 +22,15 @@ class CLIPTextEncodeSDXL:
+     @classmethod
+     def INPUT_TYPES(s):
+         return {"required": {
++            "clip": ("CLIP", ),
+             "width": ("INT", {"default": 1024.0, "min": 0, "max": MAX_RESOLUTION}),
+             "height": ("INT", {"default": 1024.0, "min": 0, "max": MAX_RESOLUTION}),
+             "crop_w": ("INT", {"default": 0, "min": 0, "max": MAX_RESOLUTION}),
+             "crop_h": ("INT", {"default": 0, "min": 0, "max": MAX_RESOLUTION}),
+             "target_width": ("INT", {"default": 1024.0, "min": 0, "max": MAX_RESOLUTION}),
+             "target_height": ("INT", {"default": 1024.0, "min": 0, "max": MAX_RESOLUTION}),
+-            "text_g": ("STRING", {"multiline": True, "dynamicPrompts": True}), "clip": ("CLIP", ),
+-            "text_l": ("STRING", {"multiline": True, "dynamicPrompts": True}), "clip": ("CLIP", ),
++            "text_g": ("STRING", {"multiline": True, "dynamicPrompts": True}),
++            "text_l": ("STRING", {"multiline": True, "dynamicPrompts": True}),
+             }}
+     RETURN_TYPES = ("CONDITIONING",)
+     FUNCTION = "encode"
+diff --git a/execution.py b/execution.py
+index 8fff898..b574636 100644
+--- a/execution.py
++++ b/execution.py
+@@ -760,7 +760,7 @@ def validate_prompt(prompt):
+         if 'class_type' not in prompt[x]:
+             error = {
+                 "type": "invalid_prompt",
+-                "message": f"Cannot execute because a node is missing the class_type property.",
++                "message": "Cannot execute because a node is missing the class_type property.",
+                 "details": f"Node ID '#{x}'",
+                 "extra_info": {}
+             }
+diff --git a/notebooks/comfyui_colab.ipynb b/notebooks/comfyui_colab.ipynb
+index c43bdd7..5560b5f 100644
+--- a/notebooks/comfyui_colab.ipynb
++++ b/notebooks/comfyui_colab.ipynb
+@@ -237,11 +237,7 @@
+    "source": [
+     "!npm install -g localtunnel\n",
+     "\n",
+-    "import subprocess\n",
+     "import threading\n",
+-    "import time\n",
+-    "import socket\n",
+-    "import urllib.request\n",
+     "\n",
+     "def iframe_thread(port):\n",
+     "  while True:\n",
+@@ -288,8 +284,6 @@
+    "outputs": [],
+    "source": [
+     "import threading\n",
+-    "import time\n",
+-    "import socket\n",
+     "def iframe_thread(port):\n",
+     "  while True:\n",
+     "      time.sleep(0.5)\n",
+diff --git a/ruff.toml b/ruff.toml
+index 41d3dc5..a83d450 100644
+--- a/ruff.toml
++++ b/ruff.toml
+@@ -4,8 +4,7 @@ lint.ignore = ["ALL"]
+ # Enable specific rules
+ lint.select = [
+     "S307",  # suspicious-eval-usage
+-    "F401",  # unused-import
+-    "F841",  # unused-local-variable
+-    # TODO: Enable F821 after all errors has been fixed. Remaining errors: 7.
+-    # "F821",  # undefined-name
++    # The "F" series in Ruff stands for "Pyflakes" rules, which catch various Python syntax errors and undefined names.
++    # See all rules here: https://docs.astral.sh/ruff/rules/#pyflakes-f
++    "F",
+ ]
+\ No newline at end of file
+diff --git a/server.py b/server.py
+index 728360b..a8f0d76 100644
+--- a/server.py
++++ b/server.py
+@@ -584,7 +584,7 @@ class PromptServer():
+             return web.json_response(self.prompt_queue.get_history(max_items=max_items))
+ 
+         @routes.get("/history/{prompt_id}")
+-        async def get_history(request):
++        async def get_history_prompt_id(request):
+             prompt_id = request.match_info.get("prompt_id", None)
+             return web.json_response(self.prompt_queue.get_history(prompt_id=prompt_id))
+ 
+@@ -831,7 +831,7 @@ class PromptServer():
+             try:
+                 json_data = handler(json_data)
+             except Exception:
+-                logging.warning(f"[ERROR] An error occurred during the on_prompt_handler processing")
++                logging.warning("[ERROR] An error occurred during the on_prompt_handler processing")
+                 logging.warning(traceback.format_exc())
+ 
+         return json_data
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `api_server/routes/internal/internal_routes.py` (at 0bb60235132c)
+```
+    1 | from aiohttp import web
+    2 | from typing import Optional
+    3 | from folder_paths import models_dir, user_directory, output_directory, folder_names_and_paths
+    4 | from api_server.services.file_service import FileService
+    5 | from api_server.services.terminal_service import TerminalService
+    6 | import app.logger
+    7 | 
+    8 | class InternalRoutes:
+    9 |     '''
+   10 |     The top level web router for internal routes: /internal/*
+   11 |     The endpoints here should NOT be depended upon. It is for ComfyUI frontend use only.
+   12 |     Check README.md for more information.
+   13 |     '''
+   14 | 
+   15 |     def __init__(self, prompt_server):
+   16 |         self.routes: web.RouteTableDef = web.RouteTableDef()
+   17 |         self._app: Optional[web.Application] = None
+   18 |         self.file_service = FileService({
+   19 |             "models": models_dir,
+   20 |             "user": user_directory,
+   21 |             "output": output_directory
+   22 |         })
+   23 |         self.prompt_server = prompt_server
+   24 |         self.terminal_service = TerminalService(prompt_server)
+   25 | 
+   26 |     def setup_routes(self):
+   27 |         @self.routes.get('/files')
+   28 |         async def list_files(request):
+   29 |             directory_key = request.query.get('directory', '')
+   30 |             try:
+   31 |                 file_list = self.file_service.list_files(directory_key)
+   32 |                 return web.json_response({"files": file_list})
+   33 |             except ValueError as e:
+   34 |                 return web.json_response({"error": str(e)}, status=400)
+   35 |             except Exception as e:
+   36 |                 return web.json_response({"error": str(e)}, status=500)
+   37 | 
+   38 |         @self.routes.get('/logs')
+   39 |         async def get_logs(request):
+   40 |             return web.json_response("".join([(l["t"] + " - " + l["m"]) for l in app.logger.get_logs()]))
+   41 | 
+   42 |         @self.routes.get('/logs/raw')
+   43 |         async def get_raw_logs(request):
+   44 |             self.terminal_service.update_size()
+   45 |             return web.json_response({
+   46 |                 "entries": list(app.logger.get_logs()),
+   47 |                 "size": {"cols": self.terminal_service.cols, "rows": self.terminal_service.rows}
+   48 |             })
+   49 | 
+   50 |         @self.routes.patch('/logs/subscribe')
+   51 |         async def subscribe_logs(request):
+   52 |             json_data = await request.json()
+   53 |             client_id = json_data["clientId"]
+   54 |             enabled = json_data["enabled"]
+   55 |             if enabled:
+   56 |                 self.terminal_service.subscribe(client_id)
+   57 |             else:
+   58 |                 self.terminal_service.unsubscribe(client_id)
+   59 | 
+   60 |             return web.Response(status=200)
+   61 | 
+   62 | 
+   63 |         @self.routes.get('/folder_paths')
+   64 |         async def get_folder_paths(request):
+   65 |             response = {}
+   66 |             for key in folder_names_and_paths:
+   67 |                 response[key] = folder_names_and_paths[key][0]
+   68 |             return web.json_response(response)
+   69 | 
+   70 |     def get_app(self):
+   71 |         if self._app is None:
+   72 |             self._app = web.Application()
+   73 |             self.setup_routes()
+   74 |             self._app.add_routes(self.routes)
+   75 |         return self._app
+```
+
+### File: `comfy/controlnet.py` (at 0bb60235132c)
+```
+    1 | """
+    2 |     This file is part of ComfyUI.
+    3 |     Copyright (C) 2024 Comfy
+    4 | 
+    5 |     This program is free software: you can redistribute it and/or modify
+    6 |     it under the terms of the GNU General Public License as published by
+    7 |     the Free Software Foundation, either version 3 of the License, or
+    8 |     (at your option) any later version.
+    9 | 
+   10 |     This program is distributed in the hope that it will be useful,
+   11 |     but WITHOUT ANY WARRANTY; without even the implied warranty of
+   12 |     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+   13 |     GNU General Public License for more details.
+   14 | 
+   15 |     You should have received a copy of the GNU General Public License
+   16 |     along with this program.  If not, see <https://www.gnu.org/licenses/>.
+   17 | """
+   18 | 
+   19 | 
+   20 | import torch
+   21 | from enum import Enum
+   22 | import math
+   23 | import os
+   24 | import logging
+   25 | import comfy.utils
+   26 | import comfy.model_management
+   27 | import comfy.model_detection
+   28 | import comfy.model_patcher
+   29 | import comfy.ops
+   30 | import comfy.latent_formats
+   31 | 
+   32 | import comfy.cldm.cldm
+   33 | import comfy.t2i_adapter.adapter
+   34 | import comfy.ldm.cascade.controlnet
+   35 | import comfy.cldm.mmdit
+   36 | import comfy.ldm.hydit.controlnet
+   37 | import comfy.ldm.flux.controlnet
+   38 | import comfy.cldm.dit_embedder
+   39 | from typing import TYPE_CHECKING
+   40 | if TYPE_CHECKING:
+   41 |     from comfy.hooks import HookGroup
+   42 | 
+   43 | 
+   44 | def broadcast_image_to(tensor, target_batch_size, batched_number):
+   45 |     current_batch_size = tensor.shape[0]
+   46 |     #print(current_batch_size, target_batch_size)
+   47 |     if current_batch_size == 1:
+   48 |         return tensor
+   49 | 
+   50 |     per_batch = target_batch_size // batched_number
+   51 |     tensor = tensor[:per_batch]
+   52 | 
+   53 |     if per_batch > tensor.shape[0]:
+   54 |         tensor = torch.cat([tensor] * (per_batch // tensor.shape[0]) + [tensor[:(per_batch % tensor.shape[0])]], dim=0)
+   55 | 
+   56 |     current_batch_size = tensor.shape[0]
+   57 |     if current_batch_size == target_batch_size:
+   58 |         return tensor
+   59 |     else:
+   60 |         return torch.cat([tensor] * batched_number, dim=0)
+   61 | 
+   62 | class StrengthType(Enum):
+   63 |     CONSTANT = 1
+   64 |     LINEAR_UP = 2
+   65 | 
+   66 | class ControlBase:
+   67 |     def __init__(self):
+   68 |         self.cond_hint_original = None
+   69 |         self.cond_hint = None
+   70 |         self.strength = 1.0
+   71 |         self.timestep_percent_range = (0.0, 1.0)
+   72 |         self.latent_format = None
+   73 |         self.vae = None
+   74 |         self.global_average_pooling = False
+   75 |         self.timestep_range = None
+   76 |         self.compression_ratio = 8
+   77 |         self.upscale_algorithm = 'nearest-exact'
+   78 |         self.extra_args = {}
+   79 |         self.previous_controlnet = None
+   80 |         self.extra_conds = []
+   81 |         self.strength_type = StrengthType.CONSTANT
+   82 |         self.concat_mask = False
+   83 |         self.extra_concat_orig = []
+   84 |         self.extra_concat = None
+   85 |         self.extra_hooks: HookGroup = None
+   86 |         self.preprocess_image = lambda a: a
+   87 | 
+   88 |     def set_cond_hint(self, cond_hint, strength=1.0, timestep_percent_range=(0.0, 1.0), vae=None, extra_concat=[]):
+   89 |         self.cond_hint_original = cond_hint
+   90 |         self.strength = strength
+   91 |         self.timestep_percent_range = timestep_percent_range
+   92 |         if self.latent_format is not None:
+   93 |             if vae is None:
+   94 |                 logging.warning("WARNING: no VAE provided to the controlnet apply node when this controlnet requires one.")
+   95 |             self.vae = vae
+   96 |         self.extra_concat_orig = extra_concat.copy()
+   97 |         if self.concat_mask and len(self.extra_concat_orig) == 0:
+   98 |             self.extra_concat_orig.append(torch.tensor([[[[1.0]]]]))
+   99 |         return self
+  100 | 
+  101 |     def pre_run(self, model, percent_to_timestep_function):
+  102 |         self.timestep_range = (percent_to_timestep_function(self.timestep_percent_range[0]), percent_to_timestep_function(self.timestep_percent_range[1]))
+  103 |         if self.previous_controlnet is not None:
+  104 |             self.previous_controlnet.pre_run(model, percent_to_timestep_function)
+  105 | 
+  106 |     def set_previous_controlnet(self, controlnet):
+  107 |         self.previous_controlnet = controlnet
+  108 |         return self
+  109 | 
+  110 |     def cleanup(self):
+  111 |         if self.previous_controlnet is not None:
+  112 |             self.previous_controlnet.cleanup()
+  113 | 
+  114 |         self.cond_hint = None
+  115 |         self.extra_concat = None
+  116 |         self.timestep_range = None
+  117 | 
+  118 |     def get_models(self):
+  119 |         out = []
+  120 |         if self.previous_controlnet is not None:
+  121 |             out += self.previous_controlnet.get_models()
+  122 |         return out
+  123 |     
+  124 |     def get_extra_hooks(self):
+  125 |         out = []
+  126 |         if self.extra_hooks is not None:
+  127 |             out.append(self.extra_hooks)
+  128 |         if self.previous_controlnet is not None:
+  129 |             out += self.previous_controlnet.get_extra_hooks()
+  130 |         return out
+  131 | 
+  132 |     def copy_to(self, c):
+  133 |         c.cond_hint_original = self.cond_hint_original
+  134 |         c.strength = self.strength
+  135 |         c.timestep_percent_range = self.timestep_percent_range
+  136 |         c.global_average_pooling = self.global_average_pooling
+  137 |         c.compression_ratio = self.compression_ratio
+  138 |         c.upscale_algorithm = self.upscale_algorithm
+  139 |         c.latent_format = self.latent_format
+  140 |         c.extra_args = self.extra_args.copy()
+  141 |         c.vae = self.vae
+  142 |         c.extra_conds = self.extra_conds.copy()
+  143 |         c.strength_type = self.strength_type
+  144 |         c.concat_mask = self.concat_mask
+  145 |         c.extra_concat_orig = self.extra_concat_orig.copy()
+  146 |         c.extra_hooks = self.extra_hooks.clone() if self.extra_hooks else None
+  147 |         c.preprocess_image = self.preprocess_image
+  148 | 
+  149 |     def inference_memory_requirements(self, dtype):
+  150 |         if self.previous_controlnet is not None:
+  151 |             return self.previous_controlnet.inference_memory_requirements(dtype)
+  152 |         return 0
+  153 | 
+  154 |     def control_merge(self, control, control_prev, output_dtype):
+  155 |         out = {'input':[], 'middle':[], 'output': []}
+  156 | 
+  157 |         for key in control:
+  158 |             control_output = control[key]
+  159 |             applied_to = set()
+  160 |             for i in range(len(control_output)):
+  161 |                 x = control_output[i]
+  162 |                 if x is not None:
+  163 |                     if self.global_average_pooling:
+  164 |                         x = torch.mean(x, dim=(2, 3), keepdim=True).repeat(1, 1, x.shape[2], x.shape[3])
+  165 | 
+  166 |                     if x not in applied_to: #memory saving strategy, allow shared tensors and only apply strength to shared tensors once
+  167 |                         applied_to.add(x)
+  168 |                         if self.strength_type == StrengthType.CONSTANT:
+  169 |                             x *= self.strength
+  170 |                         elif self.strength_type == StrengthType.LINEAR_UP:
+  171 |                             x *= (self.strength ** float(len(control_output) - i))
+  172 | 
+  173 |                     if output_dtype is not None and x.dtype != output_dtype:
+  174 |                         x = x.to(output_dtype)
+  175 | 
+  176 |                 out[key].append(x)
+  177 | 
+  178 |         if control_prev is not None:
+  179 |             for x in ['input', 'middle', 'output']:
+  180 |                 o = out[x]
+  181 |                 for i in range(len(control_prev[x])):
+  182 |                     prev_val = control_prev[x][i]
+  183 |                     if i >= len(o):
+  184 |                         o.append(prev_val)
+  185 |                     elif prev_val is not None:
+  186 |                         if o[i] is None:
+  187 |                             o[i] = prev_val
+  188 |                         else:
+  189 |                             if o[i].shape[0] < prev_val.shape[0]:
+  190 |                                 o[i] = prev_val + o[i]
+  191 |                             else:
+  192 |                                 o[i] = prev_val + o[i] #TODO: change back to inplace add if shared tensors stop being an issue
+  193 |         return out
+  194 | 
+  195 |     def set_extra_arg(self, argument, value=None):
+  196 |         self.extra_args[argument] = value
+  197 | 
+  198 | 
+  199 | class ControlNet(ControlBase):
+  200 |     def __init__(self, control_model=None, global_average_pooling=False, compression_ratio=8, latent_format=None, load_device=None, manual_cast_dtype=None, extra_conds=["y"], strength_type=StrengthType.CONSTANT, concat_mask=False, preprocess_image=lambda a: a):
+  201 |         super().__init__()
+  202 |         self.control_model = control_model
+  203 |         self.load_device = load_device
+  204 |         if control_model is not None:
+  205 |             self.control_model_wrapped = comfy.model_patcher.ModelPatcher(self.control_model, load_device=load_device, offload_device=comfy.model_management.unet_offload_device())
+  206 | 
+  207 |         self.compression_ratio = compression_ratio
+  208 |         self.global_average_pooling = global_average_pooling
+  209 |         self.model_sampling_current = None
+  210 |         self.manual_cast_dtype = manual_cast_dtype
+  211 |         self.latent_format = latent_format
+  212 |         self.extra_conds += extra_conds
+  213 |         self.strength_type = strength_type
+  214 |         self.concat_mask = concat_mask
+  215 |         self.preprocess_image = preprocess_image
+  216 | 
+  217 |     def get_control(self, x_noisy, t, cond, batched_number, transformer_options):
+  218 |         control_prev = None
+  219 |         if self.previous_controlnet is not None:
+  220 |             control_prev = self.previous_controlnet.get_control(x_noisy, t, cond, batched_number, transformer_options)
+  221 | 
+  222 |         if self.timestep_range is not None:
+  223 |             if t[0] > self.timestep_range[0] or t[0] < self.timestep_range[1]:
+  224 |                 if control_prev is not None:
+  225 |                     return control_prev
+  226 |                 else:
+  227 |                     return None
+  228 | 
+  229 |         dtype = self.control_model.dtype
+  230 |         if self.manual_cast_dtype is not None:
+  231 |             dtype = self.manual_cast_dtype
+  232 | 
+  233 |         if self.cond_hint is None or x_noisy.shape[2] * self.compression_ratio != self.cond_hint.shape[2] or x_noisy.shape[3] * self.compression_ratio != self.cond_hint.shape[3]:
+  234 |             if self.cond_hint is not None:
+  235 |                 del self.cond_hint
+  236 |             self.cond_hint = None
+  237 |             compression_ratio = self.compression_ratio
+  238 |             if self.vae is not None:
+  239 |                 compression_ratio *= self.vae.downscale_ratio
+  240 |             else:
+  241 |                 if self.latent_format is not None:
+  242 |                     raise ValueError("This Controlnet needs a VAE but none was provided, please use a ControlNetApply node with a VAE input and connect it.")
+  243 |             self.cond_hint = comfy.utils.common_upscale(self.cond_hint_original, x_noisy.shape[3] * compression_ratio, x_noisy.shape[2] * compression_ratio, self.upscale_algorithm, "center")
+  244 |             self.cond_hint = self.preprocess_image(self.cond_hint)
+  245 |             if self.vae is not None:
+  246 |                 loaded_models = comfy.model_management.loaded_models(only_currently_used=True)
+  247 |                 self.cond_hint = self.vae.encode(self.cond_hint.movedim(1, -1))
+  248 |                 comfy.model_management.load_models_gpu(loaded_models)
+  249 |             if self.latent_format is not None:
+  250 |                 self.cond_hint = self.latent_format.process_in(self.cond_hint)
+  251 |             if len(self.extra_concat_orig) > 0:
+  252 |                 to_concat = []
+  253 |                 for c in self.extra_concat_orig:
+  254 |                     c = c.to(self.cond_hint.device)
+  255 |                     c = comfy.utils.common_upscale(c, self.cond_hint.shape[3], self.cond_hint.shape[2], self.upscale_algorithm, "center")
+  256 |                     to_concat.append(comfy.utils.repeat_to_batch_size(c, self.cond_hint.shape[0]))
+  257 |                 self.cond_hint = torch.cat([self.cond_hint] + to_concat, dim=1)
+  258 | 
+  259 |             self.cond_hint = self.cond_hint.to(device=x_noisy.device, dtype=dtype)
+  260 |         if x_noisy.shape[0] != self.cond_hint.shape[0]:
+  261 |             self.cond_hint = broadcast_image_to(self.cond_hint, x_noisy.shape[0], batched_number)
+  262 | 
+  263 |         context = cond.get('crossattn_controlnet', cond['c_crossattn'])
+  264 |         extra = self.extra_args.copy()
+  265 |         for c in self.extra_conds:
+  266 |             temp = cond.get(c, None)
+  267 |             if temp is not None:
+  268 |                 extra[c] = temp.to(dtype)
+  269 | 
+  270 |         timestep = self.model_sampling_current.timestep(t)
+  271 |         x_noisy = self.model_sampling_current.calculate_input(t, x_noisy)
+  272 | 
+  273 |         control = self.control_model(x=x_noisy.to(dtype), hint=self.cond_hint, timesteps=timestep.to(dtype), context=context.to(dtype), **extra)
+  274 |         return self.control_merge(control, control_prev, output_dtype=None)
+  275 | 
+  276 |     def copy(self):
+  277 |         c = ControlNet(None, global_average_pooling=self.global_average_pooling, load_device=self.load_device, manual_cast_dtype=self.manual_cast_dtype)
+  278 |         c.control_model = self.control_model
+  279 |     

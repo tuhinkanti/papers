@@ -1,0 +1,256 @@
+Pull Request: bluewave-labs__Checkmate#pr2883
+
+=== REFERENCE COMMENTS (40) ===
+[REF 0] path=client/src/Components/Table/index.jsx lines=104-104 cat=Performance note=Avoid `Math.random()` for React keys. If `row.id/_id` is missing, this key changes every render, causing Tooltip/TableRow to remount and hurting performance. Prefer requiring a stable id, or use a deterministic fallback (e.g., index) with known caveats.
+
+```suggestion
+       // Prefer stable IDs; avoid Math.random() as a React key
+       const key = row.id ?? row._id; // ensure callers provide a stable id
+       // If you must fallback, use a deterministic value (e.g., index) rather than Math.random().
+```
+[REF 1] path=client/src/Pages/Incidents/Components/IncidentTable/index.jsx lines=27-28 cat=Maintainability and Readability note=Component naming convention: Since GetTooltip uses React hooks (useTheme), it's a React component and should follow PascalCase naming convention (e.g., TooltipContent) to clearly indicate it's a component, not a utility function.
+
+[REF 2] path=client/src/Pages/Incidents/Components/IncidentTable/index.jsx lines=27-29 cat=Code Defect note=GetTooltip function uses useTheme() hook but is not defined as a React component. This violates React's rules of hooks. Convert it to a proper React component or move the hook usage to a parent component.
+
+[REF 3] path=client/src/Pages/Incidents/Components/IncidentTable/index.jsx lines=42-49 cat=Maintainability and Readability note=Hard-coded strings should be internationalized. The file already uses i18n (useTranslation hook), so these strings should be extracted to the translation files for consistency and localization support.
+
+[REF 4] path=client/src/Pages/Incidents/Components/IncidentTable/index.jsx lines=61-61 cat=Code Defect note=Potential stability issue: `Object.keys(phases)?.map(...)` assumes `phases` is a plain object. If `phases` can be null/array, mapping keys may be unexpected. Since you already guard with `phases &&`, consider ensuring it’s an object (`typeof phases === 'object'`) or defaulting to `{}` to avoid runtime surprises.
+[REF 5] path=client/src/Pages/Logs/Queue/components/JobTable/index.jsx lines=51-51 cat=Code Defect note=The translation key `queuePage.jobTable.intervalHeader` is missing in `client/src/locales/en.json`. Please add it to the locale file to ensure the header displays correctly.
+
+[REF 6] path=client/src/Pages/Logs/Queue/components/JobTable/index.jsx lines=52-52 cat=Code Defect note=Missing null check for monitorInterval. When the value is null or undefined, it will display 'null ms' or 'undefined ms'. Consider adding a fallback value similar to the lastRunAt field pattern (e.g., `row.monitorInterval ? `${row.monitorInterval} ms` : '-'`)
+
+[REF 7] path=client/src/Validation/validation.js lines=133-135 cat=Code Defect note=The new regex allows leading slashes (`(\/+)?) which may unintentionally accept invalid inputs. Consider if absolute paths should be allowed here, as it might conflict with expected input formats. Also, `[a-f0-9]{12,64}` overlaps partially with SHA-256 hash lengths (64 chars) but starts from 12, potentially allowing shorter unintended hashes.
+
+[REF 8] path=client/src/Validation/validation.js lines=145-145 cat=Maintainability and Readability note=Code quality issue: Using `var` is prohibited. Please use `let` or `const` instead according to the coding standards.
+
+```suggestion
+    const urlRegex = new RegExp(
+```
+[REF 9] path=server/src/controllers/statusPageController.js lines=98-98 cat=Code Defect note=Potential compatibility/runtime risk: this change assumes `this.db.statusPageModule` always exists and exposes `deleteStatusPage`. If `this.db` is sometimes a direct module (as before) or initialization differs across environments/tests, this will throw (cannot read property 'deleteStatusPage' of undefined). Consider adding a null-safe guard with a clear error, or keep backward compatibility by falling back to `this.db.deleteStatusPage` when `statusPageModule` is absent. Also consider validating `req.params.url` is present/expected format before passing to DB layer.
+
+```suggestion
+   const { url } = req.params;
+   if (!url) {
+     return res.badRequest({ msg: 'Missing status page url' });
+   }
+   const mod = this.db.statusPageModule ?? this.db;
+   if (typeof mod.deleteStatusPage !== 'function') {
+     throw new Error('deleteStatusPage is not available on db module');
+   }
+   await mod.deleteStatusPage(url);
+```
+[REF 10] path=server/src/db/mongo/MongoDB.js lines=63-69 cat=Code Defect note=`runMigrations()` is executed *after* `logger.info('Connected...')`. If migrations fail, logs will still claim successful readiness, which can mislead operators and health checks. Consider running migrations before emitting the success log, or log a separate "Migrations completed" message after success (and/or "Starting migrations" before).
+
+```suggestion
+			this.logger.info({
+				message: "Connected to MongoDB, starting migrations",
+				service: this.SERVICE_NAME,
+				method: "connect",
+			});
+
+			await runMigrations();
+
+			this.logger.info({
+				message: "MongoDB migrations completed",
+				service: this.SERVICE_NAME,
+				method: "connect",
+			});
+```
+[REF 11] path=server/src/db/mongo/MongoDB.js lines=69-69 cat=Performance note=Running migrations on every database connection may not be intended behavior. Consider moving this to application startup or making it conditional to prevent unnecessary executions.
+
+[REF 12] path=server/src/db/mongo/migration/0001_migrateStatusWindowThreshold.js lines=5-9 cat=Performance note=For improved performance with larger datasets, consider collecting promises from monitor.save() calls then resolving them concurrently using Promise.all(). This avoids sequential awaits which can slow migrations significantly.
+
+[REF 13] path=server/src/db/mongo/migration/0001_migrateStatusWindowThreshold.js lines=8-8 cat=Maintainability and Readability note=**Issue: Using console.log in production code**
+
+Replace `console.log` with proper logging using the logger instance. Console logs are not ideal for production environments as they:
+- Cannot be controlled via log levels
+- Are harder to aggregate and monitor
+- Don't follow the application's logging standards
+
+Consider passing a logger instance to the migration function or importing the logger used elsewhere in the application.
+[REF 14] path=server/src/db/mongo/migration/index.js lines=3-5 cat=Code Defect note=The `runMigrations` function is an async function but lacks error handling. According to the async processing guidelines, async functions must include appropriate error handling. If `migrateStatusWindowThreshold()` throws an unhandled error, it could result in an unhandled promise rejection. Consider adding try-catch to handle errors gracefully.
+
+```suggestion
+const runMigrations = async () => {
+	try {
+		await migrateStatusWindowThreshold();
+	} catch (err) {
+		console.error('Migration failed:', err);
+		throw err; // Re-throw if the caller needs to know about the failure
+	}
+};
+```
+[REF 15] path=server/src/service/infrastructure/SuperSimpleQueue/SuperSimpleQueue.js lines=90-92 cat=Code Defect note=Missing error handling and null checks. It is recommended to add:
+1. Null check for the monitor parameter to avoid null pointer exceptions
+2. Add try-catch error handling, consistent with the pauseJob and resumeJob methods
+3. Add debug log recording to facilitate troubleshooting
+
+```suggestion
+ updateJob = async (monitor) => {
+ 		if (!monitor) {
+ 			throw new Error("Monitor parameter is required");
+ 		}
+ 		try {
+ 			const result = this.scheduler.updateJob(monitor._id.toString(), { repeat: monitor.interval, data: monitor.toObject() });
+ 			if (result === false) {
+ 				throw new Error("Failed to update monitor");
+ 			}
+ 			this.logger.debug({
+ 				message: `Updated monitor ${monitor._id}`,
+ 				service: SERVICE_NAME,
+ 				method: "updateJob",
+ 			});
+ 		} catch (error) {
+ 			this.logger.error({
+ 				message: "Failed to update monitor",
+ 				service: SERVICE_NAME,
+ 				method: "updateJob",
+ 				details: error,
+ 			});
+ 			throw error;
+ 		}
+ 	};
+```
+[REF 16] path=server/src/service/infrastructure/SuperSimpleQueue/SuperSimpleQueue.js lines=90-92 cat=Code Defect note=`updateJob` is `async` but the scheduler call isn’t awaited. If `scheduler.updateJob` is async (likely, if it persists job state), errors won’t be caught/propagated and callers may proceed assuming the update is done. Suggest `await` and optionally a try/catch with logging to avoid silent schedule drift.
+
+```suggestion
+	updateJob = async (monitor) => {
+		await this.scheduler.updateJob(monitor._id.toString(), {
+			repeat: monitor.interval,
+			data: monitor.toObject(),
+		});
+	};
+```
+[REF 17] path=server/src/service/infrastructure/SuperSimpleQueue/SuperSimpleQueue.js lines=91-91 cat=Maintainability and Readability note=Passing the entire MongoDB document via `monitor.toObject()` creates tight coupling with schema structure and risks invalid historical job data if monitor fields change. Explicitly pass only required fields (url, type, interval) in the data object instead.
+[REF 18] path=server/src/service/infrastructure/SuperSimpleQueue/SuperSimpleQueue.js lines=91-91 cat=Code Defect note=**Breaking change: API compatibility issue**
+
+This change modifies the signature of `updateJob` to pass an object with `repeat` and `data` properties instead of just the interval. This suggests you've upgraded `super-simple-scheduler` from 1.3.0 to 1.4.0.
+
+**Concerns:**
+1. Ensure all callers of `updateJob` have been updated to work with the new API
+2. Verify that the library version 1.4.0 is backwards compatible or that you've tested all affected code paths
+3. Consider adding error handling in case the scheduler rejects the new format
+[REF 19] path=server/src/service/infrastructure/SuperSimpleQueue/SuperSimpleQueue.js lines=144-144 cat=Code Defect note=`monitorInterval` reads from `job?.data?.interval`. For existing jobs created before this change (or if `data.interval` isn’t set), this will be null. Consider a fallback to the job’s repeat setting (depending on scheduler schema) or ensure all jobs are updated/migrated so `data.interval` is always present.
+[REF 20] path=server/src/service/infrastructure/networkService.js lines=1-1 cat=Maintainability and Readability note=The `match` function is imported from 'assert' but is never used in the code. Please remove this unused import to keep the code clean.
+[REF 21] path=server/src/service/infrastructure/networkService.js lines=152-156 cat=Code Defect note=Consider simplifying the conditional structure here. The outer condition checks '!expectedValue && !jsonPath', which means neither is present, so we return early. However, inside the 'if (expectedValue)' block, you're doing specific matching logic. What happens if jsonPath is present but expectedValue isn't? That scenario doesn't appear to be handled directly after the early return. Perhaps restructure to handle each case clearly: 1) Neither present -> return success, 2) Expected value present -> validate, 3) JsonPath present -> validate.
+
+[REF 22] path=server/src/service/infrastructure/networkService.js lines=152-152 cat=Maintainability and Readability note=**Issue: Missing logging for expected value matching**
+
+The logging statement for expected value matching was removed (lines 157-162 in the old code). Consider adding logging back for debugging purposes when the match fails:
+
+```javascript
+if (!ok) {
+  this.logger.warn({
+    service: this.SERVICE_NAME,
+    method: "requestHttp",
+    message: `Expected value match failed for job [${name}](${_id})`,
+    details: { expectedValue, payload, matchMethod },
+  });
+}
+```
+
+This will help diagnose issues when monitors fail due to content matching.
+[REF 23] path=server/src/service/infrastructure/networkService.js lines=156-156 cat=Code Defect note=Matching failures overwrite non-200 HTTP status codes (e.g., 404) with 500, misclassifying client errors as server errors and triggering incorrect monitoring alerts.
+[REF 24] path=server/src/service/infrastructure/networkService.js lines=159-159 cat=Code Defect note=Missing type check: The code calls `payload.includes(expectedValue)` without verifying that `payload` is a string. If `payload` is an object, number, or other non-string type, this will throw a runtime error. Consider adding a type check: `if (matchMethod === "include") ok = typeof payload === 'string' && payload.includes(expectedValue);`
+
+[REF 25] path=server/src/service/infrastructure/networkService.js lines=264-264 cat=Code Defect note=Missing null check: The code calls `.replace()` and `.toLowerCase()` on `monitor.url` without verifying it's not null or undefined. This could cause a runtime error. Consider adding a null check: `const normalizedInput = (monitor.url || '').replace(/^/+/, "").toLowerCase();`
+
+[REF 26] path=server/src/service/infrastructure/networkService.js lines=266-279 cat=Maintainability and Readability note=The docker container matching logic is complex and would benefit from comments explaining the priority system (exact ID > exact name > partial ID).
+
+[REF 27] path=server/src/service/infrastructure/networkService.js lines=299-305 cat=Code Defect note=The ambiguous match check logic is flawed. Since `targetContainer` is already assigned using priority-based selection (`exactIdMatch || exactNameMatch || partialIdMatch`), only one match type can exist at a time. The `matchTypes.length > 1` condition will never be true. If you want to detect ambiguous matches, you need to count all matches before applying priority selection.
+
+```suggestion
+   // Check for ambiguous matches before priority selection
+   		const allExactIdMatches = containers.filter((c) => c.Id.toLowerCase() === normalizedInput);
+   		const allExactNameMatches = containers.filter((c) =>
+   			c.Names.some((name) => {
+   				const cleanName = name.replace(/^\/+/, "").toLowerCase();
+   				return cleanName === normalizedInput;
+   			})
+   		);
+   		const allPartialIdMatches = containers.filter((c) => c.Id.toLowerCase().startsWith(normalizedInput));
+   
+   		const matchTypes = [];
+   		if (allExactIdMatches.length > 0) matchTypes.push("exact ID");
+   		if (allExactNameMatches.length > 0) matchTypes.push("exact name");
+   		if (allPartialIdMatches.length > 0) matchTypes.push("partial ID");
+   
+   		// Return negative response if ambiguous matches exist (multiple containers match)
+   		const totalMatches = allExactIdMatches.length + allExactNameMatches.length + allPartialIdMatches.length;
+   		if (totalMatches > 1) {
+```
+[REF 28] path=server/src/service/infrastructure/networkService.js lines=305-305 cat=Code Defect note=Duplicate assignment to `dockerResponse.status` overwrites the HTTP 404 response code with boolean false during ambiguous container matching, breaking the expected response structure for Docker monitoring.
+[REF 29] path=server/src/service/infrastructure/statusService.js lines=161-161 cat=Code Defect note=The change to a strict inequality (`<`) in the recovery condition prevents monitors from recovering when failure rate exactly matches the threshold (e.g., 60% with 60% threshold), creating a "sticky" down state inconsistent with the incident triggering logic that uses `>=`.
+[REF 30] path=client/src/Components/Table/index.jsx lines=106-136 cat=Code Defect note=The Tooltip component wraps the TableRow, which may cause issues with Material-UI Table structure. The TableRow should be a direct child of TableBody. Wrapping TableRow with Tooltip breaks the expected DOM hierarchy and may cause styling or interaction issues. Consider using a different approach such as conditional rendering or TableCell-level tooltips.
+[REF 31] path=client/src/Components/Table/index.jsx lines=106-115 cat=Performance note=Tooltip is rendered for every row even when `config.tooltipContent` is null/undefined. This can create empty tooltips and adds Popper overhead for large tables. Consider conditional rendering (only wrap with Tooltip when content exists) or disable listeners when there is no content.
+
+```suggestion
+        const tooltipTitle =
+        	typeof config.tooltipContent === "function"
+        		? config.tooltipContent(row)
+        		: config.tooltipContent;
+        
+        return tooltipTitle ? (
+        	<Tooltip key={key} followCursor enterDelay={500} enterNextDelay={500} title={tooltipTitle}>
+        		<TableRow /* ... */ />
+        	</Tooltip>
+        ) : (
+        	<TableRow key={key} /* ... */ />
+        );
+```
+[REF 32] path=client/src/Components/Table/index.jsx lines=116-134 cat=Performance note=**Performance Issue**: The `slotProps` object with inline styles and the offset function is recreated on every render. Consider using `useMemo` to memoize this configuration object, or define it outside the component if it doesn't depend on props/state. This will prevent unnecessary re-renders and function recreations.
+
+[REF 33] path=client/src/Components/Table/index.jsx lines=127-129 cat=Code Defect note=The offset calculation might cause positioning issues on small screens or with dynamic content. Consider adding bounds checking or fallback values.
+
+[REF 34] path=client/src/Components/Table/index.jsx lines=173-177 cat=Code Defect note=`config.tooltipContent` was added to the default config but is missing from `DataTable.propTypes`. This can hide incorrect usage and makes the new API less discoverable. Add `tooltipContent: PropTypes.oneOfType([PropTypes.node, PropTypes.func])` to the config shape.
+
+```suggestion
+ config: PropTypes.shape({
+ 	onRowClick: PropTypes.func,
+ 	rowSX: PropTypes.object,
+ 	emptyView: PropTypes.node,
+ 	tooltipContent: PropTypes.oneOfType([PropTypes.node, PropTypes.func]),
+ }),
+```
+[REF 35] path=client/src/Pages/Incidents/Components/IncidentTable/index.jsx lines=64-66 cat=Maintainability and Readability note=Inconsistent color usage detected. To preserve visual consistency across the application and prevent possible deprecation warnings/errors related to unrecognized enums ('success'), recommend replacing direct string assignment with appropriate theme-based reference such as theme.palette.success.main.
+
+[REF 36] path=server/src/db/models/Monitor.js lines=39-42 cat=Code Defect note=`statusWindowThreshold` is now clearly treated as a percentage in the server (see `joi.number().min(1).max(100).default(60)` and migration multiplying old values `<1` by `100`). In the Mongoose schema, it’s still an unconstrained `Number`, so invalid values (e.g., 0, 200, negative) can be persisted via internal writes/bypassing API validation, causing incorrect status transitions in `statusService` comparisons.
+
+Suggestion: add Mongoose-side validation to mirror Joi (`min: 1`, `max: 100`) and consider clarifying units in the schema (e.g., comment or rename) to prevent future confusion between ratio vs percent.
+[REF 37] path=server/src/db/mongo/MongoDB.js lines=69-69 cat=Code Defect note=The runMigrations() function returns a value indicating success/failure, but this return value is not checked. If migrations fail, the database connection will still proceed, which could lead to data inconsistency issues. Consider checking the return value and handling migration failures appropriately (e.g., logging a warning or throwing an error depending on the desired behavior).
+
+```suggestion
+			const migrationResult = await runMigrations();
+			if (!migrationResult) {
+				this.logger.warn({
+					message: "Database migrations failed",
+					service: this.SERVICE_NAME,
+					method: "connect",
+				});
+			}
+```
+[REF 38] path=server/src/db/mongo/migration/0001_migrateStatusWindowThreshold.js lines=4-4 cat=Code Defect note=The migration condition (`$lt: 1`) excludes monitors with a threshold of exactly 1.0 (representing 100% in the old decimal format), causing them to remain unconverted and be misinterpreted as 1% instead of 100% in the new integer-based system.
+[REF 39] path=server/src/db/mongo/migration/0001_migrateStatusWindowThreshold.js lines=4-4 cat=Code Defect note=**Issue: Missing idempotency checks**
+
+This migration will run on every database connection, which could cause issues. Consider:
+
+1. **Add a migration tracking mechanism**: Store completed migration IDs in a dedicated collection (e.g., `migrations`) to prevent re-running
+2. **Check if migration already ran**: Query for monitors with the old format before processing
+3. **Add transaction support**: Wrap the migration in a transaction to ensure atomicity
+
+Example pattern:
+```javascript
+const migrationId = '0001_migrateStatusWindowThreshold';
+const existingMigration = await Migration.findOne({ id: migrationId });
+if (existingMigration) return true;
+// ... perform migration
+await Migration.create({ id: migrationId, completedAt: new Date() });
+```
+
+=== CANDIDATE FINDINGS (4) ===
+[FINDING 0] path=client/src/Components/Table/index.jsx lines=106-106 cat=Code Defect comment=MUI Tooltip requires its direct child to accept and forward a ref, but TableRow is rendered directly beneath it. MUI TableRow does not forward the ref Tooltip needs, so hovering rows can trigger the invalid-child warning and the tooltip may not open. Wrap the row in a ref-capable element or otherwise provide Tooltip a supported child.
+[FINDING 1] path=server/src/service/infrastructure/networkService.js lines=155-159 cat=Code Defect comment=When jsonPath is provided without expectedValue, execution reaches JSON-path handling, but the diff removes the prior success log/return path and does not add a return after the JSON-path branch. The request therefore falls through to the remaining method logic instead of returning the HTTP response based on the JSON-path result; monitors using only JSON-path checks can receive an incorrect status.
+[FINDING 2] path=server/src/service/infrastructure/networkService.js lines=197-197 cat=Code Defect comment=The new `match` import from Node's `assert` module is unused. If this server runs on a Node version without the named `assert.match` export, ES module instantiation fails and the server cannot start. Remove the unused import or avoid requiring that export.
+[FINDING 3] path=server/src/service/infrastructure/networkService.js lines=304-305 cat=Code Defect comment=The ambiguity branch assigns `dockerResponse.status = 404` and then immediately overwrites it with `false`. This returns a boolean status where the other error branches use a boolean status plus a numeric `code`; the intended 404 is never set, so callers cannot distinguish this ambiguity response by its code.
+
+Return ONLY the JSON object with semantic matches.

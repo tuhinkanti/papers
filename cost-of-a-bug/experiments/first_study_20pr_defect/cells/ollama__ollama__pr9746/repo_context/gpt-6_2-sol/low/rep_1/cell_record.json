@@ -1,0 +1,95 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": null,
+  "effort": "low",
+  "elapsed_seconds": 25.671125888824463,
+  "findings": [
+    {
+      "category": "Security Vulnerability",
+      "comment": "The chunked path verifies each chunk against a checksum supplied by the chunksums endpoint, but never verifies the assembled blob against the layer digest in the manifest. A matching chunk and checksum only prove that they agree with each other, not that the assembled bytes are the requested blob. Verify the final size and SHA-256 against the manifest before publishing the blob or linking the model.",
+      "end_line": 553,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 542
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Writing directly to the final cache path breaks the size-based cache check. If the highest-offset chunk finishes before an earlier chunk fails, the file already has the expected size despite containing holes or partial data. A later or concurrent pull can treat it as cached and skip verification. Write to a staging file and publish it atomically only after all chunks have succeeded.",
+      "end_line": 36,
+      "path": "server/internal/cache/blob/chunked.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 26
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Cache-open and chunksums iteration errors are reported only through the trace. Neither reaches g.Wait(), so Pull can link the manifest and return nil even when a required layer was not downloaded, for example when the chunksums endpoint returns 404. Preserve these errors, wait for any started workers, and return the failure before committing the manifest.",
+      "end_line": 488,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 477
+    },
+    {
+      "category": "Security Vulnerability",
+      "comment": "Parsed ranges are scheduled without checking them against the manifest's layer size, and Chunker.Put does not enforce its stored size either. Registry-supplied offsets can therefore extend the cache file beyond its declared bounds. Reject out-of-bounds ranges before scheduling writes and require exact, non-overlapping coverage of the layer before accepting it.",
+      "end_line": 808,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 797
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The below-threshold path now constructs its registry blob request with http.NewRequestWithContext instead of r.newRequest. This drops the configured Authorization and User-Agent headers from a request that previously included them, so authenticated registries can reject pulls of small layers. Preserve the registry request builder for direct blob requests without forwarding credentials to arbitrary Content-Location hosts.",
+      "end_line": 503,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 499
+    },
+    {
+      "category": "Code Defect",
+      "comment": "A successful streaming pull now ends after an aggregate progress message with an empty status; it never emits the previous terminal {\"status\":\"success\"} event. Clients that use that event to confirm completion can no longer distinguish an orderly success from a stream that ended early. Restore the terminal success event and assert it in the streaming test.",
+      "end_line": 324,
+      "path": "server/internal/registry/server.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 318
+    },
+    {
+      "category": "Code Defect",
+      "comment": "io.CopyN stops at the expected size, so the new path accepts an oversized response if its prefix has the expected digest. This regresses the old small-layer path, which passed the entire body to DiskCache.Put and rejected extra bytes. Preserve exact-length validation for whole-blob responses and validate the returned range and length for partial responses.",
+      "end_line": 60,
+      "path": "server/internal/cache/blob/chunked.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 56
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "The PR skips the existing test for the download path it replaces and adds no chunksums integration test. Update the fixture to serve chunksums and ranged blob responses, then re-enable the test so it checks that concurrent downloads assemble the expected bytes and that failed downloads are not published.",
+      "end_line": 535,
+      "path": "server/internal/client/ollama/registry_test.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 535
+    }
+  ],
+  "input_tokens": 62079,
+  "instance_id": "ollama__ollama#pr9746",
+  "language": "Go",
+  "model": "gpt-6.2-sol",
+  "n_findings": 8,
+  "output_tokens": 1054,
+  "pack_sha256": "485585af04f16d32fecaf832d66aa97c2b588348f5b125cf022a1edefc8f5acc",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-11-30T02:32:00.477250Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

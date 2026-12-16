@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "pkg/gofr/http/middleware/logger.go",
+   "start_line": 111,
+   "end_line": 114,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "When shouldLog(r) returns false (for /.well-known/health and /.well-known/alive in LoggingWithoutProbes), loggingMiddleware returns immediately after calling inner.ServeHTTP(w, r) before wrapping w in StatusResponseWriter or setting up the rest of the middleware logic. As shown by the panic-handling tests in pkg/gofr/http/middleware/logger_test.go (Test_LoggingMiddlewareStringPanicHandling, Test_LoggingMiddlewareErrorPanicHandling, and Test_LoggingMiddlewareUnknownPanicHandling), Logging/loggingMiddleware also provides panic recovery; returning early causes probe requests with LOG_DISABLE_PROBES=true to bypass StatusResponseWriter (duplicate WriteHeader protection) and panic recovery, leaving panics in probe handlers unrecovered by the middleware. Only the log-emission step should be gated on shouldLog(r), keeping StatusResponseWriter and deferred recovery active."
+  },
+  {
+   "path": "pkg/gofr/http_server.go",
+   "start_line": 36,
+   "end_line": 46,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "newHTTPServer previously registered middleware.Logging directly after middleware.Tracer and before middleware.CORS and middleware.Metrics, but now registers Logging or LoggingWithoutProbes in a separate r.Use call after middleware.Metrics. This changes the middleware wrapping order between logging, CORS, Metrics, and potentially Tracer (if r.Use wraps in reverse order, logging would run outside Tracer before trace.SpanFromContext has a span; if r.Use wraps outermost-first, requests short-circuited by CORS or panics in CORS/Metrics will no longer pass through the logging middleware). Selecting the logging middleware into a local variable and passing it in the original second position of r.Use preserves existing behavior."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 25160,
+ "output_tokens": 15085
+}

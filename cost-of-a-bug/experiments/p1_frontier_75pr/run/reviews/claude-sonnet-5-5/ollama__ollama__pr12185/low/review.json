@@ -1,0 +1,33 @@
+{
+ "model": "claude-sonnet-5-5",
+ "instance_id": "ollama__ollama#pr12185",
+ "arm": "low",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "ml/backend/ggml/ggml.go",
+   "start_line": 1030,
+   "end_line": 1040,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "Ints() on a tensor created with ctx.Input().FromIntSlice (as the runner now does for Positions) will not take the CPU-memory path unless ggml_get_data is non-nil. Tensors in an input context are allocated on the backend buffer and are typically not set until the graph is allocated/computed. During Forward, StartForward calls batch.Positions.Ints() before the tensor has been allocated. If t.sync is nil and ggml_get_data returns nil, Ints() returns an empty/nil slice. Then curBatchSize becomes 0, positions are not recorded in the cache, and masks are built incorrectly. Even in the success path, the returned slice aliases tensor memory (unsafe.Slice with no copy), so later writes or freeing of the context can corrupt cache metadata (curPositions) that is retained across calls."
+  },
+  {
+   "path": "runner/ollamarunner/runner.go",
+   "start_line": 579,
+   "end_line": 583,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "FromIntSlice is called with batchOutputs even when the slice is empty (no sequence reached its final input in this batch). Creating a zero-length tensor, and passing it to Rows and the other consumers, can fail or panic. The old code similarly had an empty slice but only turned it into a tensor in some models, and gptoss explicitly guarded with len(batch.Outputs) > 0. That guard was removed, so batch.Outputs is now always passed as the last-layer outputs, which makes the empty-output case more likely to hit a zero-dimension tensor and a divide-by-zero in computeBatch (len(outputs)/Outputs.Dim(0))."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 24614,
+ "output_tokens": 636,
+ "reasoning_tokens": 0,
+ "cost_usd_reported": 0.10481199999999999,
+ "seconds": 6.2,
+ "missing_usage": false
+}

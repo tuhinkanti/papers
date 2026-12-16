@@ -1,0 +1,28 @@
+{
+ "status": "DELIVERED",
+ "findings": [
+  {
+   "path": "src/metabase/settings/models/setting.clj",
+   "start_line": 900,
+   "end_line": 903,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`store-unless-stored!` is not atomic. `select-or-insert-setting!` returns an existing row whose value is empty, then a separate `update-setting!` call runs. If two nodes hit an empty stored row at the same time, both see it as empty and both write, so the last write wins. Each node then caches whatever is in the DB when it reads back, so the nodes can end up with different values. This breaks the guarantee in the new `init!` docstring that a stored value is never replaced and every instance ends up with the same one. The race is narrower than the one the removed comment described, but it still exists for empty stored values. A conditional update (for example, `UPDATE ... WHERE value = ''`) or a single transactional compare-and-set would close it."
+  },
+  {
+   "path": "src/metabase/settings/models/setting.clj",
+   "start_line": 983,
+   "end_line": 985,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "low",
+   "comment": "For `keep-stored-value?` writes, the cache is now filled by `settings.db/setting-value`, an extra DB read-back, instead of the `new-value` that was just written. If the row is missing or was deleted between the write and this read, the cache receives nil, and the next read may run `:init` again. The raw DB string is also not guaranteed to match the representation that `new-value` had in the cache for non-string or encrypted settings. This read-back should be guarded, or the cache should be updated from the value returned by `select-or-insert-setting!`."
+  }
+ ],
+ "attempts": 1,
+ "in": 4413,
+ "out": 5063,
+ "usd": 0.0029728000000000003,
+ "reported_usd": 0.00264877
+}

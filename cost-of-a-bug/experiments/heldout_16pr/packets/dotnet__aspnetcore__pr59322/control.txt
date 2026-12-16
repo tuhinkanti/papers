@@ -1,0 +1,371 @@
+# Pull Request Under Review
+- Repository: dotnet/aspnetcore
+- Language: C#
+- PR Number: #59322
+- Title: (unavailable)
+- Base Commit: 7ba02e8ac71eeba562476953d5ff6030b8eda765
+- Review Commit: 8ac940ff581aa344ab8f859874f6d4c0ecaec6b6
+
+## Unified Diff
+```diff
+diff --git a/src/DataProtection/DataProtection/src/KeyManagement/KeyRingBasedDataProtector.cs b/src/DataProtection/DataProtection/src/KeyManagement/KeyRingBasedDataProtector.cs
+index ed0e20cd..58a962de 100644
+--- a/src/DataProtection/DataProtection/src/KeyManagement/KeyRingBasedDataProtector.cs
++++ b/src/DataProtection/DataProtection/src/KeyManagement/KeyRingBasedDataProtector.cs
+@@ -2,6 +2,8 @@
+ // The .NET Foundation licenses this file to you under the MIT license.
+ 
+ using System;
++using System.Buffers.Binary;
++using System.Buffers;
+ using System.Collections.Generic;
+ using System.Diagnostics;
+ using System.Diagnostics.CodeAnalysis;
+@@ -14,6 +16,7 @@ using Microsoft.AspNetCore.DataProtection.AuthenticatedEncryption;
+ using Microsoft.AspNetCore.DataProtection.KeyManagement.Internal;
+ using Microsoft.AspNetCore.Shared;
+ using Microsoft.Extensions.Logging;
++using System.Buffers.Text;
+ 
+ namespace Microsoft.AspNetCore.DataProtection.KeyManagement;
+ 
+@@ -317,37 +320,6 @@ internal sealed unsafe class KeyRingBasedDataProtector : IDataProtector, IPersis
+     {
+         private byte[] _aadTemplate;
+ 
+-        public AdditionalAuthenticatedDataTemplate(IEnumerable<string> purposes)
+-        {
+-            const int MEMORYSTREAM_DEFAULT_CAPACITY = 0x100; // matches MemoryStream.EnsureCapacity
+-            var ms = new MemoryStream(MEMORYSTREAM_DEFAULT_CAPACITY);
+-
+-            // additionalAuthenticatedData := { magicHeader (32-bit) || keyId || purposeCount (32-bit) || (purpose)* }
+-            // purpose := { utf8ByteCount (7-bit encoded) || utf8Text }
+-
+-            using (var writer = new PurposeBinaryWriter(ms))
+-            {
+-                writer.WriteBigEndian(MAGIC_HEADER_V0);
+-                Debug.Assert(ms.Position == sizeof(uint));
+-                var posPurposeCount = writer.Seek(sizeof(Guid), SeekOrigin.Current); // skip over where the key id will be stored; we'll fill it in later
+-                writer.Seek(sizeof(uint), SeekOrigin.Current); // skip over where the purposeCount will be stored; we'll fill it in later
+-
+-                uint purposeCount = 0;
+-                foreach (string purpose in purposes)
+-                {
+-                    Debug.Assert(purpose != null);
+-                    writer.Write(purpose); // prepends length as a 7-bit encoded integer
+-                    purposeCount++;
+-                }
+-
+-                // Once we have written all the purposes, go back and fill in 'purposeCount'
+-                writer.Seek(checked((int)posPurposeCount), SeekOrigin.Begin);
+-                writer.WriteBigEndian(purposeCount);
+-            }
+-
+-            _aadTemplate = ms.ToArray();
+-        }
+-
+         public byte[] GetAadForKey(Guid keyId, bool isProtecting)
+         {
+             // Multiple threads might be trying to read and write the _aadTemplate field
+@@ -381,6 +353,118 @@ internal sealed unsafe class KeyRingBasedDataProtector : IDataProtector, IPersis
+             }
+         }
+ 
++#if NET10_0_OR_GREATER
++        public AdditionalAuthenticatedDataTemplate(string[] purposes)
++        {
++            // additionalAuthenticatedData := { magicHeader (32-bit) || keyId || purposeCount (32-bit) || (purpose)* }
++            // purpose := { utf8ByteCount (7-bit encoded) || utf8Text }
++
++            var keySize = sizeof(Guid);
++            int totalPurposeLen = 4 + keySize + 4;
++
++            var purposeLengthsPool = ArrayPool<int>.Shared.Rent(purposes.Length);
++            for (int i = 0; i < purposes.Length; i++)
++            {
++                string purpose = purposes[i];
++
++                int purposeLength = EncodingUtil.SecureUtf8Encoding.GetByteCount(purpose);
++                purposeLengthsPool[i] = purposeLength;
++
++                var encoded7BitUIntLength = Measure7BitEncodedUIntLength((uint)purposeLength);
++                totalPurposeLen += purposeLength /* length of actual string */ + encoded7BitUIntLength /* length of 'string length' 7-bit encoded int */;
++            }
++
++            byte[] targetArr = new byte[totalPurposeLen];
++            var targetSpan = targetArr.AsSpan();
++
++            // index 0: magic header
++            BinaryPrimitives.WriteUInt32BigEndian(targetSpan.Slice(0), MAGIC_HEADER_V0);
++            // index 4: key (skipped for now, will be populated in `GetAadForKey()`)
++            // index 4 + keySize: purposeCount
++            BinaryPrimitives.WriteInt32BigEndian(targetSpan.Slice(4 + keySize), purposes.Length);
++
++            int index = 4 + keySize + 4; // starting from first purpose
++            for (int i = 0; i < purposes.Length; i++)
++            {
++                string purpose = purposes[i];
++
++                // writing `utf8ByteCount (7-bit encoded integer) || utf8Text`
++                // we have already calculated the lengths of the purpose strings, so just get it from the pool
++                index += Write7BitEncodedInt(purposeLengthsPool[i], targetSpan.Slice(index));
++                index += EncodingUtil.SecureUtf8Encoding.GetBytes(purpose.AsSpan(), targetSpan.Slice(index));
++            }
++
++            ArrayPool<int>.Shared.Return(purposeLengthsPool);
++            Debug.Assert(index == targetArr.Length);
++
++            _aadTemplate = targetArr;
++        }
++
++        private static int Measure7BitEncodedUIntLength(uint value)
++        {
++            return ((31 - System.Numerics.BitOperations.LeadingZeroCount(value | 1)) / 7) + 1;
++
++            // does the same as the following code:
++            // int count = 1;
++            // while ((value >>= 7) != 0)
++            // {
++            //     count++;
++            // }
++            // return count;
++        }
++
++        private static int Write7BitEncodedInt(int value, Span<byte> target)
++        {
++            uint uValue = (uint)value;
++
++            // Write out an int 7 bits at a time. The high bit of the byte,
++            // when on, tells reader to continue reading more bytes.
++            //
++            // Using the constants 0x7F and ~0x7F below offers smaller
++            // codegen than using the constant 0x80.
++
++            int index = 0;
++            while (uValue > 0x7Fu)
++            {
++                target[index++] = (byte)(uValue | ~0x7Fu);
++                uValue >>= 7;
++            }
++
++            target[index++] = (byte)uValue;
++            return index;
++        }
++#else
++        public AdditionalAuthenticatedDataTemplate(IEnumerable<string> purposes)
++        {
++            const int MEMORYSTREAM_DEFAULT_CAPACITY = 0x100; // matches MemoryStream.EnsureCapacity
++            var ms = new MemoryStream(MEMORYSTREAM_DEFAULT_CAPACITY);
++
++            // additionalAuthenticatedData := { magicHeader (32-bit) || keyId || purposeCount (32-bit) || (purpose)* }
++            // purpose := { utf8ByteCount (7-bit encoded) || utf8Text }
++
++            using (var writer = new PurposeBinaryWriter(ms))
++            {
++                writer.WriteBigEndian(MAGIC_HEADER_V0);
++                Debug.Assert(ms.Position == sizeof(uint));
++                var posPurposeCount = writer.Seek(sizeof(Guid), SeekOrigin.Current); // skip over where the key id will be stored; we'll fill it in later
++                writer.Seek(sizeof(uint), SeekOrigin.Current); // skip over where the purposeCount will be stored; we'll fill it in later
++
++                uint purposeCount = 0;
++                foreach (string purpose in purposes)
++                {
++                    Debug.Assert(purpose != null);
++                    writer.Write(purpose); // prepends length as a 7-bit encoded integer
++                    purposeCount++;
++                }
++
++                // Once we have written all the purposes, go back and fill in 'purposeCount'
++                writer.Seek(checked((int)posPurposeCount), SeekOrigin.Begin);
++                writer.WriteBigEndian(purposeCount);
++            }
++
++            _aadTemplate = ms.ToArray();
++        }
++
+         private sealed class PurposeBinaryWriter : BinaryWriter
+         {
+             public PurposeBinaryWriter(MemoryStream stream) : base(stream, EncodingUtil.SecureUtf8Encoding, leaveOpen: true) { }
+@@ -395,6 +479,7 @@ internal sealed unsafe class KeyRingBasedDataProtector : IDataProtector, IPersis
+                 outStream.WriteByte((byte)(value));
+             }
+         }
++#endif
+     }
+ 
+     private enum UnprotectStatus
+
+```
+
+## Source excerpt: src/Mvc/Mvc.TagHelpers/src/AnchorTagHelper.cs (line 1)
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+
+using Microsoft.AspNetCore.Mvc.Rendering;
+using Microsoft.AspNetCore.Mvc.ViewFeatures;
+using Microsoft.AspNetCore.Razor.TagHelpers;
+using Microsoft.AspNetCore.Routing;
+
+namespace Microsoft.AspNetCore.Mvc.TagHelpers;
+
+/// <summary>
+/// <see cref="ITagHelper"/> implementation targeting &lt;a&gt; elements.
+/// </summary>
+[HtmlTargetElement("a", Attributes = ActionAttributeName)]
+[HtmlTargetElement("a", Attributes = ControllerAttributeName)]
+[HtmlTargetElement("a", Attributes = AreaAttributeName)]
+[HtmlTargetElement("a", Attributes = PageAttributeName)]
+[HtmlTargetElement("a", Attributes = PageHandlerAttributeName)]
+[HtmlTargetElement("a", Attributes = FragmentAttributeName)]
+[HtmlTargetElement("a", Attributes = HostAttributeName)]
+[HtmlTargetElement("a", Attributes = ProtocolAttributeName)]
+[HtmlTargetElement("a", Attributes = RouteAttributeName)]
+[HtmlTargetElement("a", Attributes = RouteValuesDictionaryName)]
+[HtmlTargetElement("a", Attributes = RouteValuesPrefix + "*")]
+public class AnchorTagHelper : TagHelper
+{
+    private const string ActionAttributeName = "asp-action";
+    private const string ControllerAttributeName = "asp-controller";
+    private const string AreaAttributeName = "asp-area";
+    private const string PageAttributeName = "asp-page";
+    private const string PageHandlerAttributeName = "asp-page-handler";
+    private const string FragmentAttributeName = "asp-fragment";
+    private const string HostAttributeName = "asp-host";
+    private const string ProtocolAttributeName = "asp-protocol";
+    private const string RouteAttributeName = "asp-route";
+    private const string RouteValuesDictionaryName = "asp-all-route-data";
+    private const string RouteValuesPrefix = "asp-route-";
+    private const string Href = "href";
+    private IDictionary<string, string> _routeValues;
+
+    /// <summary>
+    /// Creates a new <see cref="AnchorTagHelper"/>.
+    /// </summary>
+    /// <param name="generator">The <see cref="IHtmlGenerator"/>.</param>
+    public AnchorTagHelper(IHtmlGenerator generator)
+    {
+        Generator = generator;
+    }
+
+    /// <inheritdoc />
+    public override int Order => -1000;
+
+    /// <summary>
+    /// Gets the <see cref="IHtmlGenerator"/> used to generate the <see cref="AnchorTagHelper"/>'s output.
+    /// </summary>
+    protected IHtmlGenerator Generator { get; }
+
+    /// <summary>
+    /// The name of the action method.
+    /// </summary>
+    /// <remarks>
+    /// Must be <c>null</c> if <see cref="Route"/> or <see cref="Page"/> is non-<c>null</c>.
+    /// </remarks>
+    [HtmlAttributeName(ActionAttributeName)]
+    public string Action { get; set; }
+
+    /// <summary>
+    /// The name of the controller.
+    /// </summary>
+    /// <remarks>
+    /// Must be <c>null</c> if <see cref="Route"/> or <see cref="Page"/> is non-<c>null</c>.
+    /// </remarks>
+    [HtmlAttributeName(ControllerAttributeName)]
+    public string Controller { get; set; }
+
+    /// <summary>
+    /// The name of the area.
+    /// </summary>
+    /// <remarks>
+    /// Must be <c>null</c> if <see cref="Route"/> is non-<c>null</c>.
+    /// </remarks>
+    [HtmlAttributeName(AreaAttributeName)]
+    public string Area { get; set; }
+
+    /// <summary>
+    /// The name of the page.
+    /// </summary>
+    /// <remarks>
+    /// Must be <c>null</c> if <see cref="Route"/> or <see cref="Action"/>, <see cref="Controller"/>
+    /// is non-<c>null</c>.
+    /// </remarks>
+    [HtmlAttributeName(PageAttributeName)]
+    public string Page { get; set; }
+
+    /// <summary>
+    /// The name of the page handler.
+    /// </summary>
+    /// <remarks>
+    /// Must be <c>null</c> if <see cref="Route"/> or <see cref="Action"/>, or <see cref="Controller"/>
+    /// is non-<c>null</c>.
+    /// </remarks>
+    [HtmlAttributeName(PageHandlerAttributeName)]
+    public string PageHandler { get; set; }
+
+    /// <summary>
+    /// The protocol for the URL, such as &quot;http&quot; or &quot;https&quot;.
+    /// </summary>
+    [HtmlAttributeName(ProtocolAttributeName)]
+    public string Protocol { get; set; }
+
+    /// <summary>
+    /// The host name.
+    /// </summary>
+    [HtmlAttributeName(HostAttributeName)]
+    public string Host { get; set; }
+
+    /// <summary>
+    /// The URL fragment name.
+    /// </summary>
+    [HtmlAttributeName(FragmentAttributeName)]
+    public string Fragment { get; set; }
+
+    /// <summary>
+    /// Name of the route.
+    /// </summary>
+    /// <remarks>
+    /// Must be <c>null</c> if one of <see cref="Action"/>, <see cref="Controller"/>, <see cref="Area"/>
+    /// or <see cref="Page"/> is non-<c>null</c>.
+    /// </remarks>
+    [HtmlAttributeName(RouteAttributeName)]
+    public string Route { get; set; }
+
+    /// <summary>
+    /// Additional parameters for the route.
+    /// </summary>
+    [HtmlAttributeName(RouteValuesDictionaryName, DictionaryAttributePrefix = RouteValuesPrefix)]
+    public IDictionary<string, string> RouteValues
+    {
+        get
+        {
+            if (_routeValues == null)
+            {
+                _routeValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            }
+
+            return _routeValues;
+        }
+        set
+        {
+            _routeValues = value;
+        }
+    }
+
+    /// <summary>
+    /// Gets or sets the <see cref="Rendering.ViewContext"/> for the current request.
+    /// </summary>
+    [HtmlAttributeNotBound]
+    [ViewContext]
+    public ViewContext ViewContext { get; set; }
+
+    /// <inheritdoc />
+    /// <remarks>Does nothing if user provides an <c>href</c> attribute.</remarks>
+    public override void Process(TagHelperContext context, TagHelperOutput output)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(output);
+
+        // If "href" is already set, it means the user is attempting to use a normal anchor.
+        if (output.Attributes.ContainsName(Href))
+        {
+          

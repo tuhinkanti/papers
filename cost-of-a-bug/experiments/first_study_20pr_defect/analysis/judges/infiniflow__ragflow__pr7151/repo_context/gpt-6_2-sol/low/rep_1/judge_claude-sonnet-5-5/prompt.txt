@@ -1,0 +1,103 @@
+Pull Request: infiniflow__ragflow#pr7151
+
+=== REFERENCE COMMENTS (13) ===
+[REF 0] path=graphrag/utils.py lines=417-417 cat=Maintainability and Readability note=The condition 'if not res.total == 0:' is logically correct but could be misinterpreted. Consider using 'if res.total != 0:' for better clarity.
+
+[REF 1] path=graphrag/utils.py lines=417-417 cat=Code Defect note=**Critical Logic Error**: This condition is inverted and will cause incorrect behavior.
+
+The code changes from:
+```python
+if res.total == 0:
+    return None
+```
+
+to:
+```python
+if not res.total == 0:
+```
+
+This means "if total is NOT zero, then iterate through results", but the for loop that follows is NOT inside an else block. This will cause the code to:
+1. When `res.total == 0`: Skip the condition and execute the for loop on empty results
+2. When `res.total != 0`: Enter the condition block (which has no body now) and still execute the for loop
+
+**Suggested fix:**
+```python
+if res.total == 0:
+    return None
+# Keep the for loop here (unindented)
+```
+
+Or if you want to keep the inverted logic:
+```python
+if res.total > 0:
+    for id in res.ids:
+        # ... rest of the code indented inside this block
+```
+[REF 2] path=graphrag/utils.py lines=568-572 cat=Code Defect note=Switching from getTotal() to len(es_res) might introduce logical issues if these don't return the same value. The getTotal() method might return the total number of matching documents across all pages, while len(es_res) only counts the documents in the current page. This could cause premature termination of the loop.
+
+[REF 3] path=rag/utils/infinity_conn.py lines=45-49 cat=Code Defect note=Inconsistent indentation - this function uses 8 spaces instead of 4 spaces like the rest of the code
+
+[REF 4] path=rag/utils/infinity_conn.py lines=83-84 cat=Security Vulnerability note=SQL injection vulnerability: Single quotes in `v` are not escaped here, unlike list items on line 73. If `v` contains a single quote, it will break the SQL syntax. Add the same escaping: `v.replace("'", "''")`
+
+```suggestion
+            else:
+                v = v.replace("'", "''") if isinstance(v, str) else v
+                cond.append(f"filter_fulltext('{k}', '{v}')")
+```
+[REF 5] path=rag/utils/infinity_conn.py lines=577-577 cat=Code Defect note=The code accesses `clmns[v]` without verifying `v` exists as a key, risking KeyError during 'remove' handling when `v` is a string.
+[REF 6] path=rag/utils/infinity_conn.py lines=581-584 cat=Code Defect note=Logic error: `del newValue[k]` is only executed in the `else` block. If `v` is a string (the `if` block), the "remove" key remains in `newValue`, causing the subsequent `update` call to try updating a non-existent column named "remove".
+
+[REF 7] path=rag/utils/infinity_conn.py lines=588-602 cat=Code Defect note=Severe: likely runtime exception when `table_instance` is None. `remove_opt` computation unconditionally uses `table_instance.output(...)` if `removeValue` is set, but `table_instance` can be None (you only guard it when building `clmns`). Add a guard or fail fast before using `table_instance`.
+
+Additionally, `old_v[k]` is assumed to be a list with `.copy()` and `.remove()`. If stored as string/None, this will fail; consider normalizing/validating type first.
+
+```suggestion
+        remove_opt = {}     # "[k,new_value]": [id_to_update, ...]
+        if removeValue:
+            if table_instance is None:
+                raise RuntimeError("table_instance is None; cannot apply removeValue updates")
+            col_to_remove = list(removeValue.keys())
+            row_to_opt = table_instance.output(col_to_remove + ['id']).filter(filter).to_df()
+            row_to_opt = self.getFields(row_to_opt, col_to_remove)
+            for id, old_v in row_to_opt.items():
+                for k, remove_v in removeValue.items():
+                    cur = old_v.get(k)
+                    if not isinstance(cur, list):
+                        continue
+                    if remove_v in cur:
+                        new_v = cur.copy()
+                        new_v.remove(remove_v)
+                        kv_key = json.dumps([k, new_v])
+                        remove_opt.setdefault(kv_key, []).append(id)
+```
+[REF 8] path=rag/utils/infinity_conn.py lines=605-607 cat=Code Defect note=Potential syntax error: If `filter` is an empty string (which happens if `condition` is empty), the resulting string will start with `" AND ..."`, which is likely invalid syntax.
+
+Suggestion: Handle the empty filter case.
+
+[REF 9] path=rag/utils/infinity_conn.py lines=607-607 cat=Security Vulnerability note=SQL injection vulnerability - concatenating user input directly into SQL query. This is extremely dangerous and should use parameterized queries.
+
+[REF 10] path=graphrag/utils.py lines=575-575 cat=Code Defect note=The assertion changed from 'relation' to 'entity' but the field being checked is still 'knowledge_graph_kwd'. This might be incorrect if the field should contain 'relation' for this part of the code.
+
+[REF 11] path=graphrag/utils.py lines=577-577 cat=Code Defect note=**Typo**: `json.load` should be `json.loads`
+
+Changed from:
+```python
+attrs = json.load(d["content_with_weight"])
+```
+
+to:
+```python
+attrs = json.loads(d["content_with_weight"])
+```
+
+Good fix! `json.load()` is for file objects, while `json.loads()` is for strings.
+[REF 12] path=rag/utils/infinity_conn.py lines=550-550 cat=Maintainability and Readability note=Variable name 'clmns' appears to be a typo for 'columns'
+
+
+=== CANDIDATE FINDINGS (4) ===
+[FINDING 0] path=rag/utils/infinity_conn.py lines=574-584 cat=Code Defect comment=The string-valued `remove` branch leaves the `remove` key in `newValue`. A call such as `update(..., {"remove": "pagerank_fea"}, ...)` now sends both `pagerank_fea` and the operation name `remove` as column assignments, so Infinity can reject the update instead of resetting PageRank. Pop `remove` before branching, and use an explicit type check rather than `find()`, whose `-1` result is truthy for non-character types.
+[FINDING 1] path=rag/utils/infinity_conn.py lines=83-84 cat=Security Vulnerability comment=The new scalar keyword branch interpolates values directly into a quoted Infinity filter expression. `set_graph` passes entity names as scalar endpoint filters when deleting relations, so an ordinary apostrophe in a name can break the deletion, and untrusted values are not kept separate from filter syntax. Use a shared literal encoder or binding mechanism for both scalar and list values, and handle full-text query escaping separately.
+[FINDING 2] path=rag/utils/infinity_conn.py lines=605-609 cat=Code Defect comment=The final update reuses the original filter after the per-row removal writes. If the filter matches on `source_id` and the removal strips that same ID, the changed rows no longer match and silently miss any other assignments in `newValue`, such as a removal flag. Apply both changes in one update per group, or use the original matched row IDs for the remaining assignments. Skip the final update entirely when there are no remaining assignments.
+[FINDING 3] path=graphrag/utils.py lines=575-579 cat=Code Defect comment=Reconstruction uses the row's current `source_id` for graph-level provenance but leaves each node's `source_id` from the JSON payload. The relation loop does the same for edges. The new Infinity removal code updates the column without rewriting `content_with_weight`, so a shared node or edge can retain the deleted source in the rebuilt graph and serialize it again on the next `set_graph`. Use the current row value for the reconstructed attributes as well.
+
+Return ONLY the JSON object with semantic matches.

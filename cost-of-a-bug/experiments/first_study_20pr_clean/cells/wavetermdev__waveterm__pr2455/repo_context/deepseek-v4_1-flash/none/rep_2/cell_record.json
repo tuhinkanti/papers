@@ -1,0 +1,104 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.0055122,
+  "effort": "none",
+  "elapsed_seconds": 14.725,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "The binary-data check runs before the size check. If a caller invokes this on a large file (e.g. a huge text file or a large non-image/PDF binary), the file is fully read with os.ReadFile and then passed through utilfn.ContainsBinaryData before any size validation. The size limit doesn't guard against arbitrarily large reads, so memory usage is unbounded relative to the declared limits; the file should be size-checked (stat before ReadFile, or check len(data) before scanning) prior to the binary scan to enforce the documented 200KB/5MB/7MB limits.",
+      "end_line": 194,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 183
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "The isImage and isPDF branches are identical (both append a genai.Blob with mimeType and data). They can be collapsed into a single branch, e.g. `if isImage || isPDF { parts = append(parts, genai.Blob{...}) }`, to reduce duplicated logic.",
+      "end_line": 245,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 230
+    },
+    {
+      "category": "Code Defect",
+      "comment": "When a candidate has parts but none are genai.Text (e.g. a function-call or other part type), or all text parts are empty, the function returns an empty summary with a nil error. Callers like the CLI then print an empty summary as if it succeeded. Consider treating a zero-length summary as an error ('no text content in response').",
+      "end_line": 269,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 258
+    },
+    {
+      "category": "Code Defect",
+      "comment": "HTMLContentPrompt and HTMLFullPrompt reference a `{{BASE_URL}}` placeholder for resolving relative links, but SummarizeFile never substitutes a value for it and SummarizeOpts has no BaseURL field. The model will be instructed to resolve against the literal string `{{BASE_URL}}`, producing incorrect URLs in output. Either add a base URL option and substitute it, or remove the placeholder from the prompts.",
+      "end_line": 128,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 102
+    },
+    {
+      "category": "Code Defect",
+      "comment": "containsMimeType expects variations with a '; charset=utf-8' suffix, but detectMimeType already strips everything after ';' via strings.Split. The helper is also redundant with the standard strings.Contains; the manual containsString/stringContains reimplementations below add unnecessary complexity. Use strings.Contains directly and drop the custom helpers.",
+      "end_line": 45,
+      "path": "pkg/aiusechat/google/google-summarize_test.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 42
+    },
+    {
+      "category": "Code Defect",
+      "comment": "TestSummarizeFile_FileTooLarge builds 201KB of 'a' bytes and expects the 'exceeds maximum size' error path to be hit. This works only because the binary check is skipped for plain text, but it does not test a binary file over the limit nor the HTML modes' 500KB limit; combined with the ordering issue in SummarizeFile, oversized binary inputs would hit the 'binary data' error instead of the size error, so size-limit coverage is incomplete.",
+      "end_line": 113,
+      "path": "pkg/aiusechat/google/google-summarize_test.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 86
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Both \"--mode\" and \"-m\" are registered pointing at the same mode variable, but flag package treats them as two separate flags. Supplying both (or relying on flag defaults) can produce confusing precedence; more importantly, only the last-parsed flag wins silently. This is acceptable for a test CLI but the dual registration is slightly fragile.",
+      "end_line": 41,
+      "path": "cmd/testsummarize/main-testsummarize.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 40
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "getMaxFileSize returns the size and a hardcoded human-readable string duplicated per branch. The size string is derived independently from the byte count, risking drift if a limit is changed but its label is not. Format the label from the byte value to keep them in sync.",
+      "end_line": 161,
+      "path": "pkg/aiusechat/google/google-summarize.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 150
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "The doc comment does not mention the 500KB limit applied to htmlcontent/htmlfull modes, nor that the size limit is only enforced after the whole file is read and scanned for binary data. The documented limits (200KB/5MB/7MB) are incomplete relative to getMaxFileSize behavior.",
+      "end_line": 16,
+      "path": "pkg/aiusechat/google/doc.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 13
+    }
+  ],
+  "input_tokens": 13446,
+  "instance_id": "wavetermdev__waveterm#pr2455",
+  "language": "Go",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 9,
+  "output_tokens": 1232,
+  "pack_sha256": "68a498b76b4aadcf07f1bff099af5d01ef82098cc8382d99341c988182bcf251",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-12-01T08:28:08.888319Z",
+  "replicate": 2,
+  "status": "DELIVERED"
+}

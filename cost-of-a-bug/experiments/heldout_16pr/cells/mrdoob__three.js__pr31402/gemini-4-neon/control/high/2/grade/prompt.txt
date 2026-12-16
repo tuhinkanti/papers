@@ -1,0 +1,40 @@
+Pull Request: mrdoob__three.js#pr31402
+
+=== REFERENCE COMMENTS (11) ===
+[REF 0] path=src/nodes/gpgpu/ComputeNode.js lines=222-222 cat=Maintainability and Readability note=The `countOrWorkgroupSize` parameter can be a number or an array (workgroup size), as handled in the implementation. The JSDoc type should be updated to reflect this union type.
+
+[REF 1] path=src/nodes/gpgpu/ComputeNode.js lines=226-235 cat=Code Defect note=Setting `count` to `null` when `countOrWorkgroupSize` is an array will cause a runtime error in `updateDispatchCount()`. The method performs `count / size` (line 110), which results in `NaN` when `count` is `null`, leading to `this.dispatchCount = NaN`. This will break the compute dispatch functionality. Consider either: 1) Providing a default count value (e.g., 0), 2) Calculating count from workgroupSize, or 3) Adding null handling in `updateDispatchCount()`.
+[REF 2] path=src/renderers/common/Renderer.js lines=2314-2314 cat=Code Defect note=The default value `[0, 0, 0]` for `dispatchSize` is problematic. Looking at the WebGPUBackend implementation, the validation checks `dispatchSize[0] > 0 && dispatchSize[1] > 0 && dispatchSize[2] > 0`, which will always fail with this default value. This means the parameter will never actually use the default value and will always fall back to `computeNodeData`. Consider using `null` as the default value to make the intent clearer, or remove the default value entirely if the parameter should be required.
+
+```suggestion
+ compute( computeNodes, dispatchSize = null ) {
+```
+[REF 3] path=src/renderers/common/Renderer.js lines=2322-2322 cat=Code Defect note=The `dispatchSize` parameter is lost when delegating to `computeAsync`. `computeAsync` should also accept `dispatchSize` and pass it back to `compute` after initialization.
+
+[REF 4] path=src/renderers/webgpu/WebGPUBackend.js lines=1327-1329 cat=Code Defect note=The dispatchSize validation incorrectly requires three positive values, but should accept arrays of length 1 or 2 by defaulting missing dimensions to 1 per WebGPU dispatch conventions. Current implementation fails for valid ergonomic inputs like [16] which should equate to [16,1,1].
+[REF 5] path=src/renderers/webgpu/WebGPUBackend.js lines=1348-1356 cat=Code Defect note=The new "fast path" dispatch uses the provided `dispatchSize` directly and bypasses the previous clamping/check against `maxComputeWorkgroupsPerDimension`. If the caller passes values above device limits, `dispatchWorkgroups` may fail validation. Consider reusing the same limit checks for both paths (or at least clamp/throw with a clear message).
+[REF 6] path=src/renderers/webgpu/WebGPUBackend.js lines=1367-1377 cat=Code Defect note=Potential runtime error: In the else branch, when computeNode.dispatchCount <= maxComputeWorkgroupsPerDimension, only dispatchSize.x is set but dispatchSize.y and dispatchSize.z remain undefined. This will cause dispatchWorkgroups() to receive undefined values for y and z parameters, which may lead to runtime errors. Need to initialize all components of dispatchSize.
+
+[REF 7] path=src/renderers/webgpu/nodes/WGSLNodeBuilder.js lines=1903-1903 cat=Code Defect note=The current implementation incorrectly requires `workgroupSize` to have exactly 3 elements; the WebGPU specification allows 1, 2, or 3 elements (with missing dimensions defaulting to 1), so arrays of length 1 or 2 should be accepted and padded.
+[REF 8] path=src/renderers/webgpu/nodes/WGSLNodeBuilder.js lines=2105-2105 cat=Maintainability and Readability note=Outdated JSDoc: the workgroupSize parameter type is documented as 'string' but it's now an Array<number>. Please update the JSDoc to reflect the actual type.
+
+[REF 9] path=src/renderers/webgpu/nodes/WGSLNodeBuilder.js lines=2131-2137 cat=Code Defect note=`workgroupSizeX/Y/Z` are interpolated into WGSL without explicit `u32()` casts. If these values can be non-integers or expressions, WGSL may reject the shader. Consider ensuring they are integers in JS (see previous comment) and/or wrapping with `u32(...)` in the generated WGSL for the `instanceIndex` math to match `globalId`/`numWorkgroups` types.
+
+```suggestion
+@compute @workgroup_size( ${workgroupSizeX}, ${workgroupSizeY}, ${workgroupSizeZ} )
+fn main( ${shaderData.attributes} ) {
+
+	// system
+	instanceIndex = globalId.x
+		+ globalId.y * ( u32(${workgroupSizeX}) * numWorkgroups.x )
+		+ globalId.z * ( u32(${workgroupSizeX}) * numWorkgroups.x ) * ( u32(${workgroupSizeY}) * numWorkgroups.y );
+```
+[REF 10] path=src/nodes/gpgpu/ComputeNode.js lines=228-235 cat=Maintainability and Readability note=Deprecate the old parameter usage pattern by adding a deprecation warning when `countOrWorkgroupSize` is a number.
+
+=== CANDIDATE FINDINGS (4) ===
+[FINDING 0] path=src/renderers/webgpu/WebGPUBackend.js lines=1329-1329 cat=Code Defect comment=When `isValid` is false (including the default `renderer.compute(computeNodes)` path where `dispatchSize` defaults to `[0, 0, 0]`), `dispatchSize` is assigned `computeNodeData` instead of `computeNodeData.dispatchSize` (which is not initialized until line 1360). As a result, `computeNodeData.dispatchSize` is created as `{ x: 0, y: 1, z: 1 }` and never used, while lines 1364-1376 write `.x`/`.y` directly onto `computeNodeData` and pass `undefined` for `dispatchSize.y` (when `computeNode.dispatchCount <= maxComputeWorkgroupsPerDimension`) and `dispatchSize.z` (in all fallback cases) to `passEncoderGPU.dispatchWorkgroups`.
+[FINDING 1] path=src/renderers/webgpu/WebGPUBackend.js lines=1323-1327 cat=Code Defect comment=`dispatchSize` has no default value in `WebGPUBackend.compute` and is indexed directly at `dispatchSize[ 0 ]` without checking whether it is defined or an array. Calling `backend.compute` with the previous 4-argument signature (`dispatchSize === undefined`), or calling `renderer.compute(computeNodes, null)` (since default parameters do not apply to `null`), will throw a `TypeError`. Additionally, passing a 1D or 2D dispatch array such as `[x]` or `[x, y]` causes `isValid` to silently evaluate to `false` (because `undefined > 0` is `false`) and fall back to `computeNode.dispatchCount`.
+[FINDING 2] path=src/renderers/webgpu/nodes/WGSLNodeBuilder.js lines=1901-1903 cat=Code Defect comment=Throwing an error when `workgroupSize.length !== 3` breaks backwards compatibility with existing callers that pass 1-element or 2-element arrays (such as `[64]`, which was previously the documented default in `ComputeNode`, or `[8, 8]`). Defaulting omitted Y and Z components to `1` (while validating that `workgroupSize` has between 1 and 3 elements) would preserve compatibility with 1D/2D workgroup sizes.
+[FINDING 3] path=src/renderers/common/Renderer.js lines=2314-2314 cat=Performance comment=Defaulting `dispatchSize` to the array literal `[ 0, 0, 0 ]` allocates a new array on every `renderer.compute()` call that omits `dispatchSize`, which can occur every frame in a render loop. Defaulting to `null` (with an array/null check in `WebGPUBackend.compute`) avoids unnecessary per-call allocations.
+
+Return ONLY the JSON object with semantic matches.

@@ -1,0 +1,62 @@
+{
+ "one_low": [
+  {
+   "path": "x-pack/plugin/security/cli/src/main/java/org/elasticsearch/xpack/security/cli/CertificateTool.java",
+   "start_line": 281,
+   "end_line": 295,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`acceptCertificateAuthorityKeyUsage()` is called twice for the `ca` command. The base constructor calls it, and `CertificateAuthorityCommand` calls it again. A second `parser.accepts(\"ca-keyusage\", ...)` on the same option name may re-register the option or throw. It also overwrites `caKeyUsageSpec` with a new spec. The base-class call runs before the subclass sets `caPkcs12PathSpec` and `caCertPathSpec`, so the `availableUnless` constraints are applied inconsistently. For `cert`, `--ca-keyusage` is documented as usable with `--ca-dn`. Registering the option once, in the right place, avoids duplicate registration and inconsistent option state."
+  },
+  {
+   "path": "x-pack/plugin/security/cli/src/main/java/org/elasticsearch/xpack/security/cli/CertGenUtils.java",
+   "start_line": 478,
+   "end_line": 491,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "low",
+   "comment": "`buildKeyUsage` returns `null` for an empty collection, so no keyUsage extension is added. `getCaKeyUsage` in `CertificateTool` and `readKeyUsage` in `HttpCertificateCommand` can both pass a non-null list. The CA then silently falls back to a certificate with no keyUsage, which is the behavior this PR is meant to fix. A comma-only value such as `--ca-keyusage ','` hits this path. Also, `getCaKeyUsage` passes the raw split strings straight through without trimming or validating them. The `ca` command then fails with an `IllegalArgumentException` stack trace instead of a user-friendly `UserException`."
+  }
+ ],
+ "one_high": [
+  {
+   "path": "x-pack/plugin/security/cli/src/main/java/org/elasticsearch/xpack/security/cli/CertificateTool.java",
+   "start_line": 432,
+   "end_line": 433,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The `--ca-keyusage` value from the command line is passed straight to `CertGenUtils.buildKeyUsage`, with no validation in `CertificateTool`. An unknown name, such as a typo or the wrong case, makes `buildKeyUsage` throw a bare `IllegalArgumentException(\"Unknown keyUsage: ...\")`. This is not wrapped in a `UserException`, so `elasticsearch-certutil ca/cert` will probably fail with a stack trace instead of a clean usage error. The interactive `http` command validates input with `isValidKeyUsage` and re-prompts, so the two commands handle bad input differently. A value such as `--ca-keyusage digitalSignature` also silently produces a CA without `keyCertSign`, which cannot be used to sign certificates. Catch the exception and rethrow it as `UserException(ExitCodes.USAGE, ...)`, and consider warning when `keyCertSign` is missing."
+  },
+  {
+   "path": "x-pack/plugin/security/cli/src/main/java/org/elasticsearch/xpack/security/cli/HttpCertificateCommand.java",
+   "start_line": 1044,
+   "end_line": 1065,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "low",
+   "comment": "`input.split(\",\")` discards trailing empty strings. Input such as `\",\"` or `\",,\"` therefore gives an empty array, so the loop never reaches the `keyUsage.isEmpty()` check. The parser returns an empty list and the user is not asked again. `buildKeyUsage` returns `null` for an empty list, so the certificate or CA is generated with no keyUsage extension. That is the situation this PR is meant to fix, and it contradicts the message \"Key usage cannot be blank or empty\". An input like `\"digitalSignature,\"` is also accepted without complaint. Use `split(\",\", -1)`, or reject an empty `resolvedKeyUsages` before returning."
+  }
+ ],
+ "two_low": [
+  {
+   "path": "x-pack/plugin/security/cli/src/main/java/org/elasticsearch/xpack/security/cli/CertificateTool.java",
+   "start_line": 278,
+   "end_line": 296,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The `--ca-keyusage` option is registered in the base command constructor via `acceptCertificateAuthorityKeyUsage()`. At that point `caPkcs12PathSpec` and `caCertPathSpec` are usually still null, so the `availableUnless` restrictions are skipped. The CA command then registers the option a second time with `acceptCertificateAuthorityKeyUsage()`. JOptSimple throws `OptionException` or `IllegalArgumentException` when the same option name is declared twice. If it does, `elasticsearch-certutil ca` fails at startup. If it doesn't, the docs say the option can't be used with `csr`/`http`, but the base registration would expose it on `csr` and `cert` anyway. The option should be registered once, in the commands that need it."
+  },
+  {
+   "path": "x-pack/plugin/security/cli/src/main/java/org/elasticsearch/xpack/security/cli/CertGenUtils.java",
+   "start_line": 478,
+   "end_line": 491,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "low",
+   "comment": "`buildKeyUsage` returns `null` for an empty collection, so no keyUsage extension is added. `getCaKeyUsage` in `CertificateTool` and `readKeyUsage` in `HttpCertificateCommand` can both pass a non-null list. The CA then silently falls back to a certificate with no keyUsage, which is the behavior this PR is meant to fix. A comma-only value such as `--ca-keyusage ','` hits this path. Also, `getCaKeyUsage` passes the raw split strings straight through without trimming or validating them. The `ca` command then fails with an `IllegalArgumentException` stack trace instead of a user-friendly `UserException`."
+  }
+ ]
+}

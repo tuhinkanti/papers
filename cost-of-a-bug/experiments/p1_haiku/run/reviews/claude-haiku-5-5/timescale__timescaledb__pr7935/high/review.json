@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "tsl/src/hypercore/hypercore_handler.c",
+   "start_line": 106,
+   "end_line": 109,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "`hypercore_open_compressed` accepts a `LOCKMODE mode` parameter but ignores it and always calls `table_open(..., AccessShareLock)`. Its callers pass stronger modes that the compressed relation needs: `RowExclusiveLock` in `hypercore_tuple_delete`, `hypercore_index_delete_tuples`, and `hypercore_decompress_update_segment`; `RowShareLock` in `hypercore_tuple_lock`; and `AccessExclusiveLock` in `compress_and_swap_heap`. Before this change those callers acquired the requested lock. Now they hold only AccessShareLock on the compressed relation. Writes can therefore run concurrently with operations that assumed exclusion, and the compression swap in `compress_and_swap_heap` loses the AccessExclusiveLock it relies on. The fix is to pass `mode` through to `table_open`."
+  },
+  {
+   "path": "tsl/src/hypercore/hypercore_handler.c",
+   "start_line": 3899,
+   "end_line": 3899,
+   "side": "right",
+   "category": "Performance",
+   "severity": "low",
+   "comment": "`RelationGetHypercoreInfo(rel)` is now called inside the innermost loop of `convert_index_only_scans`, once per index key column for every index path. The HypercoreInfo does not change within the loop, so the lookup should be hoisted out of the loop. It was previously computed once in the caller and passed in. Moving it back into the loop adds repeated cache lookups on the planner path and makes the function harder to reason about."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 7596,
+ "output_tokens": 3034
+}

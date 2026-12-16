@@ -1,0 +1,141 @@
+Pull Request: keycloak__keycloak#pr40283
+
+=== REFERENCE COMMENTS (19) ===
+[REF 0] path=test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancer.java lines=10-10 cat=Code Defect note=If `LoadBalancer` instances are shared across multiple tests running in parallel (which is suggested by `compatible` returning `true` in `LoadBalancerSupplier`), `HashMap` is not thread-safe. Consider using `ConcurrentHashMap` to safely handle concurrent calls to `node()`.
+
+[REF 1] path=test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancer.java lines=18-18 cat=Code Defect note=The parameters in the formatted error message are in the wrong order. The message expects 'nodeIndex' first and 'cluster size' second, but the arguments passed are `server.clusterSize()` first and `nodeIndex` second. This will confuse users debugging the error.
+
+```suggestion
+            throw new IllegalArgumentException("Node index out of bounds. Requested nodeIndex: %d, cluster size: %d".formatted(nodeIndex, server.clusterSize()));
+```
+[REF 2] path=test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancerSupplier.java lines=14-20 cat=Code Defect note=Dependency resolution/diagnostics: `getDependency(KeycloakServer.class)` delegates to `Registry#getDependency(...)` and may return null or throw (depending on Registry implementation). As written, a null server will fail the `instanceof` check and throw a slightly misleading message ("only be used with ClusteredKeycloakServer"). Consider explicitly handling `server == null` and include actual type in the error message to aid debugging.
+
+```suggestion
+        KeycloakServer server = instanceContext.getDependency(KeycloakServer.class);
+        if (server == null) {
+            throw new IllegalStateException("@InjectLoadBalancer requires a KeycloakServer dependency");
+        }
+        if (!(server instanceof ClusteredKeycloakServer clustered)) {
+            throw new IllegalStateException("Load balancer requires ClusteredKeycloakServer, got: " + server.getClass().getName());
+        }
+        return new LoadBalancer(clustered);
+```
+[REF 3] path=test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancerSupplier.java lines=16-20 cat=Maintainability and Readability note=Use Java's pattern matching for instanceof to streamline the ClusteredKeycloakServer type check and eliminate the explicit cast.
+[REF 4] path=test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancerSupplier.java lines=23-26 cat=Code Defect note=`compatible(...)` always returns `true`, which is likely too permissive given other suppliers implement compatibility based on annotation/config equality (see `AbstractKeycloakServerSupplier`). If the registry reuses instances when compatible, this can incorrectly reuse a `LoadBalancer` across different clustered server configurations/refs.
+
+Suggestion: base compatibility on `@InjectLoadBalancer` attributes (e.g., `ref`, lifecycle) and/or the relevant clustered server config (probably via the Keycloak server annotation/config). If there is no meaningful discriminator, returning `false` is safer than `true` to avoid cross-test leakage.
+
+```suggestion
+    @Override
+    public boolean compatible(InstanceContext<LoadBalancer, InjectLoadBalancer> a,
+                              RequestedInstance<LoadBalancer, InjectLoadBalancer> b) {
+        // Prefer a real compatibility check to avoid reusing across different contexts
+        return a.getRef() != null ? a.getRef().equals(b.getRef()) : b.getRef() == null;
+    }
+```
+[REF 5] path=test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java lines=47-47 cat=Code Defect note=Potential NPE when resolving classpath dir: `getResource(".")` can return null depending on classloader/environment (e.g., certain test runners). Consider null-checking and throwing a clearer exception.
+Also, `getProjectDir(...).getParent().getParent()` assumes at least two parent levels; if structure differs, this can throw NPE. Consider validating these paths and failing with an actionable message.
+
+```suggestion
+            var resource = Thread.currentThread().getContextClassLoader().getResource(".");
+            if (resource == null) {
+                throw new IllegalStateException("Unable to resolve classpath root (classloader resource '.' is null)");
+            }
+            classPathDir = Paths.get(resource.toURI());
+```
+[REF 6] path=test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java lines=55-55 cat=Maintainability and Readability note=Typo: 'mumServers' should be 'numServers' to match the naming convention used in the calling code (ClusteredKeycloakServerSupplier uses 'numContainers').
+
+```suggestion
+    public ClusteredKeycloakServer(int numServers, String images) {
+```
+[REF 7] path=test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java lines=71-71 cat=Code Defect note=Avoid relying on Java `assert` for runtime validation. Assertions are typically disabled in production/test runs unless explicitly enabled, so this check may not execute. If the method can be called with null, prefer an explicit `Objects.requireNonNull(imagePeServer, ...)` or make the parameter non-null by construction.
+
+```suggestion
+        Objects.requireNonNull(imagePeServer, "imagePeServer must not be null");
+```
+[REF 8] path=test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java lines=140-142 cat=Code Defect note=Missing bounds checking for index parameter. If index is out of bounds, this will throw ArrayIndexOutOfBoundsException.
+
+[REF 9] path=test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServerSupplier.java lines=10-11 cat=Maintainability and Readability note=Inconsistent naming: The configuration property name 'numContainer' (singular) doesn't match the field name 'numContainers' (plural). Since this field represents a count of multiple containers, the property name should be 'numContainers' for consistency.
+
+[REF 10] path=test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServerSupplier.java lines=17-19 cat=Code Defect note=Consider guarding against invalid config values before constructing the server. If `numContainers <= 0` or `images` is null/blank, failures will likely surface later and be harder to diagnose. A small validation with an actionable message improves debuggability.
+
+```suggestion
+    public KeycloakServer getServer() {
+        if (numContainers <= 0) {
+            throw new IllegalArgumentException("cluster.numContainers must be > 0");
+        }
+        if (images == null || images.isBlank()) {
+            throw new IllegalArgumentException("cluster.images must be set");
+        }
+        return new ClusteredKeycloakServer(numContainers, images);
+    }
+```
+[REF 11] path=test-framework/clustering/src/main/resources/META-INF/services/org.keycloak.testframework.TestFrameworkExtension lines=1-1 cat=Maintainability and Readability note=The file is missing a newline character at the end of the file. While this won't affect functionality, it's a common best practice to end text files with a newline character for better compatibility with various tools and editors.
+
+```suggestion
+org.keycloak.testframework.ClusteringTestFrameworkExtension\n
+```
+[REF 12] path=test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java lines=86-89 cat=Code Defect note=Potential NPE and NoSuchElementException risks: The chained method calls on line 87 could fail in multiple scenarios:
+1. `getContainerInfo()` might return null if container is not started
+2. `getNetworkSettings()` might return null
+3. `getNetworks().values()` could be empty, causing `iterator().next()` to throw NoSuchElementException
+4. `getExposedPorts().get(0)` could throw IndexOutOfBoundsException if no exposed ports exist
+
+Consider adding null checks and bounds validation, or use safer methods like `getFirstMappedPort()` consistently.
+
+```suggestion
+        if (internal) {
+            var containerInfo = container.getContainerInfo();
+            if (containerInfo != null && containerInfo.getNetworkSettings() != null) {
+                var networks = containerInfo.getNetworkSettings().getNetworks();
+                if (networks != null && !networks.values().isEmpty()) {
+                    var ip = networks.values().iterator().next().getIpAddress();
+                    var exposedPorts = container.getExposedPorts();
+                    if (!exposedPorts.isEmpty()) {
+                        return url.replace(container.getHost() + ":" + container.getFirstMappedPort(), ip + ":" + exposedPorts.get(0));
+                    }
+                }
+            }
+            return url; // Fallback to original URL if internal network resolution fails
+        }
+```
+[REF 13] path=test-framework/core/src/main/java/org/keycloak/testframework/server/AbstractKeycloakServerSupplier.java lines=24-24 cat=Code Defect note=`cache()` is now an override point (e.g., clustered returns "ispn"). Consider enforcing/clarifying a non-null, non-blank contract here; otherwise a subclass could accidentally return null/"" and cause `KeycloakServerConfigBuilder.cache(...)` to fail later (NPE/invalid args) with a less obvious error. Suggest `Objects.requireNonNull(cache(), "cache")` and optionally defaulting when blank.
+
+```suggestion
+                .cache(java.util.Objects.requireNonNull(cache(), "cache"))
+```
+[REF 14] path=tests/base/pom.xml lines=91-95 cat=Code Defect note=The added keycloak-test-framework-clustering dependency (999.0.0-SNAPSHOT) was unintentional and must be removed as it was overlooked during cleanup.
+[REF 15] path=tests/base/pom.xml lines=93-93 cat=Maintainability and Readability note=The version `999.0.0-SNAPSHOT` is hardcoded here. Should this use `${project.version}` instead for consistency with other dependencies in the project?
+[REF 16] path=tests/base/pom.xml lines=139-150 cat=Maintainability and Readability note=The added 'mixed-cluster' Maven profile is an unintentional leftover from a POC and should be removed, as the project standard requires using environment variables (e.g., `KC_TEST_SERVER=cluster`) for test configuration instead of Maven profiles.
+[REF 17] path=test-framework/clustering/src/main/java/org/keycloak/testframework/annotations/InjectLoadBalancer.java lines=8-11 cat=Maintainability and Readability note=This annotation matches the existing convention in the codebase (e.g., InjectRealm) of @Retention(RUNTIME) + @Target(FIELD). One minor improvement: consider adding @Documented so it appears in generated Javadoc and IDE tooling, consistent with common Java annotation practice. No functional impact, but improves usability for test authors.
+
+```suggestion
+import java.lang.annotation.Documented;
+
+@Retention(RetentionPolicy.RUNTIME)
+@Target(ElementType.FIELD)
+@Documented
+public @interface InjectLoadBalancer {
+}
+```
+[REF 18] path=test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java lines=21-21 cat=Maintainability and Readability note=The configurable `internal` flag should be replaced by automatic container context detection to determine the appropriate JDBC URL, eliminating manual configuration. Current implementation relies on a static `Config` value instead of runtime environment awareness.
+
+=== CANDIDATE FINDINGS (16) ===
+[FINDING 0] path=test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancer.java lines=17-19 cat=Code Defect comment=The bounds check only validates the upper bound; a negative nodeIndex passes the check and will cause an ArrayIndexOutOfBoundsException later in server.getBaseUrl(nodeIndex). The argument order in the exception message is also reversed (it formats clusterSize() as nodeIndex and nodeIndex as cluster size), misleading callers.
+[FINDING 1] path=test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java lines=63-64 cat=Code Defect comment=When `images` is non-null and non-empty with a single value, `imagePeServer` is assigned the split result and the condition short-circuits on `.length == 1`, but the fallback `imagePeServer == null ? SNAPSHOT_IMAGE : imagePeServer[0]` is only needed for the null case. That is correct, but more critically, when `images` is null or empty, `imagePeServer` stays null and SNAPSHOT_IMAGE is used — okay. However, if `imagePeServer[0]` is an empty string (e.g. `images=","` or trailing comma producing empty tokens), a RemoteDockerImage for an empty name is created and startup fails with an opaque error. Empty tokens in the comma-separated list are not validated.
+[FINDING 2] path=test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java lines=70-74 cat=Code Defect comment=For a mixed cluster, only the image-count mismatch is validated. If a mixed cluster (i.e. more than one image) is used, this path is only reached when `images.split(",").length > 1`, so the mismatch check is effectively comparing against a container count derived from `numContainers`. If `numContainers` config is lower/higher than image count, the test framework will throw here, which is fine, but there is no validation that each image string is a valid Docker image reference; a malformed entry produces a Testcontainers failure mid-startup leaving already-started containers around, because `stop()` only iterates containers assigned so far.
+[FINDING 3] path=test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java lines=102-110 cat=Code Defect comment=If `container.run(...)` throws for one of the nodes (e.g. a container fails to start), the previously started containers are not stopped here; the exception propagates out of `start()` and the partially-initialized cluster leaks containers. This is particularly problematic given `getDefaultLifecycle` is GLOBAL and cleanup relies on a fully constructed server instance being returned.
+[FINDING 4] path=test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServerSupplier.java lines=10-14 cat=Code Defect comment=The `@ConfigProperty` annotations are placed on instance fields, but the supplier is instantiated via `SupplierHelpers.getInstance()` with the no-arg constructor; there is no CDI/Quarkus injection involved, so these annotations have no effect and the fields keep their hardcoded defaults (numContainers=2, images="-"). The documented config keys (`KC_TEST_SERVER_IMAGES`) will therefore be ignored. Config should be read through `Config.get(...)`/`Config.getValueTypeConfig(...)` instead.
+[FINDING 5] path=test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java lines=47-48 cat=Code Defect comment=`getResource(".")` can return null (e.g. depending on the classloader/IDE setup), which would NPE on `.toURI()`. Only `URISyntaxException` is handled, so a missing resource results in an NPE with no helpful diagnostic instead of a clear failure message.
+[FINDING 6] path=test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java lines=86-89 cat=Code Defect comment=The URL rewrite assumes the JDBC URL literally contains `host:firstMappedPort` as produced by `getHost()`. For some databases (e.g. Oracle uses a SID/service name in the URL, MSSQL can use named instances or differing URL shapes) this replacement will silently not match and return the original localhost URL, so the `internal` option quietly does nothing. Also, when `getNetworks()` is empty or the first network has a null IP (e.g. host networking), `ip` is null and the URL becomes `null:<port>`, causing a confusing downstream failure.
+[FINDING 7] path=quarkus/tests/junit5/src/main/java/org/keycloak/it/utils/DockerKeycloakDistribution.java lines=89-89 cat=Code Defect comment=The constructor now eagerly calls `BuildToolHelper.getProjectDir(Paths.get(""))` when no image is supplied. This resolves the project dir from an empty relative path, which is fragile and will throw/NPE if the working directory isn't inside a recognized Maven project. Previously image resolution happened lazily in `getKeycloakContainer()`. It also makes constructing the distribution perform filesystem resolution as a side effect.
+[FINDING 8] path=quarkus/tests/junit5/src/main/java/org/keycloak/it/utils/DockerKeycloakDistribution.java lines=340-342 cat=Code Defect comment=`getMappedPort` dereferences `keycloakContainer` without a null check. Since `run()` sets `keycloakContainer = null` on a failed start, calling `getBaseUrl`/`getMappedPort` after a failed start produces a NullPointerException rather than a meaningful failure.
+[FINDING 9] path=quarkus/tests/junit5/src/main/java/org/keycloak/it/utils/DockerKeycloakDistribution.java lines=193-204 cat=Maintainability and Readability comment=`copyToContainer` is keyed by `MountableFile`, but `Map.put` uses the `MountableFile` hashCode/equals. MountableFile does not override equals/hashCode, so every distinct instance is kept (fine), but the current API provides no way to clear previously copied files, so repeated `run()` invocations on the same distribution keep accumulating file mounts — unlike `clearEnv()`. Consider exposing a way to reset or documenting this behavior.
+[FINDING 10] path=tests/clustering/src/test/java/org/keycloak/tests/compatibility/MixedVersionClusterTest.java lines=40-40 cat=Code Defect comment=The test performs `Thread.sleep(TimeUnit.MINUTES.toMillis(1))`, blocking the test thread for a full minute on every run. This is a leftover placeholder that substantially slows the suite and does not assert anything; the preceding `println` calls are the only checks. This is not a meaningful test and should either wait for a concrete condition or be removed.
+[FINDING 11] path=test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java lines=21-21 cat=Maintainability and Readability comment=The new config key is read as `kc.test.<alias>.internal` (via getValueTypeConfig with name "internal"). The README documents `KC_TEST_DATABASE_INTERNAL=true`, which should be equivalent through env mapping, but there is no documentation/validation of which databases support the internal URL rewriting; for unsupported databases this setting silently no-ops as described above.
+[FINDING 12] path=test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java lines=55-57 cat=Maintainability and Readability comment=The parameter name `mumServers` is a typo (likely `numServers`), and `images` is typed as a comma-separated String while parsing/validation is scattered between constructor and `start()`. Consider documenting/validating the accepted formats centrally in the supplier.
+[FINDING 13] path=tests/base/pom.xml lines=91-95 cat=Maintainability and Readability comment=The `keycloak-test-framework-clustering` dependency is declared with an explicit hardcoded version `999.0.0-SNAPSHOT` instead of omitting the version and relying on the imported `keycloak-test-framework-bom` (which now manages this artifact). This defeats the BOM and will break version alignment if the project version changes.
+[FINDING 14] path=test-framework/clustering/pom.xml lines=15-21 cat=Code Defect comment=The clustering module depends only on `keycloak-test-framework-core`, but its sources import `org.keycloak.it.utils.DockerKeycloakDistribution` (from the quarkus junit5 test utils), `io.quarkus.bootstrap.utils.BuildToolHelper`, and Testcontainers classes (`RemoteDockerImage`, `DockerImageName`, `LazyFuture`, `OutputFrame`, etc.). None of these are declared as dependencies, so the module will not compile unless they leak in transitively (and if they do, they should be declared explicitly). This is a missing-dependency defect.
+[FINDING 15] path=test-framework/bom/pom.xml lines=108-113 cat=Maintainability and Readability comment=The new clustering artifact is managed with `<scope>test</scope>` like other framework modules, but `tests/base/pom.xml` adds the dependency without a scope. Because the BOM-managed scope is `test`, downstream production code in tests/base would not see the clustering classes outside test scope; this inconsistency between managed scope and declared usage should be clarified.
+
+Return ONLY the JSON object with semantic matches.

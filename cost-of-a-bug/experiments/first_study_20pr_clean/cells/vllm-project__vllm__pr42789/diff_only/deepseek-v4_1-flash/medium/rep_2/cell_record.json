@@ -1,0 +1,50 @@
+{
+  "context": "diff_only",
+  "cost_usd_reported": 0.0275811,
+  "effort": "medium",
+  "elapsed_seconds": 186.277,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "For channel-wise quantization (group_size == -1) the weight key is built with GroupShape(-1, 1) and scale_dtype=torch.float32, but CPUExpertsInt4._supports_quant_scheme only accepts bfloat16 group-wise keys kInt4W4A8StaticGroup{128,64,32,Sym} (all GroupShape(1, g) with torch.bfloat16). The constructed QuantKey therefore never matches any entry in SUPPORTED_W_A, so select_w4a8_int8_moe_backend raises ValueError/NotImplementedError during __init__ for channel-wise checkpoints, even though the kernel and the new tests explicitly support channel-wise. Similarly, any group_size not in {32, 64, 128} fails to match the generic key because GroupShape(1, g) != GroupShape(1, -1) unless a wildcard equality is implemented. A channel-wise supported key (float32, GroupShape(-1, 1)) needs to be added, or the constructed key must be normalized to the listed keys.",
+      "end_line": 105,
+      "path": "vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a8_int8.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 95
+    },
+    {
+      "category": "Performance",
+      "comment": "The reference dequantization is implemented as deeply nested pure-Python loops over E*2N*K (w13) and E*K*N (w2). For the config (N=768, K=2048, E=16, group_size=64) this is ~75M interpreted iterations per weight-generation call, and because the test is parametrized over M=[1,2,64,128] x 7 configs x 2 seeds, the same weights are regenerated for each M, so the largest config alone runs the loop about 8 times (~600M iterations). This will make the test suite take many minutes and likely time out in CI. The dequantization should be vectorized (e.g., gather/expand scales with repeat_interleave and multiply) and/or the generated weights should be cached across the M parametrization.",
+      "end_line": 172,
+      "path": "tests/kernels/moe/test_cpu_int4_moe.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 153
+    },
+    {
+      "category": "Code Defect",
+      "comment": "When has_bias is true, the bias is added to every element of the dequantized weight matrix (w13_ref[e, i, j] += w13_bias[e, i] and the analogous w2 update). This effectively multiplies the bias by the input dimension after the matmul, which is not how an affine (W*x + b) layer works; the bias should be applied once per output row, not folded into each individual weight element. This is currently masked because the tests always call _make_int4_moe_weights with has_bias=False, but the reference computation would be wrong if bias support is enabled.",
+      "end_line": 172,
+      "path": "tests/kernels/moe/test_cpu_int4_moe.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 161
+    }
+  ],
+  "input_tokens": 13945,
+  "instance_id": "vllm-project__vllm#pr42789",
+  "language": "Python",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 3,
+  "output_tokens": 19498,
+  "pack_sha256": "bf800b43d815296adb0b66066445a02be0ed921d12add0099155bd6347b07ec3",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 66558,
+  "reasoning_tokens": 18755,
+  "recorded_at": "2026-12-01T07:49:37.330787Z",
+  "replicate": 2,
+  "status": "DELIVERED"
+}

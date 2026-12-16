@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: microsoft__typescript-go#pr1000\n\n=== REFERENCE COMMENTS (1) ===\n[REF 0] path=internal/ls/diagnostics.go lines=44-44 cat=Code Defect note=Passing `nil` for converters to `toLSPDiagnostic` in the new `toLSPDiagnostics` helper will cause a panic since the function requires non-nil converters; propagate `l.converters` from the receiver instead.\n\n=== CANDIDATE FINDINGS (2) ===\n[FINDING 0] path=internal/ls/diagnostics.go lines=44-44 cat=Code Defect comment=`toLSPDiagnostics` passes `nil` as the converters argument to `toLSPDiagnostic`, and the comment claims it \"can be nil if not needed\". It is needed. `toLSPDiagnostic` calls `converters.ToLSPRange(diagnostic.File(), diagnostic.Loc())` for every diagnostic, and again for each related-information entry. `ToLSPRange` calls `c.PositionToLineAndCharacter`, which reads `c.getLineMap` and `c.positionEncoding`. With a nil `*Converters` this is a nil pointer dereference and panics. Any document with at least one diagnostic will therefore crash the diagnostics request. The previous code passed `l.converters`. `toLSPDiagnostics` should take a `*Converters` parameter, and `GetDocumentDiagnostics` should pass `l.converters`.\n[FINDING 1] path=internal/ls/diagnostics.go lines=14-14 cat=Maintainability and Readability comment=The local variable `diagnostics` shadows the imported `diagnostics` package (used elsewhere in this file, e.g. `diagnostics.CategorySuggestion`). It compiles today, but any later use of the package inside `GetDocumentDiagnostics` will fail or behave confusingly. Rename the variable, for example to `diagnosticSets`.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "6ae0dc6b6acea1873928446a090af1b1191fa71f098efd391ebf20a5453208e8",
+  "transport": "opencode-go-http"
+}

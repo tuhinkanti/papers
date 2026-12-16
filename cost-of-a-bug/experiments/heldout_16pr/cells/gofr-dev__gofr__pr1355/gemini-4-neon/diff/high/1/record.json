@@ -1,0 +1,68 @@
+{
+ "context": "diff",
+ "effort": "high",
+ "model": "gemini-4-neon",
+ "pr": "gofr-dev__gofr#pr1355",
+ "rep": 1,
+ "status": "DELIVERED",
+ "reported_model": "gemini-4-neon-high",
+ "steps": [
+  "agent_response",
+  "user_input"
+ ],
+ "num_turns": 1,
+ "advertised_tools": 60,
+ "text": "{\"findings\": [{\"path\": \"pkg/gofr/datasource/mongo/mongo.go\", \"start_line\": 152, \"end_line\": 157, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"Pre-escaping `config.Database`, `config.User`, and `config.Password` before placing them into `url.URL` causes double percent-encoding when `u.String()` is called. `url.URL.Path` and `url.UserPassword` expect unescaped values because `(*url.URL).String()` automatically escapes them. Passing `url.QueryEscape` into `url.UserPassword` double-encodes special characters (e.g., `@` becomes `%40` and then `%2540`) and encodes spaces as `+` instead of `%20`, breaking authentication for credentials containing special characters. Similarly, setting `Path: \\\"/\\\" + url.PathEscape(config.Database)` double-encodes escaped characters in the database name. Pass the raw values directly to `Path: \\\"/\\\" + config.Database` and `url.UserPassword(config.User, config.Password)`.\"}, {\"path\": \"pkg/gofr/datasource/mongo/mongo.go\", \"start_line\": 172, \"end_line\": 174, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"`getDBHost` only accepts the `mongodb` scheme and returns `errIncorrectURI` for any other scheme. This rejects valid `mongodb+srv://` (DNS seedlist) URIs used by MongoDB Atlas and similar deployments, which previously worked when `Config.URI` was passed directly to the MongoDB driver. Both `mongodb` and `mongodb+srv` schemes should be permitted.\"}, {\"path\": \"pkg/gofr/datasource/mongo/mongo.go\", \"start_line\": 167, \"end_line\": 170, \"side\": \"right\", \"category\": \"Security Vulnerability\", \"severity\": \"medium\", \"comment\": \"`url.Parse(uri)` returns a `*url.Error` whose error string embeds the raw input URI verbatim (`parse \\\"<uri>\\\": ...`). Because `getDBHost` returns this error directly and `Connect()` logs it via `c.logger.Errorf(\\\"error generating mongo URI: %v\\\", err)`, any malformed `Config.URI` (such as one containing an unescaped special character in the password) will leak the full URI including credentials into the logs, undermining the PR's goal of omitting credentials from log output. Return a sanitized error (such as `errIncorrectURI` or only the underlying `Err` field without the raw URL) instead.\"}, {\"path\": \"pkg/gofr/datasource/mongo/mongo.go\", \"start_line\": 98, \"end_line\": 98, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"low\", \"comment\": \"`Connect()` logs `c.config.Host` instead of the `host` value returned by `generateMongoURI(c.config)`. When the client is configured using `Config.URI` (with `Config.Host` left empty), this debug log prints an empty host instead of the parsed hostname used by the subsequent log statements on lines 116, 120, and 127.\"}]}\n",
+ "input_tokens": 13779,
+ "reasoning_tokens": 8482,
+ "output_tokens": 9224,
+ "usage_raw": {
+  "input_tokens": 13779,
+  "output_tokens": 9224,
+  "thinking_tokens": 8482,
+  "cache_read_tokens": 0,
+  "total_tokens": 23003
+ },
+ "reason": null,
+ "findings": [
+  {
+   "path": "pkg/gofr/datasource/mongo/mongo.go",
+   "start_line": 152,
+   "end_line": 157,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "Pre-escaping `config.Database`, `config.User`, and `config.Password` before placing them into `url.URL` causes double percent-encoding when `u.String()` is called. `url.URL.Path` and `url.UserPassword` expect unescaped values because `(*url.URL).String()` automatically escapes them. Passing `url.QueryEscape` into `url.UserPassword` double-encodes special characters (e.g., `@` becomes `%40` and then `%2540`) and encodes spaces as `+` instead of `%20`, breaking authentication for credentials containing special characters. Similarly, setting `Path: \"/\" + url.PathEscape(config.Database)` double-encodes escaped characters in the database name. Pass the raw values directly to `Path: \"/\" + config.Database` and `url.UserPassword(config.User, config.Password)`."
+  },
+  {
+   "path": "pkg/gofr/datasource/mongo/mongo.go",
+   "start_line": 172,
+   "end_line": 174,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "`getDBHost` only accepts the `mongodb` scheme and returns `errIncorrectURI` for any other scheme. This rejects valid `mongodb+srv://` (DNS seedlist) URIs used by MongoDB Atlas and similar deployments, which previously worked when `Config.URI` was passed directly to the MongoDB driver. Both `mongodb` and `mongodb+srv` schemes should be permitted."
+  },
+  {
+   "path": "pkg/gofr/datasource/mongo/mongo.go",
+   "start_line": 167,
+   "end_line": 170,
+   "side": "right",
+   "category": "Security Vulnerability",
+   "severity": "medium",
+   "comment": "`url.Parse(uri)` returns a `*url.Error` whose error string embeds the raw input URI verbatim (`parse \"<uri>\": ...`). Because `getDBHost` returns this error directly and `Connect()` logs it via `c.logger.Errorf(\"error generating mongo URI: %v\", err)`, any malformed `Config.URI` (such as one containing an unescaped special character in the password) will leak the full URI including credentials into the logs, undermining the PR's goal of omitting credentials from log output. Return a sanitized error (such as `errIncorrectURI` or only the underlying `Err` field without the raw URL) instead."
+  },
+  {
+   "path": "pkg/gofr/datasource/mongo/mongo.go",
+   "start_line": 98,
+   "end_line": 98,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "low",
+   "comment": "`Connect()` logs `c.config.Host` instead of the `host` value returned by `generateMongoURI(c.config)`. When the client is configured using `Config.URI` (with `Config.Host` left empty), this debug log prints an empty host instead of the parsed hostname used by the subsequent log statements on lines 116, 120, and 127."
+  }
+ ],
+ "parse_error": null,
+ "wall_seconds": 79.27334713935852,
+ "packet_sha256": "a6dd08f2662df4d63f291d6e911fadb8e940c8ef804c824a0910faa4e09b4d45"
+}

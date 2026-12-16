@@ -1,0 +1,150 @@
+diff --git a/enterprise/backend/test/metabase_enterprise/workspaces/table_remapping_test.clj b/enterprise/backend/test/metabase_enterprise/workspaces/table_remapping_test.clj
+index c2ce43600182..e72b1f803c2d 100644
+--- a/enterprise/backend/test/metabase_enterprise/workspaces/table_remapping_test.clj
++++ b/enterprise/backend/test/metabase_enterprise/workspaces/table_remapping_test.clj
+@@ -4,6 +4,7 @@
+    `all-mappings-for-db`, `clear-mappings-for-db!`, and `add-transform-target-mapping!`."
+   (:require
+    [clojure.java.jdbc :as jdbc]
++   [clojure.set :as set]
+    [clojure.test :refer :all]
+    [java-time.api :as t]
+    [metabase-enterprise.workspaces.core :as ws]
+@@ -12,6 +13,8 @@
+    [metabase-enterprise.workspaces.test-util :as workspaces.tu]
+    [metabase.driver :as driver]
+    [metabase.driver.connection.workspaces :as driver.conn.w]
++   [metabase.driver.mysql :as mysql]
++   [metabase.driver.sql-jdbc.connection :as sql-jdbc.conn]
+    [metabase.driver.util :as driver.u]
+    [metabase.events.test-util :as events.tu]
+    [metabase.sync.fetch-metadata :as fetch-metadata]
+@@ -19,6 +22,7 @@
+    [metabase.sync.sync-metadata.fields :as sync-fields]
+    [metabase.sync.sync-metadata.tables :as sync-tables]
+    [metabase.test :as mt]
++   [metabase.test.data.interface :as tx]
+    [metabase.test.util.dynamic-redefs :as dynamic-redefs]
+    [metabase.util :as u]
+    [toucan2.core :as t2]))
+@@ -274,6 +278,43 @@
+           (finally
+             (ws.table-remapping/clear-mappings-for-db! db-id)))))))
+ 
++(defn- sync-mysql-copy-field-names!
++  "The names of the Fields of the Table `orders` in the MySQL database `source-db` after a sync that reads its
++  workspace copy `__orders` in `copy-db`. `db-key` is the key of the Database details that names `source-db`."
++  [db-key source-db copy-db]
++  (let [details (-> (tx/dbdef->connection-details :mysql :db {:database-name source-db})
++                    (set/rename-keys {:db db-key}))]
++    (mt/with-temp [:model/Database database {:engine :mysql :details details}
++                   :model/Table    table    {:db_id (:id database) :schema nil :name "orders"}]
++      (try
++        (ws.table-remapping/add-mapping! (:id database)
++                                         (ws.table-remapping/spec-for-table database table)
++                                         {:db copy-db :schema nil :table "__orders"})
++        (sync-metadata/sync-table-metadata! table)
++        (t2/select-fn-set :name :model/Field :table_id (:id table) :active true)
++        (finally
++          (sql-jdbc.conn/invalidate-pool-for-db! (:id database))
++          (ws.table-remapping/clear-mappings-for-db! (:id database)))))))
++
++(deftest ^:synchronized sync-mysql-copy-with-json-column-test
++  (mt/test-driver :mysql
++    ;; MySQL syncs only the keys of a JSON column from the connected database, and MariaDB has no JSON type.
++    (when-not (mysql/mariadb? (mt/db))
++      (let [source-db "mb_ws_sync_source"
++            copy-db   "mb_ws_sync_copy"]
++        (tx/with-temp-database! :mysql source-db
++          (tx/with-temp-database! :mysql copy-db
++            (doseq [[db-name table-name json] [[source-db "orders" "{\"source_key\": 1}"]
++                                               [copy-db "__orders" "{\"copy_key\": 1}"]]
++                    :let [spec (sql-jdbc.conn/connection-details->spec
++                                :mysql (tx/dbdef->connection-details :mysql :db {:database-name db-name}))]]
++              (jdbc/execute! spec [(format "CREATE TABLE `%s` (id INT PRIMARY KEY, payload JSON)" table-name)])
++              (jdbc/execute! spec [(format "INSERT INTO `%s` VALUES (1, '%s')" table-name json)]))
++            (doseq [db-key [:db :dbname]]
++              (testing (format "Sync reads the workspace copy when %s names the database in the details" db-key)
++                (is (= #{"id" "payload" "payload → copy_key"}
++                       (sync-mysql-copy-field-names! db-key source-db copy-db)))))))))))
++
+ (deftest workspace-remap-schema+name-mysql-fills-db-slot-test
+   (testing "MySQL: hook receives `{:schema nil :name X}` from sync but must still match a remap row
+             whose canonical from-spec carries `:db <bound-db>`. The hook enriches the from-spec from
+diff --git a/src/metabase/driver/connection/workspaces.clj b/src/metabase/driver/connection/workspaces.clj
+index a4b01faf0179..5d5b9c5e6232 100644
+--- a/src/metabase/driver/connection/workspaces.clj
++++ b/src/metabase/driver/connection/workspaces.clj
+@@ -32,6 +32,17 @@
+    details
+    swap-map))
+ 
++(defn- with-dbname-swap
++  "`swap-map`, with its `:db` as the swap for `:dbname` too when `details` name the database with `:dbname`."
++  [swap-map details]
++  (cond-> swap-map
++    ;; Both keys name the connected database. Without this, the old `:dbname` would stay next to the new `:db`, and a
++    ;; driver such as MySQL connects to `:dbname` when it has both.
++    (and (contains? swap-map :db)
++         (contains? details :dbname)
++         (not (contains? swap-map :dbname)))
++    (assoc :dbname (:db swap-map))))
++
+ (defn has-connection-swap?
+   "Returns true if there is an active connection detail swap for `database-id`."
+   [database-id]
+@@ -39,13 +50,15 @@
+ 
+ (defn maybe-swap-details
+   "Returns the database details with any swaps applied from [[*swapped-connection-details*]].
+-  If no swap exists for `database-id`, returns `details` unchanged.
++  If no swap exists for `database-id`, returns `details` unchanged. A swap of `:db` also replaces `:dbname` when
++  `details` have it.
+ 
+   Drivers should call this function when creating connections to apply any active swaps.
+   For JDBC drivers, this is called in [[metabase.driver.sql-jdbc.connection/db->pooled-connection-spec]].
+   For other drivers (e.g., MongoDB), this should be called in their connection creation logic."
+   [database-id details]
+-  (if-let [swap-map (get *swapped-connection-details* database-id)]
++  (if-let [swap-map (some-> (get *swapped-connection-details* database-id)
++                            (with-dbname-swap details))]
+     (do
+       (log/debugf "Applying swapped connection details for database %d, swap keys: %s"
+                   database-id (keys swap-map))
+@@ -67,7 +80,8 @@
+   "Temporarily swap the connection details for a specific database within the dynamic scope of `body`.
+ 
+   The `swap-map` is a map of detail keys to swap values. These will be merged into the database's
+-  connection `:details` map. Nested maps are deep-merged.
++  connection `:details` map. Nested maps are deep-merged. A swap of `:db` also replaces `:dbname` when the details
++  have it, unless `swap-map` has its own `:dbname`.
+ 
+   Any code that creates a connection for `database-id` within this scope will use the modified details.
+ 
+diff --git a/test/metabase/driver/connection/workspaces_test.clj b/test/metabase/driver/connection/workspaces_test.clj
+index d14d09f12628..7e41a85d74b5 100644
+--- a/test/metabase/driver/connection/workspaces_test.clj
++++ b/test/metabase/driver/connection/workspaces_test.clj
+@@ -39,3 +39,22 @@
+            #"Nested connection detail swaps are not supported"
+            (driver.w/with-swapped-connection-details 1 {:user "inner"}
+              nil))))))
++
++(deftest ^:parallel maybe-swap-details-database-name-test
++  (testing "swap of :db also replaces :dbname, which names the same database in the details of some Databases"
++    (are [details expected] (= expected
++                               (driver.w/with-swapped-connection-details 1 {:db "copy"}
++                                 (driver.w/maybe-swap-details 1 details)))
++      {:user "u" :db "source"}                  {:user "u" :db "copy"}
++      {:user "u" :dbname "source"}              {:user "u" :db "copy" :dbname "copy"}
++      {:user "u" :db "source" :dbname "source"} {:user "u" :db "copy" :dbname "copy"}
++      ;; the MySQL driver connects to `:dbname` when the key is there, even when its value is nil
++      {:user "u" :db "source" :dbname nil}      {:user "u" :db "copy" :dbname "copy"}))
++  (testing "swap that names :dbname itself is applied as it is"
++    (is (= {:db "a" :dbname "b"}
++           (driver.w/with-swapped-connection-details 1 {:db "a" :dbname "b"}
++             (driver.w/maybe-swap-details 1 {:dbname "source"})))))
++  (testing "swap without :db leaves :dbname alone"
++    (is (= {:user "v" :dbname "source"}
++           (driver.w/with-swapped-connection-details 1 {:user "v"}
++             (driver.w/maybe-swap-details 1 {:user "u" :dbname "source"}))))))

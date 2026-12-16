@@ -1,0 +1,73 @@
+Pull Request: wavetermdev__waveterm#pr1998
+
+=== REFERENCE COMMENTS (21) ===
+[REF 0] path=frontend/app/view/preview/directorypreview.tsx lines=294-294 cat=Code Defect note=`updateName` uses `model`, `globalStore`, and `setEntryManagerProps` but the `useCallback` dependency array is empty. This can capture stale references if any of these change (or if the linter is enabled it will warn). Prefer including dependencies or documenting why they are stable (e.g., model is immutable/singleton).
+
+```suggestion
+    const updateName = useCallback((path: string, isDir: boolean) => {
+        // ...
+    }, [model, setEntryManagerProps]);
+```
+[REF 1] path=frontend/app/view/preview/directorypreview.tsx lines=302-303 cat=Code Defect note=Using lastIndexOf can cause incorrect path replacement when there are duplicate folder/file names in the path. For example, with '/folder/doc/doc' trying to rename the last 'doc' would incorrectly target the first one. Consider using a more robust approach that works from the end of the path.
+
+[REF 2] path=frontend/app/view/preview/directorypreview.tsx lines=313-313 cat=Code Defect note=For consistency, if we add a trailing slash to the source URI for directories, we should also add one to the destination URI when dealing with directories.
+
+[REF 3] path=pkg/remote/fileshare/fsutil/fsutil.go lines=89-100 cat=Code Defect note=There is a logical issue here: `destPathPrefix` is calculated using `destConn.Path` before `DetermineCopyDestPath` is called. `DetermineCopyDestPath` may modify the destination path (e.g., appending the source directory name when copying a directory into an existing directory), which would make the pre-calculated `destPathPrefix` incorrect. It is recommended to calculate `destPathPrefix` after `DetermineCopyDestPath` returns, using the updated `destPath`.
+
+[REF 4] path=pkg/remote/fileshare/pathtree/pathtree.go lines=37-40 cat=Performance note=In NewTree(): emitting a warning and then mutating `path` is fine, but this warning could trigger frequently depending on callers. Ensure this is intentional and won’t spam logs; otherwise consider returning an error or documenting/normalizing without logging.
+[REF 5] path=pkg/remote/fileshare/pathtree/pathtree.go lines=64-64 cat=Performance note=This appears to be a debug log. Printing a log for every path addition attempt can lead to severe log flooding and performance degradation in production. Please remove it.
+
+[REF 6] path=pkg/remote/fileshare/pathtree/pathtree.go lines=73-73 cat=Performance note=Debug log should be removed.
+
+[REF 7] path=pkg/remote/fileshare/pathtree/pathtree.go lines=79-84 cat=Security Vulnerability note=Logging invalid components may be okay, but if user-controlled paths can reach here this can become a log-injection / noise vector. Consider sanitizing/quoting and/or debug-level logging.
+[REF 8] path=pkg/remote/fileshare/pathtree/pathtree.go lines=81-81 cat=Performance note=Debug log should be removed.
+
+[REF 9] path=pkg/remote/fileshare/s3fs/s3fs.go lines=210-210 cat=Maintainability and Readability note=Debug log statements using `log.Printf` appear to be left in the code. Please remove them before merging.
+
+[REF 10] path=pkg/remote/fileshare/s3fs/s3fs.go lines=299-299 cat=Maintainability and Readability note=Debug log statement.
+
+[REF 11] path=pkg/remote/fileshare/s3fs/s3fs.go lines=703-725 cat=Code Defect note=The recursive delete callback contains a `return true, nil` statement at line 725 that appears to be a potential merge leftover and requires verification to ensure it aligns with the callback's `(bool, error)` signature and intended logic flow.
+[REF 12] path=pkg/remote/fileshare/s3fs/s3fs.go lines=703-703 cat=Maintainability and Readability note=Debug log statement. There are multiple `log.Printf` calls in this function that should be removed.
+
+[REF 13] path=pkg/wshrpc/wshremote/wshremote.go lines=322-322 cat=Code Defect note=Incorrect URI variable used in error message. Should be destUri since we're failing to parse the destination URI.
+
+[REF 14] path=pkg/remote/fileshare/fileshare.go lines=153-153 cat=Maintainability and Readability note=The boolean return value indicates whether the source is a directory. While not critical for copy operations, ignoring it creates inconsistency with the interface contract and the Move function implementation.
+
+[REF 15] path=pkg/remote/fileshare/fsutil/fsutil.go lines=155-159 cat=Code Defect note=There is a risk of nil pointer dereference here. If `destClient.Stat` returns `fs.ErrNotExist`, `destInfo` is likely nil, but `destInfo.IsDir` is accessed directly. It is recommended to check `destExists` (which implies `destInfo` is valid) before accessing `destInfo.IsDir`.
+
+[REF 16] path=pkg/remote/fileshare/fsutil/fsutil.go lines=187-189 cat=Security Vulnerability note=Behavior change: CleanPathPrefix now returns ("", nil) for empty input. This can silently turn invalid/empty destination paths into root/empty, potentially causing unexpected writes/deletes. If empty paths are not valid in your URI scheme, keep returning an error or validate at call sites before using the result.
+[REF 17] path=pkg/remote/fileshare/wavefs/wavefs.go lines=425-429 cat=Code Defect note=Potential logic/contract mismatch: CopyInternal/CopyRemote now return (bool, error) where bool seems to indicate whether the source is a directory (used by MoveInternal to decide recursive delete). Please confirm fsutil.PrefixCopyInternal/PrefixCopyRemote also return (isDir bool, err error) and that this bool is indeed the correct value to pass into Delete (i.e., Delete expects isDir/recursive flag, not opts.Recursive). If PrefixCopy* returns different semantics (e.g., "didCopyDir"), this could cause incorrect delete behavior (deleting non-recursively for dirs or recursively for files).
+
+```suggestion
+ isDir, err := c.CopyInternal(ctx, srcConn, destConn, opts)
+ 	if err != nil {
+ 		return fmt.Errorf("error copying blockfile: %w", err)
+ 	}
+ 	// Ensure isDir matches Delete's expected recursive/isDir semantics.
+ 	if err := c.Delete(ctx, srcConn, isDir /* or opts.Recursive if that is intended */); err != nil {
+```
+[REF 18] path=pkg/remote/fileshare/wshfs/wshfs.go lines=117-119 cat=Code Defect note=`CopyRemote`/`CopyInternal` now return `(bool, error)` and forward the bool from `RemoteFileCopyCommand`. Please ensure the boolean’s semantics are consistent across FileShare implementations (e.g., `performed`, `overwritten`, `skipped`, etc.) and that all call sites are updated to handle/ignore it explicitly. Otherwise, this is a silent behavior/compatibility change (compile errors or logic regressions if callers previously relied on `error` only).
+[REF 19] path=pkg/wshrpc/wshremote/wshremote.go lines=489-493 cat=Code Defect note=The `srcIsDir` variable is assigned inside the `TarCopyDest` callback, which is called for each file entry in the tar stream. When copying multiple files, this variable will be overwritten multiple times, and its final value depends on the last file processed rather than accurately reflecting whether the original source was a directory. This could lead to incorrect return values when copying directories with multiple files across hosts. Consider determining `srcIsDir` before the callback (e.g., by checking the tar header count or the first entry) to ensure it reflects the actual source type.
+
+```suggestion
+		// Determine srcIsDir before processing - if numFiles will be > 1 or singleFile is false, source is a directory
+		var srcIsDir bool
+		err := tarcopy.TarCopyDest(readCtx, cancel, ioch, func(next *tar.Header, reader *tar.Reader, singleFile bool) error {
+			numFiles++
+			nextpath := filepath.Join(destPathCleaned, next.Name)
+			log.Printf("RemoteFileCopyCommand: copying %q to %q\n", next.Name, nextpath)
+			// Set srcIsDir based on first entry or overall structure
+			if numFiles == 1 {
+				srcIsDir = !singleFile
+			}
+```
+[REF 20] path=pkg/wshrpc/wshrpctypes.go lines=231-231 cat=Maintainability and Readability note=`RemoteFileCopyCommand` now returns `(bool, error)`. In an RPC interface, a bare `bool` can be easy to misinterpret (e.g., `srcIsDir` vs `copied` vs `skipped/overwrote`). Please ensure the boolean’s meaning is clearly defined and consistently used by all implementations/callers (consider a named type or a small result struct to avoid inverted/ambiguous logic at call sites).
+
+=== CANDIDATE FINDINGS (5) ===
+[FINDING 0] path=pkg/remote/fileshare/fsutil/fsutil.go lines=72-82 cat=Code Defect comment=For a directory source without a trailing slash and an existing directory destination, DetermineCopyDestPath already appends the source basename and checks that resulting path for conflicts. PrefixCopyInternal then uses a source-relative path that still includes the basename, so a copy from `parent/photos` into `backup` writes under `backup/photos/photos` instead of `backup/photos`. Strip the source directory prefix when constructing keys under the resolved destination.
+[FINDING 1] path=pkg/remote/fileshare/fileshare.go lines=131-136 cat=Code Defect comment=Cross-connection moves used to reject a directory when the caller supplied options with `Recursive: false`. The new code uses the copy result to authorize recursive deletion, but the prefix copy helpers do not enforce the recursive option. A cross-bucket S3 move can therefore copy and recursively delete a directory despite the caller explicitly disabling recursion. Restore the check before any copy or overwrite takes place.
+[FINDING 2] path=pkg/remote/fileshare/s3fs/s3fs.go lines=737-745 cat=Code Defect comment=The paginated listing can now accumulate more than 1,000 keys, but S3 accepts at most 1,000 keys per DeleteObjects request. A recursive delete or move of a larger prefix submits an oversized request and fails. Send batches of at most 1,000 keys and check each response's per-object errors so partial deletion is not reported as success.
+[FINDING 3] path=pkg/remote/fileshare/fsutil/fsutil.go lines=168-172 cat=Code Defect comment=A same-connection file copy to its own path with `Overwrite: true` now resolves to the source key itself. This branch deletes that key before PrefixCopyInternal attempts to read it, destroying the original even though the copy fails. Compare the resolved source and destination before deleting an overwrite target.
+[FINDING 4] path=pkg/remote/fileshare/fsutil/fsutil.go lines=149-157 cat=Code Defect comment=The destination stat explicitly permits `fs.ErrNotExist`, but the next branch dereferences `destInfo.IsDir` without checking whether the stat returned a FileInfo. If a backend returns `(nil, fs.ErrNotExist)`, a copy from a source without a trailing slash panics instead of handling the missing destination. Guard the directory check with `destExists`.
+
+Return ONLY the JSON object with semantic matches.

@@ -1,0 +1,666 @@
+# Pull Request Under Review
+- Repository: timescale/timescaledb
+- Language: C
+- PR Number: #7915
+- Title: (unavailable)
+- Base Commit: d0fe7370082dbc57d391d5168705909809bd880f
+- Review Commit: 7148e5c7d90c9da819a8ca77b79664fac300ca60
+
+## Unified Diff
+```diff
+diff --git a/.unreleased/pr_7915 b/.unreleased/pr_7915
+new file mode 100644
+index 0000000..2210e91
+--- /dev/null
++++ b/.unreleased/pr_7915
+@@ -0,0 +1 @@
++Implements: #7915 New option `refresh_newest_first` to CAgg refresh policy API
+diff --git a/sql/policy_api.sql b/sql/policy_api.sql
+index bfb3ed9..89eff07 100644
+--- a/sql/policy_api.sql
++++ b/sql/policy_api.sql
+@@ -90,7 +90,8 @@ CREATE OR REPLACE FUNCTION @extschema@.add_continuous_aggregate_policy(
+     timezone TEXT = NULL,
+     include_tiered_data BOOL = NULL,
+     buckets_per_batch INTEGER = NULL,
+-    max_batches_per_execution INTEGER = NULL
++    max_batches_per_execution INTEGER = NULL,
++    refresh_newest_first BOOL = true
+ )
+ RETURNS INTEGER
+ AS '@MODULE_PATHNAME@', 'ts_policy_refresh_cagg_add'
+diff --git a/sql/updates/latest-dev.sql b/sql/updates/latest-dev.sql
+index e69de29..acb0dd1 100644
+--- a/sql/updates/latest-dev.sql
++++ b/sql/updates/latest-dev.sql
+@@ -0,0 +1,30 @@
++-- New option `refresh_newest_first` for incremental cagg refresh policy
++DROP FUNCTION @extschema@.add_continuous_aggregate_policy(
++    continuous_aggregate REGCLASS,
++    start_offset "any",
++    end_offset "any",
++    schedule_interval INTERVAL,
++    if_not_exists BOOL,
++    initial_start TIMESTAMPTZ,
++    timezone TEXT,
++    include_tiered_data BOOL,
++    buckets_per_batch INTEGER,
++    max_batches_per_execution INTEGER
++);
++
++CREATE FUNCTION @extschema@.add_continuous_aggregate_policy(
++    continuous_aggregate REGCLASS,
++    start_offset "any",
++    end_offset "any",
++    schedule_interval INTERVAL,
++    if_not_exists BOOL = false,
++    initial_start TIMESTAMPTZ = NULL,
++    timezone TEXT = NULL,
++    include_tiered_data BOOL = NULL,
++    buckets_per_batch INTEGER = NULL,
++    max_batches_per_execution INTEGER = NULL,
++    refresh_newest_first BOOL = true
++)
++RETURNS INTEGER
++AS '@MODULE_PATHNAME@', 'ts_update_placeholder'
++LANGUAGE C VOLATILE;
+diff --git a/sql/updates/reverse-dev.sql b/sql/updates/reverse-dev.sql
+index e69de29..ff9da1e 100644
+--- a/sql/updates/reverse-dev.sql
++++ b/sql/updates/reverse-dev.sql
+@@ -0,0 +1,30 @@
++-- Revert new option `refresh_newest_first` from incremental cagg refresh policy
++DROP FUNCTION @extschema@.add_continuous_aggregate_policy(
++    continuous_aggregate REGCLASS,
++    start_offset "any",
++    end_offset "any",
++    schedule_interval INTERVAL,
++    if_not_exists BOOL,
++    initial_start TIMESTAMPTZ,
++    timezone TEXT,
++    include_tiered_data BOOL,
++    buckets_per_batch INTEGER,
++    max_batches_per_execution INTEGER,
++    refresh_newest_first BOOL
++);
++
++CREATE FUNCTION @extschema@.add_continuous_aggregate_policy(
++    continuous_aggregate REGCLASS,
++    start_offset "any",
++    end_offset "any",
++    schedule_interval INTERVAL,
++    if_not_exists BOOL = false,
++    initial_start TIMESTAMPTZ = NULL,
++    timezone TEXT = NULL,
++    include_tiered_data BOOL = NULL,
++    buckets_per_batch INTEGER = NULL,
++    max_batches_per_execution INTEGER = NULL
++)
++RETURNS INTEGER
++AS '@MODULE_PATHNAME@', 'ts_update_placeholder'
++LANGUAGE C VOLATILE;
+diff --git a/tsl/src/bgw_policy/continuous_aggregate_api.c b/tsl/src/bgw_policy/continuous_aggregate_api.c
+index 793c203..e2f99df 100644
+--- a/tsl/src/bgw_policy/continuous_aggregate_api.c
++++ b/tsl/src/bgw_policy/continuous_aggregate_api.c
+@@ -168,6 +168,18 @@ policy_refresh_cagg_get_max_batches_per_execution(const Jsonb *config)
+ 	return res;
+ }
+ 
++bool
++policy_refresh_cagg_get_refresh_newest_first(const Jsonb *config)
++{
++	bool found;
++	bool res = ts_jsonb_get_bool_field(config, POL_REFRESH_CONF_KEY_REFRESH_NEWEST_FIRST, &found);
++
++	if (!found)
++		res = true; /* default value */
++
++	return res;
++}
++
+ /* returns false if a policy could not be found */
+ bool
+ policy_refresh_cagg_exists(int32 materialization_id)
+diff --git a/tsl/src/bgw_policy/continuous_aggregate_api.h b/tsl/src/bgw_policy/continuous_aggregate_api.h
+index 08a9970..98524cb 100644
+--- a/tsl/src/bgw_policy/continuous_aggregate_api.h
++++ b/tsl/src/bgw_policy/continuous_aggregate_api.h
+@@ -23,6 +23,7 @@ int64 policy_refresh_cagg_get_refresh_end(const Dimension *dim, const Jsonb *con
+ bool policy_refresh_cagg_get_include_tiered_data(const Jsonb *config, bool *isnull);
+ int32 policy_refresh_cagg_get_buckets_per_batch(const Jsonb *config);
+ int32 policy_refresh_cagg_get_max_batches_per_execution(const Jsonb *config);
++bool policy_refresh_cagg_get_refresh_newest_first(const Jsonb *config);
+ bool policy_refresh_cagg_refresh_start_lt(int32 materialization_id, Oid cmp_type,
+ 										  Datum cmp_interval);
+ bool policy_refresh_cagg_exists(int32 materialization_id);
+diff --git a/tsl/src/bgw_policy/job.c b/tsl/src/bgw_policy/job.c
+index 4117a81..400b21c 100644
+--- a/tsl/src/bgw_policy/job.c
++++ b/tsl/src/bgw_policy/job.c
+@@ -392,9 +392,11 @@ policy_refresh_cagg_execute(int32 job_id, Jsonb *config)
+ 	CaggRefreshContext context = { .callctx = CAGG_REFRESH_POLICY };
+ 
+ 	/* Try to split window range into a list of ranges */
+-	List *refresh_window_list = continuous_agg_split_refresh_window(policy_data.cagg,
+-																	&policy_data.refresh_window,
+-																	policy_data.buckets_per_batch);
++	List *refresh_window_list =
++		continuous_agg_split_refresh_window(policy_data.cagg,
++											&policy_data.refresh_window,
++											policy_data.buckets_per_batch,
++											policy_data.refresh_newest_first);
+ 	if (refresh_window_list == NIL)
+ 		refresh_window_list = lappend(refresh_window_list, &policy_data.refresh_window);
+ 	else
+@@ -454,6 +456,7 @@ policy_refresh_cagg_read_and_validate_config(Jsonb *config, PolicyContinuousAggD
+ 	int32 buckets_per_batch, max_batches_per_execution;
+ 	bool start_isnull, end_isnull;
+ 	bool include_tiered_data, include_tiered_data_isnull;
++	bool refresh_newest_first;
+ 
+ 	materialization_id = policy_continuous_aggregate_get_mat_hypertable_id(config);
+ 	mat_ht = ts_hypertable_get_by_id(materialization_id);
+@@ -502,6 +505,8 @@ policy_refresh_cagg_read_and_validate_config(Jsonb *config, PolicyContinuousAggD
+ 				 errhint(
+ 					 "The max batches per execution should be greater than or equal to zero.")));
+ 
++	refresh_newest_first = policy_refresh_cagg_get_refresh_newest_first(config);
++
+ 	if (policy_data)
+ 	{
+ 		policy_data->refresh_window.type = dim_type;
+@@ -514,6 +519,7 @@ policy_refresh_cagg_read_and_validate_config(Jsonb *config, PolicyContinuousAggD
+ 		policy_data->include_tiered_data_isnull = include_tiered_data_isnull;
+ 		policy_data->buckets_per_batch = buckets_per_batch;
+ 		policy_data->max_batches_per_execution = max_batches_per_execution;
++		policy_data->refresh_newest_first = refresh_newest_first;
+ 	}
+ }
+ 
+diff --git a/tsl/src/bgw_policy/job.h b/tsl/src/bgw_policy/job.h
+index e072d15..86c8a60 100644
+--- a/tsl/src/bgw_policy/job.h
++++ b/tsl/src/bgw_policy/job.h
+@@ -40,6 +40,7 @@ typedef struct PolicyContinuousAggData
+ 	bool include_tiered_data_isnull;
+ 	int32 buckets_per_batch;
+ 	int32 max_batches_per_execution;
++	bool refresh_newest_first;
+ } PolicyContinuousAggData;
+ 
+ typedef struct PolicyCompressionData
+diff --git a/tsl/src/bgw_policy/policies_v2.h b/tsl/src/bgw_policy/policies_v2.h
+index 79ab834..73b57f9 100644
+--- a/tsl/src/bgw_policy/policies_v2.h
++++ b/tsl/src/bgw_policy/policies_v2.h
+@@ -22,6 +22,7 @@
+ #define POL_REFRESH_CONF_KEY_INCLUDE_TIERED_DATA "include_tiered_data"
+ #define POL_REFRESH_CONF_KEY_BUCKETS_PER_BATCH "buckets_per_batch"
+ #define POL_REFRESH_CONF_KEY_MAX_BATCHES_PER_EXECUTION "max_batches_per_execution"
++#define POL_REFRESH_CONF_KEY_REFRESH_NEWEST_FIRST "refresh_newest_first"
+ 
+ #define POLICY_COMPRESSION_PROC_NAME "policy_compression"
+ #define POLICY_COMPRESSION_CHECK_NAME "policy_compression_check"
+diff --git a/tsl/src/continuous_aggs/refresh.c b/tsl/src/continuous_aggs/refresh.c
+index 68d22df..e28e4e8 100644
+--- a/tsl/src/continuous_aggs/refresh.c
++++ b/tsl/src/continuous_aggs/refresh.c
+@@ -954,7 +954,7 @@ debug_refresh_window(const ContinuousAgg *cagg, const InternalTimeRange *refresh
+ 
+ List *
+ continuous_agg_split_refresh_window(ContinuousAgg *cagg, InternalTimeRange *original_refresh_window,
+-									int32 buckets_per_batch)
++									int32 buckets_per_batch, bool refresh_newest_first)
+ {
+ 	/* Do not produce batches when the number of buckets per batch is zero (disabled) */
+ 	if (buckets_per_batch == 0)
+@@ -1085,7 +1085,7 @@ continuous_agg_split_refresh_window(ContinuousAgg *cagg, InternalTimeRange *orig
+ 	 * 6. If the batch overlaps with only one of them then it's not a valid batch to be processed
+ 	 * 7. If the batch does not overlap with any of them then it's not a valid batch to be processed
+ 	 */
+-	const char *query_str = " \
++	const char *query_str_template = " \
+ 		WITH dimension_slices AS ( \
+ 			SELECT \
+ 				range_start AS start, \
+@@ -1140,7 +1140,9 @@ continuous_agg_split_refresh_window(ContinuousAgg *cagg, InternalTimeRange *orig
+ 					AND (greatest_modified_value IS NOT NULL AND greatest_modified_value != -210866803200000001) \
+ 			) \
+ 		ORDER BY \
+-			refresh_start DESC;";
++			refresh_start %s;";
++
++	const char *query_str = psprintf(query_str_template, refresh_newest_first ? "DESC" : "ASC");
+ 
+ 	/* List of InternalTimeRange elements to be returned */
+ 	List *refresh_window_list = NIL;
+diff --git a/tsl/src/continuous_aggs/refresh.h b/tsl/src/continuous_aggs/refresh.h
+index 97bdb16..c30be24 100644
+--- a/tsl/src/continuous_aggs/refresh.h
++++ b/tsl/src/continuous_aggs/refresh.h
+@@ -23,4 +23,5 @@ extern void continuous_agg_refresh_internal(const ContinuousAgg *cagg,
+ 											bool force);
+ extern List *continuous_agg_split_refresh_window(ContinuousAgg *cagg,
+ 												 InternalTimeRange *original_refresh_window,
+-												 int32 buckets_per_batch);
++												 int32 buckets_per_batch,
++												 bool refresh_newest_first);
+diff --git a/tsl/test/expected/cagg_refresh_policy_incremental.out b/tsl/test/expected/cagg_refresh_policy_incremental.out
+index b39c603..1a0a847 100644
+--- a/tsl/test/expected/cagg_refresh_policy_incremental.out
++++ b/tsl/test/expected/cagg_refresh_policy_incremental.out
+@@ -518,7 +518,8 @@ SELECT
+         start_offset => INTERVAL '15 days',
+         end_offset => NULL,
+         schedule_interval => INTERVAL '1 h',
+-        buckets_per_batch => 5
++        buckets_per_batch => 5,
++        refresh_newest_first => false
+     ) AS job_id \gset
+ SELECT
+     add_continuous_aggregate_policy(
+diff --git a/tsl/test/shared/expected/extension.out b/tsl/test/shared/expected/extension.out
+index 891aef9..76daf0c 100644
+--- a/tsl/test/shared/expected/extension.out
++++ b/tsl/test/shared/expected/extension.out
+@@ -214,7 +214,7 @@ ORDER BY pronamespace::regnamespace::text COLLATE "C", p.oid::regprocedure::text
+  ts_now_mock()
+  add_columnstore_policy(regclass,"any",boolean,interval,timestamp with time zone,text,interval,boolean)
+  add_compression_policy(regclass,"any",boolean,interval,timestamp with time zone,text,interval,boolean)
+- add_continuous_aggregate_policy(regclass,"any","any",interval,boolean,timestamp with time zone,text,boolean,integer,integer)
++ add_continuous_aggregate_policy(regclass,"any","any",interval,boolean,timestamp with time zone,text,boolean,integer,integer,boolean)
+  add_dimension(regclass,_timescaledb_internal.dimension_info,boolean)
+  add_dimension(regclass,name,integer,anyelement,regproc,boolean)
+  add_job(regproc,interval,jsonb,timestamp with time zone,boolean,regproc,boolean,text)
+diff --git a/tsl/test/sql/cagg_refresh_policy_incremental.sql b/tsl/test/sql/cagg_refresh_policy_incremental.sql
+index 11aa646..70be268 100644
+--- a/tsl/test/sql/cagg_refresh_policy_incremental.sql
++++ b/tsl/test/sql/cagg_refresh_policy_incremental.sql
+@@ -296,7 +296,8 @@ SELECT
+         start_offset => INTERVAL '15 days',
+         end_offset => NULL,
+         schedule_interval => INTERVAL '1 h',
+-        buckets_per_batch => 5
++        buckets_per_batch => 5,
++        refresh_newest_first => false
+     ) AS job_id \gset
+ 
+ SELECT
+
+```
+
+## Source excerpt: tsl/src/bgw_policy/continuous_aggregate_api.c (line 138)
+
+bool
+policy_refresh_cagg_get_include_tiered_data(const Jsonb *config, bool *isnull)
+{
+	bool found;
+	bool res = ts_jsonb_get_bool_field(config, POL_REFRESH_CONF_KEY_INCLUDE_TIERED_DATA, &found);
+
+	*isnull = !found;
+	return res;
+}
+
+int32
+policy_refresh_cagg_get_buckets_per_batch(const Jsonb *config)
+{
+	bool found;
+	int32 res = ts_jsonb_get_int32_field(config, POL_REFRESH_CONF_KEY_BUCKETS_PER_BATCH, &found);
+
+	return res;
+}
+
+int32
+policy_refresh_cagg_get_max_batches_per_execution(const Jsonb *config)
+{
+	bool found;
+	int32 res =
+		ts_jsonb_get_int32_field(config, POL_REFRESH_CONF_KEY_MAX_BATCHES_PER_EXECUTION, &found);
+
+	if (!found)
+		res = 10; /* default value */
+
+	return res;
+}
+
+bool
+policy_refresh_cagg_get_refresh_newest_first(const Jsonb *config)
+{
+	bool found;
+	bool res = ts_jsonb_get_bool_field(config, POL_REFRESH_CONF_KEY_REFRESH_NEWEST_FIRST, &found);
+
+	if (!found)
+		res = true; /* default value */
+
+	return res;
+}
+
+/* returns false if a policy could not be found */
+bool
+policy_refresh_cagg_exists(int32 materialization_id)
+{
+	Hypertable *mat_ht = ts_hypertable_get_by_id(materialization_id);
+
+	if (!mat_ht)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("configuration materialization hypertable id %d not found",
+						materialization_id)));
+
+	List *jobs = ts_bgw_job_find_by_proc_and_hypertable_id(POLICY_REFRESH_CAGG_PROC_NAME,
+														   FUNCTIONS_SCHEMA_NAME,
+														   materialization_id);
+	if (jobs == NIL)
+		return false;
+
+	/* only 1 cont. aggregate policy job allowed */
+	Assert(list_length(jobs) == 1);
+	return true;
+}
+
+/* Compare passed in interval value with refresh_start parameter
+ * of cagg policy.
+ */
+bool
+policy_refresh_cagg_refresh_start_lt(int32 materialization_id, Oid cmp_type, Datum cmp_interval)
+{
+	Hypertable *mat_ht = ts_hypertable_get_by_id(materialization_id);
+	bool ret = false;
+
+	if (!mat_ht)
+		ereport(ERROR,
+				(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+				 errmsg("configuration materialization hypertable id %d not found",
+						materialization_id)));
+
+	List *jobs = ts_bgw_job_find_by_proc_and_hypertable_id(POLICY_REFRESH_CAGG_PROC_NAME,
+														   FUNCTIONS_SCHEMA_NAME,
+														   materialization_id);
+	if (jobs == NIL)
+		return false;
+
+	/* only 1 cont. aggregate policy job allowed */
+	BgwJob *cagg_job = linitial(jobs);
+	Jsonb *cagg_config = cagg_job->fd.config;
+
+	const Dimension *open_dim = get_open_dimension_for_hypertable(mat_ht, true);
+	Oid dim_type = ts_dimension_get_partition_type(open_dim);
+	if (IS_INTEGER_TYPE(dim_type))
+	{
+		bool found;
+		Assert(IS_INTEGER_TYPE(cmp_type));
+		int64 cmpval = ts_interval_value_to_internal(cmp_interval, cmp_type);
+		int64 refresh_start =
+			ts_jsonb_get_int64_field(cagg_config, POL_REFRESH_CONF_KEY_START_OFFSET, &found);
+		if (!found) /*this is a null value */
+			return false;
+		ret = (refresh_start < cmpval);
+	}
+	else
+	{
+		Assert(cmp_type == INTERVALOID);
+		Interval *refresh_start =
+			ts_jsonb_get_interval_field(cagg_config, POL_REFRESH_CONF_KEY_START_OFFSET);
+		if (refresh_start == NULL) /* NULL refresh_start */
+			return false;
+		Datum res =
+			DirectFunctionCall2(interval_lt, IntervalPGetDatum(refresh_start), cmp_interval);
+		ret = DatumGetBool(res);
+	}
+	return ret;
+}
+
+Datum
+policy_refresh_cagg_proc(PG_FUNCTION_ARGS)
+{
+	if (PG_NARGS() != 2 || PG_ARGISNULL(0) || PG_ARGISNULL(1))
+		PG_RETURN_VOID();
+
+	ts_feature_flag_check(FEATURE_POLICY);
+	TS_PREVENT_FUNC_IF_READ_ONLY();
+	policy_refresh_cagg_execute(PG_GETARG_INT32(0), PG_GETARG_JSONB_P(1));
+
+	PG_RETURN_VOID();
+}
+
+Datum
+policy_refresh_cagg_check(PG_FUNCTION_ARGS)
+{
+	if (PG_ARGISNULL(0))
+	{
+		ereport(ERROR, (errcode(ERRCODE_INTERNAL_ERROR), errmsg("config must not be NULL")));
+	}
+
+	policy_refresh_cagg_read_and_validate_config(PG_GETARG_JSONB_P(0), NULL);
+
+	PG_RETURN_VOID();
+}
+
+static void
+json_add_dim_interval_value(JsonbParseState *parse_state, const char *json_label, Oid dim_type,
+							Datum value)
+{
+	switch (dim_type)
+	{
+		case INTERVALOID:
+			ts_jsonb_add_interval(parse_state, json_label, DatumGetIntervalP(value));
+			break;
+		case INT2OID:
+			ts_jsonb_add_int64(parse_state, json_label, DatumGetInt16(value));
+			break;
+		case INT4OID:
+			ts_jsonb_add_int64(parse_state, json_label, DatumGetInt32(value));
+			break;
+		case INT8OID:
+			ts_jsonb_add_int64(parse_state, json_label, DatumGetInt64(value));
+			break;
+		default:
+			ereport(ERROR,
+					(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+					 errmsg("unsupported interval argument type, expected type : %s",
+							format_type_be(dim_type))));
+	}
+}
+
+static Datum
+convert_interval_arg(Oid dim_type, Datum interval, Oid *interval_type, const char *str_msg)
+{
+	Oid convert_to = dim_type;
+	Datum converted;
+
+	if (IS_TIMESTAMP_TYPE(dim_type))
+		convert_to = INTERVALOID;
+
+	if (*interval_type != convert_to)
+	{
+		if (!can_coerce_type(1, interval_type, &convert_to, COERCION_IMPLICIT))
+		{
+			if (IS_INTEGER_TYPE(dim_type))
+				ereport(ERROR,
+						(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+						 errmsg("invalid parameter value for %s", str_msg),
+						 errhint("Use time interval of type %s with the continuous aggregate.",
+								 format_type_be(dim_type))));
+			else if (IS_TIMESTAMP_TYPE(dim_type))
+				ereport(ERROR,
+						(errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+						 errmsg("invalid parameter value for %s", str_msg),
+						 errhint("Use time interval with a continuous aggregate using "
+								 "timestamp-based time "
+								 "bucket.")));
+		}
+	}
+
+	converted = ts_time_datum_convert_arg(interval, interval_type, convert_to);
+
+	/* For integer types, first convert all types to int64 to get on a common
+	 * type. Then check valid time ranges against the partition/dimension
+	 * type */
+	switch (*interval_type)
+	{
+		case INT2OID:
+			converted = Int64GetDatum((int64) DatumGetInt16(converted));
+			break;
+		case INT4OID:
+			converted = Int64GetDatum((int64) DatumGetInt32(converted));
+			break;
+		case INT8OID:
+			break;
+		case INTERVALOID:
+			/* For timestamp types, we only support Interval,
+## Source excerpt: src/bgw/job.h (line 1)
+/*
+ * This file and its contents are licensed under the Apache License 2.0.
+ * Please see the included NOTICE for copyright information and
+ * LICENSE-APACHE for a copy of the license.
+ */
+#pragma once
+
+#include <postgres.h>
+#include <postmaster/bgworker.h>
+#include <storage/lock.h>
+
+#include "export.h"
+#include "ts_catalog/catalog.h"
+
+#define TELEMETRY_INITIAL_NUM_RUNS 12
+#define SCHEDULER_APPNAME "TimescaleDB Background Worker Scheduler"
+
+/*
+ * This is copied from mem_guard and have to be the same as the type in
+ * mem_guard.
+ *
+ * These are intended as an interim solution and will be removed once we have
+ * a stable plugin ABI for TimescaleDB.
+ */
+
+#define MG_CALLBACKS_VERSION 1
+#define MG_CALLBACKS_VAR_NAME "mg_callbacks"
+
+typedef void (*mg_toggle_allocation_blocking)(bool enable);
+typedef size_t (*mg_get_allocated_memory)();
+typedef size_t (*mg_get_total_allocated_memory)();
+typedef bool (*mg_enabled)();
+
+typedef struct MGCallbacks
+{
+	int64 version_num;
+	mg_toggle_allocation_blocking toggle_allocation_blocking;
+	mg_get_allocated_memory get_allocated_memory;
+	mg_get_total_allocated_memory get_total_allocated_memory;
+	mg_enabled enabled;
+} MGCallbacks;
+
+typedef struct BgwJobHistory
+{
+	int64 id;
+	TimestampTz execution_start;
+} BgwJobHistory;
+
+typedef struct BgwJob
+{
+	FormData_bgw_job fd;
+	BgwJobHistory job_history;
+} BgwJob;
+
+/* Positive result numbers reserved for success */
+typedef enum JobResult
+{
+	JOB_FAILURE_TO_START = -1,
+	JOB_FAILURE_IN_EXECUTION = 0,
+	JOB_SUCCESS = 1,
+} JobResult;
+
+typedef bool job_main_func(void);
+typedef bool (*scheduler_test_hook_type)(BgwJob *job);
+
+extern BackgroundWorkerHandle *ts_bgw_job_start(BgwJob *job, Oid user_oid);
+
+extern List *ts_bgw_job_get_all(size_t alloc_size, MemoryContext mctx);
+extern List *ts_bgw_job_get_scheduled(size_t alloc_size, MemoryContext mctx);
+
+extern TSDLLEXPORT List *ts_bgw_job_find_by_hypertable_id(int32 hypertable_id);
+extern TSDLLEXPORT List *ts_bgw_job_find_by_proc_and_hypertable_id(const char *proc_name,
+																   const char *proc_schema,
+																   int32 hypertable_id);
+
+extern bool ts_bgw_job_get_share_lock(int32 bgw_job_id, MemoryContext mctx);
+TSDLLEXPORT bool ts_lock_job_id(int32 job_id, LOCKMODE mode, bool session_lock, LOCKTAG *tag,
+								bool block);
+TSDLLEXPORT BgwJob *ts_bgw_job_find(int job_id, MemoryContext mctx, bool fail_if_not_found);
+
+extern bool ts_bgw_job_has_timeout(BgwJob *job);
+extern TimestampTz ts_bgw_job_timeout_at(BgwJob *job, TimestampTz start_time);
+
+extern TSDLLEXPORT bool ts_bgw_job_delete_by_id(int32 job_id);
+extern TSDLLEXPORT bool ts_bgw_job_update_by_id(int32 job_id, BgwJob *job);
+extern TSDLLEXPORT int32 ts_bgw_job_insert_relation(
+	Name application_name, Interval *schedule_interval, Interval *max_runtime, int32 max_retries,
+	Interval *retry_period, Name proc_schema, Name proc_name, Name check_schema, Name check_name,
+	Oid owner, bool scheduled, bool fixed_schedule, int32 hypertable_id, Jsonb *config,
+	TimestampTz initial_start, const char *timezone);
+extern TSDLLEXPORT void ts_bgw_job_permission_check(BgwJob *job, const char *cmd);
+
+extern TSDLLEXPORT void ts_bgw_job_validate_job_owner(Oid owner);
+
+extern JobResult ts_bgw_job_execute(BgwJob *job);
+extern TSDLLEXPORT void ts_bgw_job_run_config_check(Oid check, int32 job_id, Jsonb *config);
+
+extern TSDLLEXPORT Datum ts_bgw_job_entrypoint(PG_FUNCTION_ARGS);
+extern void ts_bgw_job_set_scheduler_test_hook(scheduler_test_hook_type hook);
+extern void ts_bgw_job_set_job_entrypoint_function_name(char *func_name);
+extern TSDLLEXPORT bool ts_bgw_job_run_and_set_next_start(BgwJob *job, job_main_func func,
+														  int64 initial_runs,
+														  Interval *next_interval, bool atomic,
+														  bool mark);
+extern TSDLLEXPORT void ts_bgw_job_validate_schedule_interval(Interval *schedule_interval);
+extern TSDLLEXPORT char *ts_bgw_job_validate_timezone(Datum timezone);
+
+extern TSDLLEXPORT bool ts_is_telemetry_job(BgwJob *job);
+ScanTupleResult ts_bgw_job_change_owner(TupleInfo *ti, void *data);
+
+extern TSDLLEXPORT Oid ts_bgw_job_get_funcid(BgwJob *job);
+extern TSDLLEXPORT const char *ts_bgw_job_function_call_string(BgwJob *job);
+
+extern TSDLLEXPORT MGCallbacks *ts_get_mem_guard_callbacks(void);
+
+## Source excerpt: src/bgw/job_stat.h (line 1)
+/*
+ * This file and its contents are licensed under the Apache License 2.0.
+ * Please see the included NOTICE for copyright information and
+ * LICENSE-APACHE for a copy of the license.
+ */
+#pragma once
+
+#include "job.h"
+#include "ts_catalog/catalog.h"
+
+#define JOB_STAT_FLAGS_DEFAULT 0
+#define LAST_CRASH_REPORTED 1
+
+typedef struct BgwJobStat
+{
+	FormData_bgw_job_stat fd;
+} BgwJobStat;
+
+extern TSDLLEXPORT BgwJobStat *ts_bgw_job_stat_find(int job_id);
+extern void ts_bgw_job_stat_delete(int job_id);
+extern TSDLLEXPORT void ts_bgw_job_stat_mark_start(BgwJob *job);
+extern void ts_bgw_job_stat_mark_end(BgwJob *job, JobResult result, Jsonb *edata);
+extern bool ts_bgw_job_stat_end_was_marked(BgwJobStat *jobstat);
+
+extern TSDLLEXPORT void ts_bgw_job_stat_set_next_start(int32 job_id, TimestampTz next_start);
+extern TSDLLEXPORT bool ts_bgw_job_stat_update_next_start(int32 job_id, TimestampTz next_start,
+														  bool allow_unset);
+
+extern TSDLLEXPORT void ts_bgw_job_stat_upsert_next_start(int32 bgw_job_id, TimestampTz next_start);
+
+extern bool ts_bgw_job_stat_should_execute(BgwJobStat *jobstat, BgwJob *job);
+
+extern TimestampTz ts_bgw_job_stat_next_start(BgwJobStat *jobstat, BgwJob *job,
+											  int32 consecutive_failed_launches);
+extern TSDLLEXPORT void ts_bgw_job_stat_mark_crash_reported(BgwJob *job, JobResult result);
+
+extern TSDLLEXPORT TimestampTz ts_get_next_scheduled_execution_slot(BgwJob *job,
+																	TimestampTz finish_time);

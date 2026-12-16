@@ -1,0 +1,806 @@
+# Pull Request Under Review
+- Repository: elastic/elasticsearch
+- Language: Java
+- PR Number: #133365
+- Title: (unavailable)
+- Base Commit: 0a5a74c5e9dad3d62a8486e52422be2ae1295e03
+- Review Commit: 5e604e492648a95f7adef067aeb2b9fc2ca4a206
+
+## Unified Diff
+```diff
+diff --git a/modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java b/modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
+index eb3372e9b..f6e5f17cc 100644
+--- a/modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
++++ b/modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java
+@@ -377,7 +377,7 @@ public class ScaledFloatFieldMapper extends FieldMapper {
+                 return BlockLoader.CONSTANT_NULLS;
+             }
+             if (hasDocValues() && (blContext.fieldExtractPreference() != FieldExtractPreference.STORED || isSyntheticSource)) {
+-                return new BlockDocValuesReader.DoublesBlockLoader(name(), l -> l / scalingFactor);
++                return new BlockDocValuesReader.DoublesBlockLoader(name(), new BlockDocValuesReader.LongToScaledFloat(scalingFactor));
+             }
+             // Multi fields don't have fallback synthetic source.
+             if (isSyntheticSource && blContext.parentField(name()) == null) {
+diff --git a/server/src/main/java/org/elasticsearch/index/codec/tsdb/es819/ES819TSDBDocValuesProducer.java b/server/src/main/java/org/elasticsearch/index/codec/tsdb/es819/ES819TSDBDocValuesProducer.java
+index 3ddeca1cd..c58c91228 100644
+--- a/server/src/main/java/org/elasticsearch/index/codec/tsdb/es819/ES819TSDBDocValuesProducer.java
++++ b/server/src/main/java/org/elasticsearch/index/codec/tsdb/es819/ES819TSDBDocValuesProducer.java
+@@ -45,6 +45,7 @@ import org.apache.lucene.util.packed.DirectMonotonicReader;
+ import org.apache.lucene.util.packed.PackedInts;
+ import org.elasticsearch.core.IOUtils;
+ import org.elasticsearch.index.codec.tsdb.TSDBDocValuesEncoder;
++import org.elasticsearch.index.mapper.BlockDocValuesReader;
+ import org.elasticsearch.index.mapper.BlockLoader;
+ 
+ import java.io.IOException;
+@@ -515,7 +516,7 @@ final class ES819TSDBDocValuesProducer extends DocValuesProducer {
+         }
+     }
+ 
+-    abstract static class BaseSparseNumericValues extends NumericDocValues {
++    abstract static class BaseSparseNumericValues extends NumericDocValues implements BlockDocValuesReader.OptionalSingletonDoubles {
+         protected final IndexedDISI disi;
+ 
+         BaseSparseNumericValues(IndexedDISI disi) {
+@@ -546,6 +547,17 @@ final class ES819TSDBDocValuesProducer extends DocValuesProducer {
+         public final long cost() {
+             return disi.cost();
+         }
++
++        @Override
++        public BlockLoader.Block tryReadDoubles(
++            BlockLoader.BlockFactory factory,
++            BlockLoader.Docs docs,
++            int offset,
++            BlockDocValuesReader.ToDouble toDouble,
++            boolean nullsFiltered
++        ) throws IOException {
++            return null;
++        }
+     }
+ 
+     abstract static class BaseSortedSetDocValues extends SortedSetDocValues {
+@@ -1456,6 +1468,7 @@ final class ES819TSDBDocValuesProducer extends DocValuesProducer {
+             );
+             return new BaseSparseNumericValues(disi) {
+                 private final TSDBDocValuesEncoder decoder = new TSDBDocValuesEncoder(ES819TSDBDocValuesFormat.NUMERIC_BLOCK_SIZE);
++                private IndexedDISI jumpDISI;
+                 private long currentBlockIndex = -1;
+                 private final long[] currentBlock = new long[ES819TSDBDocValuesFormat.NUMERIC_BLOCK_SIZE];
+ 
+@@ -1479,6 +1492,69 @@ final class ES819TSDBDocValuesProducer extends DocValuesProducer {
+                     }
+                     return currentBlock[blockInIndex];
+                 }
++
++                @Override
++                public BlockLoader.Block tryReadDoubles(
++                    BlockLoader.BlockFactory factory,
++                    BlockLoader.Docs docs,
++                    int offset,
++                    BlockDocValuesReader.ToDouble toDouble,
++                    boolean nullsFiltered
++                ) throws IOException {
++                    if (nullsFiltered == false) {
++                        return null;
++                    }
++                    final int firstDoc = docs.get(offset);
++                    if (disi.advanceExact(firstDoc) == false) {
++                        assert false : "nullsFiltered is true, but doc [" + firstDoc + "] has no value";
++                        throw new IllegalStateException("nullsFiltered is true, but doc [" + firstDoc + "] has no value");
++                    }
++                    if (jumpDISI == null) {
++                        jumpDISI = new IndexedDISI(
++                            data,
++                            entry.docsWithFieldOffset,
++                            entry.docsWithFieldLength,
++                            entry.jumpTableEntryCount,
++                            entry.denseRankPower,
++                            entry.numValues
++                        );
++                    }
++                    final int lastDoc = docs.get(docs.count() - 1);
++                    if (jumpDISI.advanceExact(lastDoc) == false) {
++                        assert false : "nullsFiltered is true, but doc [" + lastDoc + "] has no value";
++                        throw new IllegalStateException("nullsFiltered is true, but doc [" + lastDoc + "] has no value");
++                    }
++                    // Assumes docIds are unique - if the number of value indices between the first
++                    // and last doc equals the doc count, all values can be read and converted in bulk
++                    // TODO: Pass docCount attr for enrich and lookup.
++                    final int firstIndex = disi.index();
++                    final int lastIndex = jumpDISI.index();
++                    final int valueCount = lastIndex - firstIndex + 1;
++                    // TODO: encode this via docCount
++                    if (valueCount == docs.count()) {
++                        final double[] values = new double[valueCount];
++                        int i = 0;
++                        while (i < valueCount) {
++                            final int index = firstIndex + i;
++                            final int blockIndex = index >>> ES819TSDBDocValuesFormat.NUMERIC_BLOCK_SHIFT;
++                            final int blockStartIndex = index & ES819TSDBDocValuesFormat.NUMERIC_BLOCK_MASK;
++                            if (blockIndex != currentBlockIndex) {
++                                assert blockIndex > currentBlockIndex : blockIndex + "<=" + currentBlockIndex;
++                                if (currentBlockIndex + 1 != blockIndex) {
++                                    valuesData.seek(indexReader.get(blockIndex));
++                                }
++                                currentBlockIndex = blockIndex;
++                                decoder.decode(valuesData, currentBlock);
++                            }
++                            // bulk convert from the
++                            final int count = Math.min(ES819TSDBDocValuesFormat.NUMERIC_BLOCK_SIZE - blockStartIndex, valueCount - i);
++                            toDouble.convert(currentBlock, blockStartIndex, values, i, count);
++                            i += count;
++                        }
++                        return factory.doubles(values, docs.count());
++                    }
++                    return null;
++                }
+             };
+         }
+     }
+diff --git a/server/src/main/java/org/elasticsearch/index/mapper/BlockDocValuesReader.java b/server/src/main/java/org/elasticsearch/index/mapper/BlockDocValuesReader.java
+index 281087f70..8ab6fe9c4 100644
+--- a/server/src/main/java/org/elasticsearch/index/mapper/BlockDocValuesReader.java
++++ b/server/src/main/java/org/elasticsearch/index/mapper/BlockDocValuesReader.java
+@@ -19,8 +19,11 @@ import org.apache.lucene.index.NumericDocValues;
+ import org.apache.lucene.index.SortedDocValues;
+ import org.apache.lucene.index.SortedNumericDocValues;
+ import org.apache.lucene.index.SortedSetDocValues;
++import org.apache.lucene.sandbox.document.HalfFloatPoint;
+ import org.apache.lucene.util.BytesRef;
++import org.apache.lucene.util.NumericUtils;
+ import org.elasticsearch.common.io.stream.ByteArrayStreamInput;
++import org.elasticsearch.core.Nullable;
+ import org.elasticsearch.index.IndexVersion;
+ import org.elasticsearch.index.mapper.BlockLoader.BlockFactory;
+ import org.elasticsearch.index.mapper.BlockLoader.BooleanBuilder;
+@@ -143,6 +146,7 @@ public abstract class BlockDocValuesReader implements BlockLoader.AllReader {
+                     if (numericDocValues.advanceExact(doc)) {
+                         builder.appendLong(numericDocValues.longValue());
+                     } else {
++                        assert nullsFiltered == false : "nullFiltered is true, but doc [" + doc + "] has no value";
+                         builder.appendNull();
+                     }
+                 }
+@@ -348,11 +352,133 @@ public abstract class BlockDocValuesReader implements BlockLoader.AllReader {
+ 
+     /**
+      * Convert from the stored {@link long} into the {@link double} to load.
+-     * Sadly, this will go megamorphic pretty quickly and slow us down,
+-     * but it gets the job done for now.
+      */
+-    public interface ToDouble {
++    public sealed interface ToDouble {
+         double convert(long v);
++
++        void convert(long[] src, int srcOffset, double[] dst, int dstOff, int count);
++
++        BlockLoader.Block readThenConvert(BlockFactory factory, NumericDocValues dv, Docs docs, int offset) throws IOException;
++
++        ToDouble SORTABLE_SHORT_TO_HALF_FLOAT = new SortableShortToHalfFloat();
++        ToDouble SORTABLE_INT_TO_FLOAT = new SortableIntToFloat();
++        ToDouble SORTABLE_LONG_TO_DOUBLE = new SortableLongToDouble();
++    }
++
++    private static final class SortableShortToHalfFloat implements ToDouble {
++        @Override
++        public double convert(long v) {
++            return HalfFloatPoint.sortableShortToHalfFloat((short) v);
++        }
++
++        @Override
++        public void convert(long[] src, int srcOffset, double[] dst, int dstOff, int count) {
++            for (int i = 0; i < count; i++) {
++                dst[dstOff + i] = HalfFloatPoint.sortableShortToHalfFloat((short) src[srcOffset + i]);
++            }
++        }
++
++        @Override
++        public BlockLoader.Block readThenConvert(BlockFactory factory, NumericDocValues dv, Docs docs, int offset) throws IOException {
++            try (BlockLoader.DoubleBuilder builder = factory.doublesFromDocValues(docs.count() - offset)) {
++                for (int i = offset; i < docs.count(); i++) {
++                    int doc = docs.get(i);
++                    if (dv.advanceExact(doc)) {
++                        builder.appendDouble(HalfFloatPoint.sortableShortToHalfFloat((short) dv.longValue()));
++                    } else {
++                        builder.appendNull();
++                    }
++                }
++                return builder.build();
++            }
++        }
++    }
++
++    private static final class SortableIntToFloat implements BlockDocValuesReader.ToDouble {
++        @Override
++        public double convert(long v) {
++            return NumericUtils.sortableIntToFloat((int) v);
++        }
++
++        @Override
++        public void convert(long[] src, int srcOffset, double[] dst, int dstOff, int count) {
++            for (int i = 0; i < count; i++) {
++                dst[dstOff + i] = NumericUtils.sortableIntToFloat((int) src[srcOffset + i]);
++            }
++        }
++
++        @Override
++        public BlockLoader.Block readThenConvert(BlockFactory factory, NumericDocValues dv, Docs docs, int offset) throws IOException {
++            try (BlockLoader.DoubleBuilder builder = factory.doublesFromDocValues(docs.count() - offset)) {
++                for (int i = offset; i < docs.count(); i++) {
++                    int doc = docs.get(i);
++                    if (dv.advanceExact(doc)) {
++                        builder.appendDouble(NumericUtils.sortableIntToFloat((int) dv.longValue()));
++                    } else {
++                        builder.appendNull();
++                    }
++                }
++                return builder.build();
++            }
++        }
++    }
++
++    private static final class SortableLongToDouble implements BlockDocValuesReader.ToDouble {
++        @Override
++        public double convert(long v) {
++            return NumericUtils.sortableLongToDouble(v);
++        }
++
++        @Override
++        public void convert(long[] src, int srcOffset, double[] dst, int dstOff, int count) {
++            for (int i = 0; i < count; i++) {
++                dst[dstOff + i] = NumericUtils.sortableLongToDouble(src[srcOffset + i]);
++            }
++        }
++
++        @Override
++        public BlockLoader.Block readThenConvert(BlockFactory factory, NumericDocValues dv, Docs docs, int offset) throws IOException {
++            try (BlockLoader.DoubleBuilder builder = factory.doublesFromDocValues(docs.count() - offset)) {
++                for (int i = offset; i < docs.count(); i++) {
++                    int doc = docs.get(i);
++                    if (dv.advanceExact(doc)) {
++                        builder.appendDouble(NumericUtils.sortableLongToDouble(dv.longValue()));
++                    } else {
++                        builder.appendNull();
++                    }
++                }
++                return builder.build();
++            }
++        }
++    }
++
++    public record LongToScaledFloat(double scalingFactor) implements ToDouble {
++        @Override
++        public double convert(long v) {
++            return v / scalingFactor;
++        }
++
++        @Override
++        public void convert(long[] src, int srcOffset, double[] dst, int dstOff, int count) {
++            for (int i = 0; i < count; i++) {
++                dst[dstOff + i] = src[srcOffset + i] / scalingFactor;
++            }
++        }
++
++        @Override
++        public BlockLoader.Block readThenConvert(BlockFactory factory, NumericDocValues dv, Docs docs, int offset) throws IOException {
++            try (BlockLoader.DoubleBuilder builder = factory.doublesFromDocValues(docs.count() - offset)) {
++                for (int i = offset; i < docs.count(); i++) {
++                    int doc = docs.get(i);
++                    if (dv.advanceExact(doc)) {
++                        builder.appendDouble(dv.longValue() / scalingFactor);
++                    } else {
++                        builder.appendNull();
++                    }
++                }
++                return builder.build();
++            }
++        }
+     }
+ 
+     public static class DoublesBlockLoader extends DocValuesBlockLoader {
+@@ -387,6 +513,21 @@ public abstract class BlockDocValuesReader implements BlockLoader.AllReader {
+         }
+     }
+ 
++    public interface OptionalSingletonDoubles {
++        /**
++         * Attempts to read the values of all documents in {@code docs} and convert them to doubles.
++         * Returns {@code null} if unable to load the values.
++         */
++        @Nullable
++        BlockLoader.Block tryReadDoubles(
++            BlockFactory factory,
++            Docs docs,
++            int offset,
++            BlockDocValuesReader.ToDouble toDouble,
++            boolean nullsFiltered
++        ) throws IOException;
++    }
++
+     private static class SingletonDoubles extends BlockDocValuesReader {
+         private final NumericDocValues docValues;
+         private final ToDouble toDouble;
+@@ -398,17 +539,13 @@ public abstract class BlockDocValuesReader implements BlockLoader.AllReader {
+ 
+         @Override
+         public BlockLoader.Block read(BlockFactory factory, Docs docs, int offset, boolean nullsFiltered) throws IOException {
+-            try (BlockLoader.DoubleBuilder builder = factory.doublesFromDocValues(docs.count() - offset)) {
+-                for (int i = offset; i < docs.count(); i++) {
+-                    int doc = docs.get(i);
+-                    if (docValues.advanceExact(doc)) {
+-                        builder.appendDouble(toDouble.convert(docValues.longValue()));
+-                    } else {
+-                        builder.appendNull();
+-                    }
++            if (docValues instanceof OptionalSingletonDoubles direct) {
++                BlockLoader.Block block = direct.tryReadDoubles(factory, docs, offset, toDouble, nullsFiltered);
++                if (block != null) {
++                    return block;
+                 }
+-                return builder.build();
+             }
++            return toDouble.readThenConvert(factory, docValues, docs, offset);
+         }
+ 
+         @Override
+diff --git a/server/src/main/java/org/elasticsearch/index/mapper/BlockLoader.java b/server/src/main/java/org/elasticsearch/index/mapper/BlockLoader.java
+index f7f272085..1be7d7595 100644
+--- a/server/src/main/java/org/elasticsearch/index/mapper/BlockLoader.java
++++ b/server/src/main/java/org/elasticsearch/index/mapper/BlockLoader.java
+@@ -397,6 +397,11 @@ public interface BlockLoader {
+          */
+         DoubleBuilder doubles(int expectedCount);
+ 
++        /**
++         * Creates a block from an array of doubles
++         */
++        Block doubles(double[] values, int expectedCount);
++
+         /**
+          * Build a builder to load dense vectors without any loading constraints.
+          */
+diff --git a/server/src/main/java/org/elasticsearch/index/mapper/NumberFieldMapper.java b/server/src/main/java/org/elasticsearch/index/mapper/NumberFieldMapper.java
+index fe3dac965..5d7b4fec4 100644
+--- a/server/src/main/java/org/elasticsearch/index/mapper/NumberFieldMapper.java
++++ b/server/src/main/java/org/elasticsearch/index/mapper/NumberFieldMapper.java
+@@ -483,7 +483,7 @@ public class NumberFieldMapper extends FieldMapper {
+ 
+             @Override
+             BlockLoader blockLoaderFromDocValues(String fieldName) {
+-                return new BlockDocValuesReader.DoublesBlockLoader(fieldName, l -> HalfFloatPoint.sortableShortToHalfFloat((short) l));
++                return new BlockDocValuesReader.DoublesBlockLoader(fieldName, BlockDocValuesReader.ToDouble.SORTABLE_SHORT_TO_HALF_FLOAT);
+             }
+ 
+             @Override
+@@ -677,7 +677,7 @@ public class NumberFieldMapper extends FieldMapper {
+ 
+             @Override
+             BlockLoader blockLoaderFromDocValues(String fieldName) {
+-                return new BlockDocValuesReader.DoublesBlockLoader(fieldName, l -> NumericUtils.sortableIntToFloat((int) l));
++                return new BlockDocValuesReader.DoublesBlockLoader(fieldName, BlockDocValuesReader.ToDouble.SORTABLE_INT_TO_FLOAT);
+             }
+ 
+             @Override
+@@ -837,7 +837,7 @@ public class NumberFieldMapper extends FieldMapper {
+ 
+             @Override
+             BlockLoader blockLoaderFromDocValues(String fieldName) {
+-                return new BlockDocValuesReader.DoublesBlockLoader(fieldName, NumericUtils::sortableLongToDouble);
++                return new BlockDocValuesReader.DoublesBlockLoader(fieldName, BlockDocValuesReader.ToDouble.SORTABLE_LONG_TO_DOUBLE);
+             }
+ 
+             @Override
+diff --git a/test/framework/src/main/java/org/elasticsearch/index/mapper/TestBlock.java b/test/framework/src/main/java/org/elasticsearch/index/mapper/TestBlock.java
+index 09d7a4147..e79c7ca1c 100644
+--- a/test/framework/src/main/java/org/elasticsearch/index/mapper/TestBlock.java
++++ b/test/framework/src/main/java/org/elasticsearch/index/mapper/TestBlock.java
+@@ -120,6 +120,16 @@ public class TestBlock implements BlockLoader.Block {
+                 return new DoublesBuilder();
+             }
+ 
++            @Override
++            public BlockLoader.Block doubles(double[] values, int expectedCount) {
++                try (BlockLoader.DoubleBuilder builder = doubles(expectedCount)) {
++                    for (double value : values) {
++                        builder.appendDouble(value);
++                    }
++                    return builder.build();
++                }
++            }
++
+             @Override
+             public BlockLoader.FloatBuilder denseVectors(int expectedCount, int dimensions) {
+                 class FloatsBuilder extends TestBlock.Builder implements BlockLoader.FloatBuilder {
+diff --git a/x-pack/plugin/esql/compute/src/main/java/org/elasticsearch/compute/lucene/read/DelegatingBlockLoaderFactory.java b/x-pack/plugin/esql/compute/src/main/java/org/elasticsearch/compute/lucene/read/DelegatingBlockLoaderFactory.java
+index b23114292..f3dca7adf 100644
+--- a/x-pack/plugin/esql/compute/src/main/java/org/elasticsearch/compute/lucene/read/DelegatingBlockLoaderFactory.java
++++ b/x-pack/plugin/esql/compute/src/main/java/org/elasticsearch/compute/lucene/read/DelegatingBlockLoaderFactory.java
+@@ -78,6 +78,11 @@ public abstract class DelegatingBlockLoaderFactory implements BlockLoader.BlockF
+         return factory.newDoubleBlockBuilder(expectedCount);
+     }
+ 
++    @Override
++    public BlockLoader.Block doubles(double[] values, int expectedCount) {
++        return factory.newDoubleArrayVector(values, expectedCount).asBlock();
++    }
++
+     @Override
+     public BlockLoader.FloatBuilder denseVectors(int expectedVectorsCount, int dimensions) {
+         return factory.newFloatBlockBuilder(expectedVectorsCount * dimensions);
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `modules/mapper-extras/src/main/java/org/elasticsearch/index/mapper/extras/ScaledFloatFieldMapper.java` (at 5e604e492648)
+```
+    1 | /*
+    2 |  * Copyright Elasticsearch B.V. and/or licensed to Elasticsearch B.V. under one
+    3 |  * or more contributor license agreements. Licensed under the "Elastic License
+    4 |  * 2.0", the "GNU Affero General Public License v3.0 only", and the "Server Side
+    5 |  * Public License v 1"; you may not use this file except in compliance with, at
+    6 |  * your election, the "Elastic License 2.0", the "GNU Affero General Public
+    7 |  * License v3.0 only", or the "Server Side Public License, v 1".
+    8 |  */
+    9 | 
+   10 | package org.elasticsearch.index.mapper.extras;
+   11 | 
+   12 | import org.apache.lucene.index.DocValues;
+   13 | import org.apache.lucene.index.LeafReaderContext;
+   14 | import org.apache.lucene.index.NumericDocValues;
+   15 | import org.apache.lucene.index.SortedNumericDocValues;
+   16 | import org.apache.lucene.search.Query;
+   17 | import org.elasticsearch.common.Explicit;
+   18 | import org.elasticsearch.common.settings.Setting;
+   19 | import org.elasticsearch.common.settings.Settings;
+   20 | import org.elasticsearch.common.xcontent.support.XContentMapValues;
+   21 | import org.elasticsearch.index.IndexMode;
+   22 | import org.elasticsearch.index.IndexVersion;
+   23 | import org.elasticsearch.index.IndexVersions;
+   24 | import org.elasticsearch.index.fielddata.FieldData;
+   25 | import org.elasticsearch.index.fielddata.FieldDataContext;
+   26 | import org.elasticsearch.index.fielddata.IndexFieldData;
+   27 | import org.elasticsearch.index.fielddata.IndexNumericFieldData;
+   28 | import org.elasticsearch.index.fielddata.LeafNumericFieldData;
+   29 | import org.elasticsearch.index.fielddata.NumericDoubleValues;
+   30 | import org.elasticsearch.index.fielddata.SortedNumericDoubleValues;
+   31 | import org.elasticsearch.index.fielddata.SourceValueFetcherSortedDoubleIndexFieldData;
+   32 | import org.elasticsearch.index.fielddata.plain.LeafDoubleFieldData;
+   33 | import org.elasticsearch.index.fielddata.plain.SortedNumericIndexFieldData;
+   34 | import org.elasticsearch.index.mapper.BlockDocValuesReader;
+   35 | import org.elasticsearch.index.mapper.BlockLoader;
+   36 | import org.elasticsearch.index.mapper.BlockSourceReader;
+   37 | import org.elasticsearch.index.mapper.CompositeSyntheticFieldLoader;
+   38 | import org.elasticsearch.index.mapper.DocumentParserContext;
+   39 | import org.elasticsearch.index.mapper.FallbackSyntheticSourceBlockLoader;
+   40 | import org.elasticsearch.index.mapper.FieldMapper;
+   41 | import org.elasticsearch.index.mapper.IgnoreMalformedStoredValues;
+   42 | import org.elasticsearch.index.mapper.IgnoredSourceFieldMapper;
+   43 | import org.elasticsearch.index.mapper.MapperBuilderContext;
+   44 | import org.elasticsearch.index.mapper.NumberFieldMapper;
+   45 | import org.elasticsearch.index.mapper.SimpleMappedFieldType;
+   46 | import org.elasticsearch.index.mapper.SortedNumericDocValuesSyntheticFieldLoader;
+   47 | import org.elasticsearch.index.mapper.SortedNumericWithOffsetsDocValuesSyntheticFieldLoaderLayer;
+   48 | import org.elasticsearch.index.mapper.SourceLoader;
+   49 | import org.elasticsearch.index.mapper.SourceValueFetcher;
+   50 | import org.elasticsearch.index.mapper.TextSearchInfo;
+   51 | import org.elasticsearch.index.mapper.TimeSeriesParams;
+   52 | import org.elasticsearch.index.mapper.ValueFetcher;
+   53 | import org.elasticsearch.index.query.SearchExecutionContext;
+   54 | import org.elasticsearch.script.field.DocValuesScriptFieldFactory;
+   55 | import org.elasticsearch.script.field.ScaledFloatDocValuesField;
+   56 | import org.elasticsearch.script.field.ToScriptFieldFactory;
+   57 | import org.elasticsearch.search.DocValueFormat;
+   58 | import org.elasticsearch.search.aggregations.support.TimeSeriesValuesSourceType;
+   59 | import org.elasticsearch.search.aggregations.support.ValuesSourceType;
+   60 | import org.elasticsearch.search.lookup.SearchLookup;
+   61 | import org.elasticsearch.xcontent.XContentBuilder;
+   62 | import org.elasticsearch.xcontent.XContentParser;
+   63 | import org.elasticsearch.xcontent.XContentParser.Token;
+   64 | 
+   65 | import java.io.IOException;
+   66 | import java.math.BigDecimal;
+   67 | import java.time.ZoneId;
+   68 | import java.util.ArrayList;
+   69 | import java.util.Collection;
+   70 | import java.util.Collections;
+   71 | import java.util.List;
+   72 | import java.util.Map;
+   73 | import java.util.Objects;
+   74 | import java.util.Set;
+   75 | 
+   76 | import static org.elasticsearch.index.mapper.FieldArrayContext.getOffsetsFieldName;
+   77 | 
+   78 | /** A {@link FieldMapper} for scaled floats. Values are internally multiplied
+   79 |  *  by a scaling factor and rounded to the closest long. */
+   80 | public class ScaledFloatFieldMapper extends FieldMapper {
+   81 | 
+   82 |     public static final String CONTENT_TYPE = "scaled_float";
+   83 | 
+   84 |     // use the same default as numbers
+   85 |     private static final Setting<Boolean> COERCE_SETTING = NumberFieldMapper.COERCE_SETTING;
+   86 | 
+   87 |     private static ScaledFloatFieldMapper toType(FieldMapper in) {
+   88 |         return (ScaledFloatFieldMapper) in;
+   89 |     }
+   90 | 
+   91 |     public static class Builder extends FieldMapper.Builder {
+   92 | 
+   93 |         private final Parameter<Boolean> indexed;
+   94 |         private final Parameter<Boolean> hasDocValues = Parameter.docValuesParam(m -> toType(m).hasDocValues, true);
+   95 |         private final Parameter<Boolean> stored = Parameter.storeParam(m -> toType(m).stored, false);
+   96 | 
+   97 |         private final Parameter<Explicit<Boolean>> ignoreMalformed;
+   98 |         private final Parameter<Explicit<Boolean>> coerce;
+   99 | 
+  100 |         private final Parameter<Double> scalingFactor = new Parameter<>(
+  101 |             "scaling_factor",
+  102 |             false,
+  103 |             () -> null,
+  104 |             (n, c, o) -> XContentMapValues.nodeDoubleValue(o),
+  105 |             m -> toType(m).scalingFactor,
+  106 |             XContentBuilder::field,
+  107 |             Objects::toString
+  108 |         ).addValidator(v -> {
+  109 |             if (v == null) {
+  110 |                 throw new IllegalArgumentException("Field [scaling_factor] is required");
+  111 |             }
+  112 |             if (Double.isFinite(v) == false || v <= 0) {
+  113 |                 throw new IllegalArgumentException("[scaling_factor] must be a positive number, got [" + v + "]");
+  114 |             }
+  115 |         });
+  116 |         private final Parameter<Double> nullValue = new Parameter<>(
+  117 |             "null_value",
+  118 |             false,
+  119 |             () -> null,
+  120 |             (n, c, o) -> o == null ? null : XContentMapValues.nodeDoubleValue(o),
+  121 |             m -> toType(m).nullValue,
+  122 |             XContentBuilder::field,
+  123 |             Objects::toString
+  124 |         ).acceptsNull();
+  125 | 
+  126 |         private final Parameter<Map<String, String>> meta = Parameter.metaParam();
+  127 | 
+  128 |         /**
+  129 |          * Parameter that marks this field as a time series metric defining its time series metric type.
+  130 |          * For the numeric fields gauge and counter metric types are
+  131 |          * supported
+  132 |          */
+  133 |         private final Parameter<TimeSeriesParams.MetricType> metric;
+  134 | 
+  135 |         private final IndexMode indexMode;
+  136 |         private final IndexVersion indexCreatedVersion;
+  137 |         private final SourceKeepMode indexSourceKeepMode;
+  138 | 
+  139 |         public Builder(
+  140 |             String name,
+  141 |             Settings settings,
+  142 |             IndexMode indexMode,
+  143 |             IndexVersion indexCreatedVersion,
+  144 |             SourceKeepMode indexSourceKeepMode
+  145 |         ) {
+  146 |             this(
+  147 |                 name,
+  148 |                 IGNORE_MALFORMED_SETTING.get(settings),
+  149 |                 COERCE_SETTING.get(settings),
+  150 |                 indexMode,
+  151 |                 indexCreatedVersion,
+  152 |                 indexSourceKeepMode
+  153 |             );
+  154 |         }
+  155 | 
+  156 |         public Builder(
+  157 |             String name,
+  158 |             boolean ignoreMalformedByDefault,
+  159 |             boolean coerceByDefault,
+  160 |             IndexMode indexMode,
+  161 |             IndexVersion indexCreatedVersion,
+  162 |             SourceKeepMode indexSourceKeepMode
+  163 |         ) {
+  164 |             super(name);
+  165 |             this.ignoreMalformed = Parameter.explicitBoolParam(
+  166 |                 "ignore_malformed",
+  167 |                 true,
+  168 |                 m -> toType(m).ignoreMalformed,
+  169 |                 ignoreMalformedByDefault
+  170 |             );
+  171 |             this.coerce = Parameter.explicitBoolParam("coerce", true, m -> toType(m).coerce, coerceByDefault);
+  172 |             this.indexMode = indexMode;
+  173 |             this.indexed = Parameter.indexParam(m -> toType(m).indexed, () -> {
+  174 |                 if (indexMode == IndexMode.TIME_SERIES) {
+  175 |                     var metricType = getMetric().getValue();
+  176 |                     return metricType != TimeSeriesParams.MetricType.COUNTER && metricType != TimeSeriesParams.MetricType.GAUGE;
+  177 |                 } else {
+  178 |                     return true;
+  179 |                 }
+  180 |             });
+  181 |             this.metric = TimeSeriesParams.metricParam(
+  182 |                 m -> toType(m).metricType,
+  183 |                 TimeSeriesParams.MetricType.GAUGE,
+  184 |                 TimeSeriesParams.MetricType.COUNTER
+  185 |             ).addValidator(v -> {
+  186 |                 if (v != null && hasDocValues.getValue() == false) {
+  187 |                     throw new IllegalArgumentException(
+  188 |                         "Field [" + TimeSeriesParams.TIME_SERIES_METRIC_PARAM + "] requires that [" + hasDocValues.name + "] is true"
+  189 |                     );
+  190 |                 }
+  191 |             });
+  192 |             this.indexCreatedVersion = indexCreatedVersion;
+  193 |             this.indexSourceKeepMode = indexSourceKeepMode;
+  194 |         }
+  195 | 
+  196 |         Builder scalingFactor(double scalingFactor) {
+  197 |             this.scalingFactor.setValue(scalingFactor);
+  198 |             return this;
+  199 |         }
+  200 | 
+  201 |         Builder nullValue(double nullValue) {
+  202 |             this.nullValue.setValue(nullValue);
+  203 |             return this;
+  204 |         }
+  205 | 
+  206 |         public Builder metric(TimeSeriesParams.MetricType metric) {
+  207 |             this.metric.setValue(metric);
+  208 |             return this;
+  209 |         }
+  210 | 
+  211 |         private Parameter<TimeSeriesParams.MetricType> getMetric() {
+  212 |             return metric;
+  213 |         }
+  214 | 
+  215 |         @Override
+  216 |         protected Parameter<?>[] getParameters() {
+  217 |             return new Parameter<?>[] { indexed, hasDocValues, stored, ignoreMalformed, meta, scalingFactor, coerce, nullValue, metric };
+  218 |         }
+  219 | 
+  220 |         @Override
+  221 |         public ScaledFloatFieldMapper build(MapperBuilderContext context) {
+  222 |             ScaledFloatFieldType type = new ScaledFloatFieldType(
+  223 |                 context.buildFullName(leafName()),
+  224 |                 indexed.getValue(),
+  225 |                 stored.getValue(),
+  226 |                 hasDocValues.getValue(),
+  227 |                 meta.getValue(),
+  228 |                 scalingFactor.getValue(),
+  229 |                 nullValue.getValue(),
+  230 |                 metric.getValue(),
+  231 |                 indexMode,
+  232 |                 coerce.getValue().value(),
+  233 |                 context.isSourceSynthetic()
+  234 |             );
+  235 |             String offsetsFieldName = getOffsetsFieldName(
+  236 |                 context,
+  237 |                 indexSourceKeepMode,
+  238 |                 hasDocValues.getValue(),
+  239 |                 stored.getValue(),
+  240 |                 this,
+  241 |                 indexCreatedVersion,
+  242 |                 IndexVersions.SYNTHETIC_SOURCE_STORE_ARRAYS_NATIVELY_SCALED_FLOAT
+  243 |             );
+  244 |             return new ScaledFloatFieldMapper(
+  245 |                 leafName(),
+  246 |                 type,
+  247 |                 builderParams(this, context),
+  248 |                 context.isSourceSynthetic(),
+  249 |                 this,
+  250 |                 offsetsFieldName
+  251 |             );
+  252 |         }
+  253 |     }
+  254 | 
+  255 |     public static final TypeParser PARSER = new TypeParser(
+  256 |         (n, c) -> new Builder(
+  257 |             n,
+  258 |             c.getSettings(),
+  259 |             c.getIndexSettings().getMode(),
+  260 |             c.indexVersionCreated(),
+  261 |             c.getIndexSettings().sourceKeepMode()
+  262 |         )
+  263 |     );
+  264 | 
+  265 |     public static final class ScaledFloatFieldType extends SimpleMappedFieldType {
+  266 | 
+  267 |         private final double scalingFactor;
+  268 |         private final Double nullValue;
+  269 |         private final TimeSeriesParams.MetricType metricType;
+  270 |         private final IndexMode indexMode;
+  271 |         private final boolean coerce;
+  272 |         private final boolean isSyntheticSource;
+  273 | 
+  274 |         public ScaledFloatFieldType(
+  275 |             String name,
+  276 |             boolean indexed,
+  277 |             boolean stored,
+  278 |             boolean hasDocValues,
+  279 |             Map<String, String> meta,
+  280 |             double scalingFactor,
+  281 |             Double nullValue,
+  282 |             TimeSeriesParams.MetricType metricType,
+  283 |             IndexMode indexMode,
+  284 |             boolean coerce,
+  285 |             boolean isSyntheticSource
+  286 |         ) {
+  287 |             super(name, indexed, stored, hasDocValues, TextSearchInfo.SIMPLE_MATCH_WITHOUT_TERMS, meta);
+  288 |             this.scalingFactor = scalingFactor;
+  289 |             this.nullValue = nullValue;
+  290 |             this.metricType = metricType;
+  291 |             this.indexMode = indexMode;
+  292 |             this.coerce = coerce;
+  293 |             this.isSyntheticSource = isSyntheticSource;
+  294 |         }
+  295 | 
+  296 |         public ScaledFloatFieldType(String name, double scalingFactor) {
+  297 |             this(name, scalingFactor, true);
+  298 |         }
+  299 | 
+  300 |         public ScaledFloatFieldType(String name, double scalingFactor, boolean indexed) {
+  301 |             this(name, indexed, false, true, Collections.emptyMap(), scalingFactor, null, null, null, false, false);
+  302 |         }
+  303 | 
+  304 |         public double getScalingFactor() {
+  305 |             return scalingFactor;
+  306 |         }
+  307 | 
+  308 |         @Override
+  309 |         public String typeName() {
+  310 |             return CONTENT_TYPE;
+  311 |         }
+  312 | 
+  313 |         @Override
+  314 |         public boolean mayExistInIndex(SearchExecutionContext context) {
+  315 |             return context.fieldExistsInIndex(name());
+  316 |         }
+  317 | 
+  318 |         @Override
+  319 |         public boolean isSearchable() {
+  320 |             return isIndexed() || hasDocValues();
+  321 |         }
+  322 | 
+  323 |         @Override
+  324 |         public Query termQuery(Object value, SearchExecutionContext context) {
+  325 |             failIfNotIndexedNorDocValuesFallback(context);
+  326 |             long scaledValue = Math.round(scale(value));
+  327 |             return NumberFieldMapper.NumberType.LONG.termQuery(name(), scaledValue, isIndexed());
+  328 |         }
+  329 | 
+  330 |         @Override
+  331 |         public Query termsQuery(Collection<?> values, SearchExecutionContext context) {
+  332 |             failIfNotIndexedNorDocValuesFallback(context);
+  333 |             if (isIndexed()) {
+  334 |                 List<Long> scaledValues = new ArrayList<>(values.size());
+  335 |                 for (Object value : values) {
+  336 |                     long scaledValue = Math.round(scale(value));
+  337 |                     scaledValues.add(scaledValue);
+  338 |                 }
+  339 |                 return NumberFieldMapper.NumberType.LONG.termsQuery(name(), Collections.unmodifiableList(scaledValues));
+  340 |             } else {
+  341 |                 return super.termsQuery(values, context);
+  342 |             }
+  343 |         }
+  344 | 
+  345 |         @Override
+  346 |         public Query rangeQuery(
+  347 |             Object lowerTerm,
+  348 |             Object upperTerm,
+  349 |             boolean includeLower,
+  350 |             boolean includeUpper,
+  351 |             SearchExecutionContext context
+  352 |         ) {
+  353 |             failIfNotIndexedNorDocValuesFallback(context);
+  354 |             Long lo = null;
+  355 |             if (lowerTerm != null) {
+  356 |                 double dValue = scale(lowerTerm);
+  357 |                 if (includeLower == false) {
+  358 |                     dValue = Math.nextUp(dValue);
+  359 |                 }
+  360 |                 lo = Math.round(Math.ceil(dValue));
+  361 |             }
+  362 |             Long hi = null;
+  363 |             if (upperTerm != null) {
+  364 |                 double dValue = scale(upperTerm);
+  365 |                 if (includeUpper == false) {
+  366 |                     dValue = Math.nextDown(dValue);
+  367 |                 }
+  368 |                 hi = Math.round(Math.floor(dValue));
+  369 |             }
+  370 |             return

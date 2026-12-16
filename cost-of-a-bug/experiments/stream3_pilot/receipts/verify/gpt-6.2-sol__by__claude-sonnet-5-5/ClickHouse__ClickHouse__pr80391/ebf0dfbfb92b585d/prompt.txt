@@ -1,0 +1,156 @@
+=== CANDIDATE FINDING ===
+path: src/Disks/DiskLocal.cpp
+lines: 537-537
+category: Code Defect
+severity: low
+comment: Configured local disks no longer log under DiskLocal. Existing exact-name log-level overrides and filters for DiskLocal can miss these messages, and DiskLocal(name) is not a dotted child category. Preserve the existing category and include the disk name in the message, or use a child category that preserves inherited settings.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: ClickHouse/ClickHouse
+- Language: C++
+- PR Number: #80391
+- Title: Metrics and Logs for Readonly and Broken Disks
+- Base Commit: e06542d23d77ca297014b40c7fd0f406f15fef81
+- Review Commit: f9d51faa7cba634f38a711494003d404946b05de
+
+
+=== TARGET FILE DIFF (src/Disks/DiskLocal.cpp) ===
+diff --git a/src/Disks/DiskLocal.cpp b/src/Disks/DiskLocal.cpp
+index ea637bd6..8ae7f91c 100644
+--- a/src/Disks/DiskLocal.cpp
++++ b/src/Disks/DiskLocal.cpp
+@@ -534,7 +534,7 @@ DiskLocal::DiskLocal(const String & name_, const String & path_, UInt64 keep_fre
+     : IDisk(name_, config, config_prefix)
+     , disk_path(path_)
+     , keep_free_space_bytes(keep_free_space_bytes_)
+-    , logger(getLogger("DiskLocal"))
++    , logger(getLogger(fmt::format("DiskLocal({})", name_)))
+     , data_source_description(getLocalDataSourceDescription(disk_path))
+ {
+ }
+
+=== SURROUNDING CODE WINDOW (src/Disks/DiskLocal.cpp, lines 477-597) ===
+  477 |   477 | 
+  478 |   478 | void DiskLocal::createFile(const String & path)
+  479 |   479 | {
+  480 |   480 |     FS::createFile(fs::path(disk_path) / path);
+  481 |   481 | }
+  482 |   482 | 
+  483 |   483 | void DiskLocal::setReadOnly(const String & path)
+  484 |   484 | {
+  485 |   485 |     fs::permissions(fs::path(disk_path) / path,
+  486 |   486 |                     fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
+  487 |   487 |                     fs::perm_options::remove);
+  488 |   488 | }
+  489 |   489 | 
+  490 |   490 | bool inline isSameDiskType(const IDisk & one, const IDisk & another)
+  491 |   491 | {
+  492 |   492 |     return typeid(one) == typeid(another);
+  493 |   493 | }
+  494 |   494 | 
+  495 |   495 | void DiskLocal::copyDirectoryContent(
+  496 |   496 |     const String & from_dir,
+  497 |   497 |     const std::shared_ptr<IDisk> & to_disk,
+  498 |   498 |     const String & to_dir,
+  499 |   499 |     const ReadSettings & read_settings,
+  500 |   500 |     const WriteSettings & write_settings,
+  501 |   501 |     const std::function<void()> & cancellation_hook)
+  502 |   502 | {
+  503 |   503 |     /// If throttling was configured we cannot use copying directly.
+  504 |   504 |     if (isSameDiskType(*this, *to_disk) && !read_settings.local_throttler && !write_settings.local_throttler)
+  505 |   505 |         fs::copy(fs::path(disk_path) / from_dir, fs::path(to_disk->getPath()) / to_dir, fs::copy_options::recursive | fs::copy_options::overwrite_existing); /// Use more optimal way.
+  506 |   506 |     else
+  507 |   507 |         IDisk::copyDirectoryContent(from_dir, to_disk, to_dir, read_settings, write_settings, cancellation_hook);
+  508 |   508 | }
+  509 |   509 | 
+  510 |   510 | SyncGuardPtr DiskLocal::getDirectorySyncGuard(const String & path) const
+  511 |   511 | {
+  512 |   512 |     return std::make_unique<LocalDirectorySyncGuard>(fs::path(disk_path) / path);
+  513 |   513 | }
+  514 |   514 | 
+  515 |   515 | 
+  516 |   516 | void DiskLocal::applyNewSettings(const Poco::Util::AbstractConfiguration & config, ContextPtr context, const String & config_prefix, const DisksMap & disk_map)
+  517 |   517 | {
+  518 |   518 |     String new_disk_path;
+  519 |   519 |     UInt64 new_keep_free_space_bytes;
+  520 |   520 | 
+  521 |   521 |     loadDiskLocalConfig(name, config, config_prefix, context, new_disk_path, new_keep_free_space_bytes);
+  522 |   522 | 
+  523 |   523 |     if (disk_path != new_disk_path)
+  524 |   524 |         throw Exception(ErrorCodes::UNKNOWN_ELEMENT_IN_CONFIG, "Disk path can't be updated from config {}", name);
+  525 |   525 | 
+  526 |   526 |     if (keep_free_space_bytes != new_keep_free_space_bytes)
+  527 |   527 |         keep_free_space_bytes = new_keep_free_space_bytes;
+  528 |   528 | 
+  529 |   529 |     IDisk::applyNewSettings(config, context, config_prefix, disk_map);
+  530 |   530 | }
+  531 |   531 | 
+  532 |   532 | DiskLocal::DiskLocal(const String & name_, const String & path_, UInt64 keep_free_space_bytes_,
+  533 |   533 |                      const Poco::Util::AbstractConfiguration & config, const String & config_prefix)
+  534 |   534 |     : IDisk(name_, config, config_prefix)
+  535 |   535 |     , disk_path(path_)
+  536 |   536 |     , keep_free_space_bytes(keep_free_space_bytes_)
+  537 |   537 |     , logger(getLogger(fmt::format("DiskLocal({})", name_)))
+  538 |   538 |     , data_source_description(getLocalDataSourceDescription(disk_path))
+  539 |   539 | {
+  540 |   540 | }
+  541 |   541 | 
+  542 |   542 | DiskLocal::DiskLocal(
+  543 |   543 |     const String & name_, const String & path_, UInt64 keep_free_space_bytes_, ContextPtr context,
+  544 |   544 |     const Poco::Util::AbstractConfiguration & config, const String & config_prefix)
+  545 |   545 |     : DiskLocal(name_, path_, keep_free_space_bytes_, config, config_prefix)
+  546 |   546 | {
+  547 |   547 |     auto local_disk_check_period_ms = config.getUInt("local_disk_check_period_ms", 0);
+  548 |   548 |     if (local_disk_check_period_ms > 0)
+  549 |   549 |         disk_checker = std::make_unique<DiskLocalCheckThread>(this, context, local_disk_check_period_ms);
+  550 |   550 | }
+  551 |   551 | 
+  552 |   552 | DiskLocal::DiskLocal(const String & name_, const String & path_)
+  553 |   553 |     : IDisk(name_)
+  554 |   554 |     , disk_path(path_)
+  555 |   555 |     , keep_free_space_bytes(0)
+  556 |   556 |     , logger(getLogger("DiskLocal"))
+  557 |   557 |     , data_source_description(getLocalDataSourceDescription(disk_path))
+  558 |   558 | {
+  559 |   559 | }
+  560 |   560 | 
+  561 |   561 | DataSourceDescription DiskLocal::getDataSourceDescription() const
+  562 |   562 | {
+  563 |   563 |     return data_source_description;
+  564 |   564 | }
+  565 |   565 | 
+  566 |   566 | DataSourceDescription DiskLocal::getLocalDataSourceDescription(const String & path)
+  567 |   567 | {
+  568 |   568 |     DataSourceDescription res;
+  569 |   569 |     res.type = DataSourceType::Local;
+  570 |   570 | 
+  571 |   571 |     if (auto block_device_id = tryGetBlockDeviceId(path); block_device_id.has_value())
+  572 |   572 |         res.description = *block_device_id;
+  573 |   573 |     else
+  574 |   574 |         res.description = path;
+  575 |   575 |     res.is_encrypted = false;
+  576 |   576 |     res.is_cached = false;
+  577 |   577 |     return res;
+  578 |   578 | }
+  579 |   579 | 
+  580 |   580 | void DiskLocal::shutdown()
+  581 |   581 | {
+  582 |   582 |     if (disk_checker)
+  583 |   583 |         disk_checker->shutdown();
+  584 |   584 | }
+  585 |   585 | 
+  586 |   586 | std::optional<UInt32> DiskLocal::readDiskCheckerMagicNumber() const noexcept
+  587 |   587 | try
+  588 |   588 | {
+  589 |   589 |     ReadSettings read_settings;
+  590 |   590 |     /// Proper disk read checking requires direct io
+  591 |   591 |     read_settings.direct_io_threshold = 1;
+  592 |   592 |     auto buf = readFile(disk_checker_path, read_settings, {}, {});
+  593 |   593 |     UInt32 magic_number;
+  594 |   594 |     readIntBinary(magic_number, *buf);
+  595 |   595 |     if (buf->eof())
+  596 |   596 |         return magic_number;
+  597 |   597 |     LOG_WARNING(logger, "The size of disk check magic number is more than 4 bytes. Mark it as read failure");
+
+Return ONLY the JSON verdict object (KEEP or DROP).

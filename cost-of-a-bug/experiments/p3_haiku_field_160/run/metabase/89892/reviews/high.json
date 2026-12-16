@@ -1,0 +1,28 @@
+{
+ "status": "DELIVERED",
+ "findings": [
+  {
+   "path": "src/metabase/run_tracking/db.clj",
+   "start_line": 57,
+   "end_line": 66,
+   "side": "right",
+   "category": "Maintainability and Readability",
+   "severity": "medium",
+   "comment": "`inactive-ids` no longer uses `active-clause`, which still drives `active-ids` and the lock query in this file. It now destructures `ActivePredicate` into `[column value]` and rebuilds the negation inline as `[:or [:= column nil] [:not= column value]]`. The NULL-handling semantics are therefore duplicated in a second place. If `active-clause` changes, or `ActivePredicate` gains a richer shape, `inactive-ids` will silently diverge from the other functions. Consider deriving the inactive clause from `active-clause`, e.g. `[:or [:not (active-clause active)] [:= column nil]]` with the NULL case added explicitly, so there is a single source of truth for what 'active' means."
+  },
+  {
+   "path": "test/metabase/run_tracking/core_test.clj",
+   "start_line": 149,
+   "end_line": 150,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The assertions depend on the iteration order of a set of row ids. `select-fn-set` returns a Clojure set, and the `:on-gone` vector is built by iterating it, so `(= [timeout canceled] @gone)` is only deterministic if the hash-set happens to iterate in ascending id order. For Long keys, HAMT iteration order is determined by hash bits, not insertion or numeric order, so ids above 32 (easily reached in a shared test DB) can come back in a different order and make the test flaky. The `@beat` assertion on line 149 has the same dependency on the order the ids are passed through. Compare as sets, e.g. `(= #{timeout canceled} (set @gone))`, or sort both sides before comparing."
+  }
+ ],
+ "attempts": 1,
+ "in": 2804,
+ "out": 5095,
+ "usd": 0.0028279,
+ "reported_usd": 0.00264868
+}

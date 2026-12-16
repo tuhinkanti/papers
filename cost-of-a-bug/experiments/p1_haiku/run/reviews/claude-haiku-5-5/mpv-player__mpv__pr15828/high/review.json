@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "player/command.c",
+   "start_line": 7708,
+   "end_line": 7710,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The coalescing loop treats any pending callback with the same non-zero `flags` value as a duplicate of the new change, even when it belongs to a different option (`co`). It then removes that entry with the shifting logic. Per-option handlers in `mp_option_run_callbacks` (for example `ipc_path`, `edition_id`, `play_dir`, `audio_delay`, `ab_loop`, `stream_id`) are keyed on `opt_ptr`, not on `flags`. If an unrelated option with per-option handling shares flags with a later change, its pending handler is silently dropped and never runs. Deduplication should only match entries with the same `co`, or should keep entries whose `co` differs."
+  },
+  {
+   "path": "player/command.c",
+   "start_line": 7727,
+   "end_line": 7740,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`mp_option_run_callbacks` iterates over `mpctx->option_callbacks` while the handlers it calls (for example `run_command_opts`, `sub_control`, `set_filters`, `update_ab_loop_clip`) can trigger nested `mp_option_change_callback` calls. Those calls go through the same coalescing loop and can shift or overwrite entries at indices the outer loop has not yet visited. Entries can then be skipped or handled out of order, and `num_option_callbacks = 0` at the end discards the queue without checking for this. The queue should be detached (swap to a local array or head/tail index) before processing, so that nested changes go into a fresh queue."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 18706,
+ "output_tokens": 6655
+}

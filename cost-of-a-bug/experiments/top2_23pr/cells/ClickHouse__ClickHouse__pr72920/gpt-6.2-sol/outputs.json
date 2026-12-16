@@ -1,0 +1,62 @@
+{
+ "one_low": [
+  {
+   "path": "src/Processors/Executors/PipelineExecutor.cpp",
+   "start_line": 389,
+   "end_line": 389,
+   "side": "right",
+   "category": "Performance",
+   "severity": "medium",
+   "comment": "The spawn loop counts only workers that have reached the waiting queue, not workers that have been scheduled but have yet to run. If the spawning thread runs ahead of the workers, `idle_threads` remains zero while the loop acquires every available slot, even for a pipeline with only one runnable task. Account for workers that have not started yet, or spawn in bounded batches and reevaluate once those workers have had a chance to look for work."
+  },
+  {
+   "path": "tests/queries/0_stateless/02845_threads_count_in_distributed_queries.sql.j2",
+   "start_line": 219,
+   "end_line": 220,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "With both peak-thread lower bounds reduced to one, this test can pass even if distributed execution loses all worker parallelism. Avoiding idle workers makes the old exacting bounds unsuitable, but the test should still exercise a workload with overlapping runnable work and verify that more than one worker makes progress."
+  }
+ ],
+ "one_high": [
+  {
+   "path": "src/Processors/Executors/PipelineExecutor.cpp",
+   "start_line": 372,
+   "end_line": 373,
+   "side": "right",
+   "category": "Performance",
+   "severity": "medium",
+   "comment": "Initializing `use_threads` to 1 before `fill()` assigns every initial async task to worker 0. `processAsyncTasks()` returns each ready task to its assigned worker's private async queue, and other workers only pop from their own async queues. Independent initial async tasks that previously could resume across the granted workers now all resume on worker 0, even after the executor scales up. Keep those tasks eligible for dispatch to other started workers when they become ready."
+  },
+  {
+   "path": "src/Processors/Executors/PipelineExecutor.cpp",
+   "start_line": 387,
+   "end_line": 388,
+   "side": "right",
+   "category": "Performance",
+   "severity": "medium",
+   "comment": "`shouldSpawn()` counts only workers that have already entered the waiting queue, not workers that have been scheduled but haven't started. If the spawning thread runs through this loop before the pool runs any of the new workers, the idle count stays at zero and the loop can acquire every available CPU slot even for a pipeline with only one runnable task. Account for workers pending startup or bound each spawn batch so the executor can reassess demand before taking more slots."
+  }
+ ],
+ "two_low": [
+  {
+   "path": "src/Processors/Executors/PipelineExecutor.cpp",
+   "start_line": 388,
+   "end_line": 389,
+   "side": "right",
+   "category": "Performance",
+   "severity": "medium",
+   "comment": "The initial spawn loop can still acquire every available slot before any worker gets CPU time. `idle_threads` starts at zero and only increases once a worker reaches the wait queue, so workers already scheduled but not yet running do not affect `shouldSpawn()`. A short or effectively serial pipeline can therefore still reserve all its granted slots at startup. Count pending worker starts in the spawn budget or limit each spawn batch so workers can report whether they are idle before more slots are acquired."
+  },
+  {
+   "path": "tests/integration/test_concurrent_threads_soft_limit/test.py",
+   "start_line": 73,
+   "end_line": 73,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The widened assertions accept both the old eager-spawning behavior (100 acquired slots and 102 logged threads) and a regression that never starts more than one worker. They still check the soft limit, but no longer verify that spawning responds to demand. Add controlled low- and high-parallelism cases that check both that unnecessary workers are suppressed and that additional workers start when there is runnable work."
+  }
+ ]
+}

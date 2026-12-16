@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "tsl/src/compression/compression.c",
+   "start_line": 1476,
+   "end_line": 1480,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "build_decompressor() derives count_compressed_attindex from count_meta_attnum, but the only check is Assert(AttributeNumberIsValid(count_meta_attnum)), which is compiled out in release builds. If the compressed descriptor lacks the count metadata column, count_meta_attnum stays InvalidAttrNumber, AttrNumberGetAttrOffset yields -1, and later code indexes per_compressed_cols and the decompressed datums with that value (decompress_batch and decompress_batch_next_row). The previous code set the index only when the name matched and had no out-of-range default. Replace the Assert with an explicit ereport/elog(ERROR) so a malformed or mismatched compressed relation fails cleanly in production builds."
+  },
+  {
+   "path": "tsl/src/compression/compression.c",
+   "start_line": 300,
+   "end_line": 300,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "low",
+   "comment": "bulk_writer_build() opens the output indexes (CatalogOpenIndexes) and creates an EState and BulkInsertState before the relkind Ensure() checks and before any other validation in compress_chunk(). If any of those checks or later steps raise an error, or an early return is added on this path, bulk_writer_close() is never reached, so the index relations, the executor state and the bulk insert state are only released at transaction abort. Moving the writer construction to after the sanity checks, or wrapping its lifetime in a PG_TRY/resource-owner-safe pattern, would keep the resource lifetime explicit."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 33979,
+ "output_tokens": 4673
+}

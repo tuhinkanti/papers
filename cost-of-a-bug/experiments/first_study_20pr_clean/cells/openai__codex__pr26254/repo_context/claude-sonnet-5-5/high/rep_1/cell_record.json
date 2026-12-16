@@ -1,0 +1,50 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.0376354,
+  "effort": "high",
+  "elapsed_seconds": 15.861,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "Session startup now checks only `features.multi_agent_v2 && agents.max_threads.is_some()`. It no longer checks which runtime the session will actually use. Before this change, startup worked out that runtime from resumed history, the inherited version or the model catalog (`model_info.multi_agent_version`), and rejected the config only when the result was V2. Now a session fails with `InvalidRequest` whenever the feature flag is on and `agents.max_threads` is set, even if the catalog model picks V1/Disabled or the resumed history is V1. In those cases `agents.max_threads` is valid and is used by `effective_agent_max_threads`, so this is a regression that blocks valid configs from starting or resuming.",
+      "end_line": 562,
+      "path": "codex-rs/core/src/session/mod.rs",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 558
+    },
+    {
+      "category": "Code Defect",
+      "comment": "When V2 is selected by the model catalog and the feature flag is off, a user-set `agents.max_threads` is now accepted but silently ignored. The V2 branch always returns `max_concurrent_threads_per_session - 1`. A user who set `agents.max_threads = 1` to limit fan-out could therefore get many more concurrent subagents, with no error or warning. Either enforce the user's limit (for example, take the minimum of the two) or reject or warn about the setting so the limit isn't silently dropped.",
+      "end_line": 1315,
+      "path": "codex-rs/core/src/config/mod.rs",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 1310
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "`catalog_v2_allows_agents_max_threads_when_feature_disabled` sets `agents.max_threads = 3` and asserts that `effective_agent_max_threads(V2) == Some(3)`. That 3 actually comes from the default `max_concurrent_threads_per_session` minus one, not from `agents.max_threads`. Because the two values happen to match, the test doesn't show whether `agents.max_threads` is honored or ignored, and it reads as if it is honored, which it is not. `multi_agent_v2_feature_rejects_agents_max_threads` has the same coincidence. Use a `max_threads` value that differs from the default so the test pins down the intended behavior.",
+      "end_line": 10008,
+      "path": "codex-rs/core/src/config/config_tests.rs",
+      "severity": "low",
+      "side": "right",
+      "start_line": 9982
+    }
+  ],
+  "input_tokens": 83116,
+  "instance_id": "openai__codex#pr26254",
+  "language": "Rust",
+  "model": "claude-sonnet-5-5",
+  "n_findings": 3,
+  "output_tokens": 2191,
+  "pack_sha256": "d22896bee685158e855cf8e11870af1698fcda3954ecc037d41481adb42b35ca",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 1339,
+  "recorded_at": "2026-11-30T05:59:02.994288Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

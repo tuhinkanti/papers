@@ -1,0 +1,68 @@
+{
+  "context": "diff_only",
+  "cost_usd_reported": 0.0187428,
+  "effort": "low",
+  "elapsed_seconds": 11.741,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "Channel-wise checkpoints (group_size=-1) can no longer load. For them the code builds a weight key with a float32 scale and GroupShape(-1, 1). CPUExpertsInt4._supports_quant_scheme only accepts the bf16 group keys (1,128), (1,64), (1,32) and (1,-1). None of these match, so select_w4a8_int8_moe_backend raises. Channel-wise worked before this change.",
+      "end_line": 111,
+      "path": "vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a8_int8.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 94
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Only group sizes 32, 64 and 128 are accepted. The old path took any group size, including 256 and other multiples of 32. The catch-all kInt4W4A8StaticGroupSym key uses GroupShape(1, -1), so it never matches a real group size. Models that loaded before will now fail.",
+      "end_line": 95,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 88
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The channel-wise group size is decided from quant_config.is_per_act_token, which reflects the activation descriptor, not the weight scheme. The oracle builds activation descriptors with shape (-1, 1), so this flag is not a reliable signal. If it is false, group_size is set to block_shape[1] == 1 instead of -1, and the wrong group size reaches dynamic_4bit_int_moe.",
+      "end_line": 215,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 211
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The _a1 and _a2 descriptors get the weight group_shape even though activations are not quantized. This can make the activation descriptors look per-token or grouped, so downstream code may wrongly treat inputs as quantized.",
+      "end_line": 191,
+      "path": "vllm/model_executor/layers/fused_moe/oracle/w4a8_int8.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 183
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Renormalization is now inferred from moe_config.routing_method instead of the layer's renormalize flag, and scoring_func is hardcoded to softmax. This can change routing results compared with the previous select_experts call.",
+      "end_line": 195,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 176
+    }
+  ],
+  "input_tokens": 39390,
+  "instance_id": "vllm-project__vllm#pr42789",
+  "language": "Python",
+  "model": "claude-sonnet-5-5",
+  "n_findings": 5,
+  "output_tokens": 1480,
+  "pack_sha256": "bf800b43d815296adb0b66066445a02be0ed921d12add0099155bd6347b07ec3",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 511,
+  "recorded_at": "2026-12-01T07:01:30.912965Z",
+  "replicate": 3,
+  "status": "DELIVERED"
+}

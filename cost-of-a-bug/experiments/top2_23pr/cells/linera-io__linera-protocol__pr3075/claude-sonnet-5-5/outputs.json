@@ -1,0 +1,62 @@
+{
+ "one_low": [
+  {
+   "path": "linera-core/src/updater.rs",
+   "start_line": 174,
+   "end_line": 177,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The early-exit check now breaks immediately when no key can reach quorum. Previously the code started the grace period in this case, so extra responses and error information could still be collected. Code after the loop builds the error result from `error_scores` and `value_scores`, so exiting early can leave too little data to build a trusted error. The result can be a less informative or wrong `CommunicationError`, such as a sample error where a trusted one was reachable. This is also a behavior change for every caller, not only the ones passing a custom grace period."
+  },
+  {
+   "path": "linera-core/src/updater.rs",
+   "start_line": 34,
+   "end_line": 36,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The default grace period is cut from 0.2 to 0.1 for all existing callers. Every call site passes `None`, so this silently halves the time spent waiting for slower validators after quorum. Fewer validators contribute, which can leave more validators out of date. The PR does not explain this change. The doc comment also has trailing whitespace, which `cargo fmt` will flag."
+  }
+ ],
+ "one_high": [
+  {
+   "path": "linera-core/src/updater.rs",
+   "start_line": 173,
+   "end_line": 182,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The early-exit condition was changed. Before, when no key could reach a quorum, the loop waited for a grace period so it could collect more errors. Now it does `break 'vote_wait` right away. The code after the loop builds `CommunicationError::Trusted` or the sampled errors from `error_scores`, and it needs a validity threshold of matching errors. Breaking on the first response that rules out a quorum can leave `error_scores` too small to reach that threshold. The caller then gets a less informative `Sample`/`NoConsensus` error, or no trusted error at all, where it used to get a definitive one. The loop also stops reading `responses` while the remaining futures are still running. Tests that relied on collecting extra errors may become flaky."
+  },
+  {
+   "path": "linera-core/src/updater.rs",
+   "start_line": 34,
+   "end_line": 36,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "This PR changes the default grace period from 0.2 to 0.1. Every `communicate_with_quorum` caller now uses the new default, because they all pass `None`. The change isn't explained or limited to specific callers, so it affects all of them. A shorter window means fewer validators contribute (for example, to certificate collection and to the votes and errors gathered), so more results can be missing or incomplete. Line 34 also has trailing whitespace, which `rustfmt` and CI formatting checks will flag."
+  }
+ ],
+ "two_low": [
+  {
+   "path": "linera-core/src/updater.rs",
+   "start_line": 173,
+   "end_line": 176,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The new early `break 'vote_wait` fires as soon as `highest_key_score + remaining_votes < quorum_threshold`. The old code did not stop right away. It started the grace period so that more values and error information could be collected. Breaking at once skips the later error-aggregation step. That step needs enough error votes to pick a trusted error, or a sample of errors for debugging. When no key can reach a quorum, the function may now return too little error information, such as `NoConsensus` or an untrusted error sample. It may also miss a validity-threshold error that would have arrived a moment later. This changes behavior for every existing caller, and the PR does not describe the change."
+  },
+  {
+   "path": "linera-core/src/updater.rs",
+   "start_line": 34,
+   "end_line": 36,
+   "side": "right",
+   "category": "Maintainability and Readability",
+   "severity": "low",
+   "comment": "The default grace period is cut from 0.2 to 0.1 for all callers. The change is silent and unexplained, and it comes with a PR that otherwise only adds a parameter and fixes typos. A shorter grace period means fewer slow validators contribute to results, such as received certificates. It also makes the early-break behavior above more likely to hurt. Separately, the new doc comment has trailing whitespace, and `NodeError::MissingCertificates` still contains the typo \"ceritifcates\"."
+  }
+ ]
+}

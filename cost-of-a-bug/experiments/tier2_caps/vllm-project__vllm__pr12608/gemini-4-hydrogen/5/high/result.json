@@ -1,0 +1,24 @@
+{
+ "status": "DELIVERED",
+ "reported_model": "gemini-4-hydrogen-high",
+ "steps": [
+  "agent_response",
+  "user_input"
+ ],
+ "num_turns": 1,
+ "advertised_tools": 60,
+ "text": "{\"findings\": [{\"path\": \"vllm/v1/core/kv_cache_manager.py\", \"start_line\": 160, \"end_line\": 166, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"Because `self.req_to_blocks` was changed to `defaultdict(list)` (lines 70-71), evaluating `req_blocks = self.req_to_blocks[request.request_id]` at line 160 inserts an empty list entry for `request.request_id` before checking `if num_new_blocks > self.free_block_queue.num_free_blocks:`. When `allocate_slots` fails for a new request and returns `None` at line 166, that unscheduled request leaves an empty `[]` entry in `self.req_to_blocks`. Check `self.req_to_blocks.get(request.request_id)` (or only insert on successful allocation) instead.\"}, {\"path\": \"vllm/v1/core/kv_cache_manager.py\", \"start_line\": 168, \"end_line\": 170, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"`allocate_slots` documents support for `< computed > | < new computed > | < new > | < pre-allocated >` and computes `num_computed_tokens = request.num_computed_tokens + len(new_computed_blocks) * self.block_size` (lines 156-157), then unconditionally runs `req_blocks.extend(new_computed_blocks)`. If `new_computed_blocks` is non-empty when `req_blocks` already contains a partial block (`request.num_computed_tokens % self.block_size != 0`) or unconsumed pre-allocated blocks (`len(req_blocks) * self.block_size > request.num_computed_tokens`), appending `new_computed_blocks` at the end of `req_blocks` misorders the block table (placing `new_computed_blocks` after pre-allocated/partial blocks) and misaligns `num_new_blocks` and `req_blocks[num_computed_full_blocks:num_full_blocks]` (line 201). Either assert that `new_computed_blocks` is only non-empty when `len(req_blocks) * self.block_size == request.num_computed_tokens`, or insert/reclaim unconsumed blocks explicitly.\"}, {\"path\": \"vllm/v1/core/kv_cache_manager.py\", \"start_line\": 147, \"end_line\": 166, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"low\", \"comment\": \"Calling `self._touch(new_computed_blocks)` before checking `num_new_blocks > self.free_block_queue.num_free_blocks` removes any `ref_cnt == 0` blocks in `new_computed_blocks` from `self.free_block_queue` and, on allocation failure, `self._untouch(new_computed_blocks)` (lines 425-439) re-inserts them via `self.free_block_queue.append(block)`. Even though the request was not scheduled, this promotes those blocks to the tail (most-recently-used end) of `free_block_queue`, altering LRU eviction order. Checking available free blocks minus evictable blocks in `new_computed_blocks` before calling `_touch` (as the previous `allocate_slots` did) avoids mutating `free_block_queue` on failed allocations.\"}]}\n",
+ "input_tokens": 22455,
+ "reasoning_tokens": 18288,
+ "output_tokens": 19121,
+ "usage_raw": {
+  "input_tokens": 22455,
+  "output_tokens": 19121,
+  "thinking_tokens": 18288,
+  "cache_read_tokens": 0,
+  "total_tokens": 41576
+ },
+ "reason": null,
+ "model": "gemini-4-hydrogen",
+ "effort": "high"
+}

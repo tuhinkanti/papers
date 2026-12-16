@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "graphrag/entity_resolution.py",
+   "start_line": 114,
+   "end_line": 115,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "Line 115 still calls `nursery.start_soon(lambda: self._merge_graph_nodes(graph, merging_nodes, change))`. Trio's `nursery.start_soon` expects an async callable and its arguments directly (`nursery.start_soon(self._merge_graph_nodes, graph, merging_nodes, change)`), so passing a synchronous `lambda` fails at runtime. In addition, the `lambda` captures the loop variable `merging_nodes` by late binding, which would cause all spawned tasks to reference the last connected component's `merging_nodes` instead of each iteration's component (the same `nursery.start_soon(lambda: ...)` loop-capture pattern also appears at line 106)."
+  },
+  {
+   "path": "graphrag/utils.py",
+   "start_line": 440,
+   "end_line": 442,
+   "side": "right",
+   "category": "Performance",
+   "severity": "medium",
+   "comment": "Replacing `nursery.start_soon(...)` with `await trio.to_thread.run_sync(...)` inside the `for` loop executes each `settings.docStoreConn.delete` call sequentially and leaves the enclosing `async with trio.open_nursery() as nursery:` unused. Passing `trio.to_thread.run_sync`, `settings.docStoreConn.delete`, and its arguments directly to `nursery.start_soon(...)` preserves concurrent edge deletion without loop-variable capture (note also the extra leading space on line 442)."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 18117,
+ "output_tokens": 12411
+}

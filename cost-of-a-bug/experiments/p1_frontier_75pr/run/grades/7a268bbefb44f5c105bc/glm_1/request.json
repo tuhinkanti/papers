@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: browser-use__browser-use#pr3172\n\n=== REFERENCE COMMENTS (3) ===\n[REF 0] path=browser_use/llm/google/chat.py lines=202-202 cat=Code Defect note=Hardcoded thinking_budget value of -1 overrides user-provided values, preventing users from controlling the thinking budget parameter as intended.\n[REF 1] path=browser_use/llm/google/chat.py lines=376-376 cat=Code Defect note=**Critical Issue**: Removed retry logic without replacement\n\nThe manual retry loop was removed (lines with `for attempt in range(10):`), but the comment says \"Let Google client handle retries internally\". However:\n\n1. **No evidence the Google client has automatic retries** for all error types that were previously handled\n2. The old code had explicit retry logic for rate limits, server errors, and connection issues\n3. **Breaking change**: This could cause failures for users experiencing transient network issues or rate limits that would have previously been handled\n\n**Required verification**:\n- Does the Google Generative AI client (`google-genai`) actually retry on rate limits (429), server errors (500/502/503), and connection timeouts?\n- If not, this is a **regression** that will break existing functionality\n\n**Recommendation**: Either:\n1. Verify and document that the Google client handles these retries, OR\n2. Keep the retry logic but optimize the backoff strategy (which seems to be the actual performance issue)\n[REF 2] path=browser_use/llm/google/chat.py lines=78-78 cat=Code Defect note=Changing the default value of `thinking_budget` from `None` to `0` unintentionally enables `thinking_config` for all requests, causing an unintended behavioral regression.\n\n=== CANDIDATE FINDINGS (2) ===\n[FINDING 0] path=browser_use/llm/google/chat.py lines=201-203 cat=Code Defect comment=Every non-None thinking_budget is sent as -1, so callers can no longer disable thinking with 0 or set a fixed budget. The new default also overwrites any thinking_config supplied through config and sends thinking settings to models that do not support them, which can cause previously valid requests to fail. Restore the None default and pass through self.thinking_budget when explicitly set.\n[FINDING 1] path=browser_use/llm/google/chat.py lines=386-403 cat=Code Defect comment=The new timeout handler misses exceptions such as a bare TimeoutError because it relies on the message containing 'timeout' or 'cancelled'; those errors fall through to the default 502. The asyncio.CancelledError check is also unreachable because CancelledError inherits from BaseException, not Exception. Detect actual timeout exceptions by type and let task cancellation propagate.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "07ea40e3d0300800aa574f341a583b3081f8d63a417785d31d89478912b459cc",
+  "transport": "opencode-go-http"
+}

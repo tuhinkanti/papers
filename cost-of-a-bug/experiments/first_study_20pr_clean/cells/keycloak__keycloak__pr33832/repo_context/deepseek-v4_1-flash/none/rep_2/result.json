@@ -1,0 +1,45 @@
+{
+  "cost_usd_reported": 0.00110815,
+  "effort": "none",
+  "elapsed_seconds": 13.02,
+  "finish_reason": "stop",
+  "http_status": 200,
+  "input_tokens": 51712,
+  "model": "deepseek-v4.1-flash",
+  "output_tokens": 1557,
+  "reason": null,
+  "reasoning_text": "",
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-12-01T12:15:33.189921Z",
+  "reported_model": "deepseek-v4.1-flash",
+  "status": "DELIVERED",
+  "text": "{\"findings\": [{\"path\": \"authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Decoder.java\", \"start_line\": 127, \"end_line\": 167, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"readLength rejects valid ASN.1 lengths: for long-form lengths, the check `if (length >= limit)` rejects a length equal to the input size, and even when reading a sub-element (e.g., inside readInteger after a sequence), `limit` is the full byte array length, not the remaining bytes. A DER length close to the buffer size can be wrongly rejected as out of bounds. Also readLength returns -1 for indefinite-length (0x80), which is not valid DER and callers like readSequence/readInteger do not check for the -1, so `new byte[-1]` in read() would throw NegativeArraySizeException instead of a clear IOException.\"}, {\"path\": \"authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/ASN1Decoder.java\", \"start_line\": 71, \"end_line\": 73, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"low\", \"comment\": \"readInteger constructs `new BigInteger(bytes)` from the raw two's-complement bytes. This is only correct for positive integers; DER-encoded ECDSA r/s could be interpreted as negative if the top bit is set without a leading zero, but more importantly this relies on the encoder always emitting a correct sign byte. Since the decoder is used on externally supplied ASN.1 signature data, an over-long length value from readLength could cause unexpected behavior. Consider validating length >= 0 explicitly before calling read(length).\"}, {\"path\": \"authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java\", \"start_line\": 100, \"end_line\": 165, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"In asn1derToConcatenatedRS, `integerToBytes(rBigInteger, len)` returns an array of length len, but `System.arraycopy(r, 0, concatenatedSignatureValue, 0, len)` assumes r is exactly len bytes. If a BigInteger has fewer bytes than expected this is handled by padding, but if the DER value encodes a value larger than the expected (e.g., signLength is wrong for the curve), the integerToBytes truncation silently drops most significant bytes, producing an invalid signature rather than an error. No validation that the resulting length matches the expected curve size.\"}, {\"path\": \"authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java\", \"start_line\": 114, \"end_line\": 115, \"side\": \"right\", \"category\": \"Maintainability and Readability\", \"severity\": \"low\", \"comment\": \"These two ASN1Encoder.create().write(...) calls create encoders and discard the results\u2014they are dead code and have no effect on the returned value. Should be removed to avoid confusion.\"}, {\"path\": \"authz/client/src/main/java/org/keycloak/authorization/client/util/crypto/AuthzClientCryptoProvider.java\", \"start_line\": 61, \"end_line\": 67, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"getBouncyCastleProvider returns the provider of the default Java KeyStore (e.g., SunJKSProvider/SunJCE), not a BouncyCastle provider. This is misleading and semantically wrong for a method that is contractually documented to return a BouncyCastle provider; any caller relying on it to obtain a BC provider will get the JDK provider. It should either return the actual appropriate provider or be clarified.\"}, {\"path\": \"common/src/main/java/org/keycloak/common/crypto/CryptoIntegration.java\", \"start_line\": 56, \"end_line\": 70, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"Changing detectProvider from throwing when multiple providers are found to silently picking the highest-order one is a behavioral change risk: previously an application with both keycloak FIPS/default providers on the classpath would fail fast; now it silently selects one based on order. If orders tie (several providers all return 200), the order among ties is nondeterministic (ServiceLoader/sort stability aside, the selected provider could vary), potentially silently choosing the wrong crypto provider. Also the log line `logger.debugf(builder.toString())` uses debugf with a message containing no format specifiers; if a provider name contained '%' it would break formatting. Use logger.debug(...).\"}, {\"path\": \"common/src/main/java/org/keycloak/common/crypto/CryptoIntegration.java\", \"start_line\": 64, \"end_line\": 70, \"side\": \"right\", \"category\": \"Maintainability and Readability\", \"severity\": \"low\", \"comment\": \"`builder.append(foundProviders.get(i).getClass().getName() + \\\", \\\")` performs string concatenation inside a loop; should use append(name).append(\\\", \\\") to avoid unnecessary String allocations.\"}, {\"path\": \"authz/client/src/main/java/org/keycloak/authorization/client/AuthzClient.java\", \"start_line\": 94, \"end_line\": 97, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"CryptoIntegration.init is called in create(Configuration) but the authz client can be constructed only through this factory, so this is fine; however, only the create(Configuration) overload is covered\u2014create(InputStream) and create() delegate to it, so this is covered indirectly. More importantly, init(AuthzClient.class.getClassLoader()) being called with the authz-client classloader will also discover any other CryptoProvider (e.g., if keycloak default crypto is also on the classpath). Since the new AuthzClientCryptoProvider has order 100 and DefaultCryptoProvider has 200, DefaultCryptoProvider will win and all newly added ASN1/ECDSA functionality in AuthzClientCryptoProvider becomes unreachable when keycloak-core pulls in default crypto. This is expected by design only if authz-client is used standalone, but the ServiceLoader lookup on the classloader means the authz client provider may never be used in typical deployments.\"}, {\"path\": \"authz/client/pom.xml\", \"start_line\": 62, \"end_line\": 71, \"side\": \"right\", \"category\": \"Maintainability and Readability\", \"severity\": \"low\", \"comment\": \"The artifact is named keycloak-authz-client-tests per pom and declares itself NOT for 3rd-party use, yet this PR adds a new public CryptoProvider service in this module. Worth confirming the service registration is intended to be shipped in this test-only artifact; otherwise the crypto provider will not be available to real authz-client consumers.\"}]}",
+  "trace_visibility": "exposed",
+  "transport": "opencode-go-http",
+  "usage_raw": {
+    "completion_tokens": 1557,
+    "completion_tokens_details": {
+      "reasoning_tokens": 0
+    },
+    "cost": 0,
+    "opencode": {
+      "allowance": 0.00066489,
+      "billing_source": "go",
+      "list_cost": 0.00110815,
+      "tokens": {
+        "cache_read": 51584,
+        "cache_write_1h": 0,
+        "cache_write_5m": 0,
+        "input": 128,
+        "output": 1557,
+        "reasoning": 0
+      }
+    },
+    "prompt_tokens": 51712,
+    "prompt_tokens_details": {
+      "cached_tokens": 51584
+    },
+    "total_tokens": 53269
+  }
+}

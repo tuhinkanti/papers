@@ -1,0 +1,474 @@
+diff --git a/frontend/src/metabase/filter-bar/components/FilterBar/FilterBar.module.css b/frontend/src/metabase/filter-bar/components/FilterBar/FilterBar.module.css
+index 2f4276b983a2..2fca5a991964 100644
+--- a/frontend/src/metabase/filter-bar/components/FilterBar/FilterBar.module.css
++++ b/frontend/src/metabase/filter-bar/components/FilterBar/FilterBar.module.css
+@@ -1,14 +1,21 @@
++.root {
++  padding-right: var(--filter-bar-padding-right, var(--mantine-spacing-xxl));
++}
++
+ .editor {
+-  --row-height: 2.125rem;
+-  --pill-height: 1.625rem;
++  --row-height: var(--filter-bar-row-height, 2.125rem);
++  --pill-height: var(--filter-bar-pill-height, 1.625rem);
+ 
+   flex: 1;
+   min-width: 0;
+ 
+   & :global(.ProseMirror) {
+-    padding: calc((3rem - var(--row-height)) / 2) 0
+-      calc((3rem - var(--row-height)) / 2)
+-      calc(var(--mantine-spacing-xxl) - var(--mantine-spacing-xxs));
++    padding: var(
++      --filter-bar-editor-padding,
++      calc((3rem - var(--row-height)) / 2) 0
++        calc((3rem - var(--row-height)) / 2)
++        calc(var(--mantine-spacing-xxl) - var(--mantine-spacing-xxs))
++    );
+     outline: none;
+     font-size: 0.875rem;
+     line-height: var(--row-height);
+diff --git a/frontend/src/metabase/filter-bar/components/FilterBar/FilterBar.tsx b/frontend/src/metabase/filter-bar/components/FilterBar/FilterBar.tsx
+index 5afb868a59e7..370e0ff98171 100644
+--- a/frontend/src/metabase/filter-bar/components/FilterBar/FilterBar.tsx
++++ b/frontend/src/metabase/filter-bar/components/FilterBar/FilterBar.tsx
+@@ -27,7 +27,7 @@ export const FilterBar = <F,>(props: FilterBarProps<F>) => {
+   const { adapter } = props;
+ 
+   return (
+-    <Flex align="center" gap="sm" pr="xxl">
++    <Flex className={S.root} align="center" gap="sm">
+       <FilterBarContext.Provider value={context}>
+         <EditorContent className={S.editor} editor={editor} />
+       </FilterBarContext.Provider>
+diff --git a/frontend/src/metabase/filter-bar/components/node-views/ConnectorNodeView.module.css b/frontend/src/metabase/filter-bar/components/node-views/ConnectorNodeView.module.css
+index db669e1455e9..0bc10b177411 100644
+--- a/frontend/src/metabase/filter-bar/components/node-views/ConnectorNodeView.module.css
++++ b/frontend/src/metabase/filter-bar/components/node-views/ConnectorNodeView.module.css
+@@ -1,23 +1,49 @@
+ .connector {
+-  background-color: var(--mb-color-background_surface-secondary);
++  height: var(--filter-bar-connector-height, auto);
++  padding: var(
++    --filter-bar-connector-padding,
++    var(--mantine-spacing-xxs) var(--mantine-spacing-xs)
++  );
++  border-radius: var(--filter-bar-connector-radius, var(--mantine-radius-md));
++  background-color: var(
++    --filter-bar-connector-bg,
++    var(--mb-color-background_surface-secondary)
++  );
++  color: var(--filter-bar-connector-color, var(--mb-color-text-primary));
++  font-size: var(--filter-bar-font-size, var(--mantine-font-size-sm));
+   cursor: pointer;
+   transition:
+     background-color 120ms,
+     box-shadow 120ms;
+ 
++  &[data-paren] {
++    padding: var(--filter-bar-connector-padding, var(--mantine-spacing-xxs));
++  }
++
+   &:hover {
+-    background-color: var(--mb-color-background_surface-secondary-hover);
++    background-color: var(
++      --filter-bar-connector-hover-bg,
++      var(--mb-color-background_surface-secondary-hover)
++    );
+   }
+ 
+   &[data-selected] {
+     box-shadow:
+-      0 0 0 1px var(--mb-color-background_page-secondary),
++      0 0 0 1px
++        var(
++          --filter-bar-ring-gap-color,
++          var(--mb-color-background_page-secondary)
++        ),
+       0 0 0 2px var(--mb-color-core-filter);
+   }
+ 
+   &[data-error] {
+     box-shadow:
+-      0 0 0 1px var(--mb-color-background_page-secondary),
++      0 0 0 1px
++        var(
++          --filter-bar-ring-gap-color,
++          var(--mb-color-background_page-secondary)
++        ),
+       0 0 0 2px var(--mb-color-feedback-negative);
+   }
+ }
+diff --git a/frontend/src/metabase/filter-bar/components/node-views/ConnectorNodeView.tsx b/frontend/src/metabase/filter-bar/components/node-views/ConnectorNodeView.tsx
+index 18e0ca179648..1cb8b421d099 100644
+--- a/frontend/src/metabase/filter-bar/components/node-views/ConnectorNodeView.tsx
++++ b/frontend/src/metabase/filter-bar/components/node-views/ConnectorNodeView.tsx
+@@ -28,15 +28,11 @@ export const ConnectorNodeView = ({
+         pos="relative"
+         align="center"
+         justify="center"
+-        py="xxs"
+-        px={type in PAREN_TEXT ? "xxs" : "xs"}
+-        bdrs="md"
+-        c="text-primary"
+         ff="monospace"
+-        fz="sm"
+         fw={500}
+         lh={1.15}
+         tt="uppercase"
++        data-paren={type in PAREN_TEXT || undefined}
+         data-selected={selected || undefined}
+         data-error={hasErrorDecoration(decorations) || undefined}
+         onMouseDown={(event) => event.preventDefault()}
+diff --git a/frontend/src/metabase/filter-bar/components/node-views/PillNodeView.tsx b/frontend/src/metabase/filter-bar/components/node-views/PillNodeView.tsx
+index 2b955767d16f..3ed25f8a1195 100644
+--- a/frontend/src/metabase/filter-bar/components/node-views/PillNodeView.tsx
++++ b/frontend/src/metabase/filter-bar/components/node-views/PillNodeView.tsx
+@@ -61,7 +61,7 @@ export const PillNodeView = (props: NodeViewProps) => {
+           {match(content)
+             .with(P.when(isOpaquePillContent), ({ displayName, icon }) => (
+               <>
+-                <FixedSizeIcon name={icon} size={10} c="core-filter-strong" />
++                <FixedSizeIcon className={PartsS.icon} name={icon} size={10} />
+                 <PillPart variant="value">{displayName}</PillPart>
+               </>
+             ))
+diff --git a/frontend/src/metabase/filter-bar/components/pill/PartsCommon.module.css b/frontend/src/metabase/filter-bar/components/pill/PartsCommon.module.css
+index 6c44b4ff92ec..4cac624ccb41 100644
+--- a/frontend/src/metabase/filter-bar/components/pill/PartsCommon.module.css
++++ b/frontend/src/metabase/filter-bar/components/pill/PartsCommon.module.css
+@@ -2,7 +2,8 @@
+   display: inline-flex;
+   align-items: center;
+   padding-right: var(--mantine-spacing-xxs);
+-  border-right: 0.5px solid var(--mb-color-border-neutral);
++  border-right: 0.5px solid
++    var(--filter-bar-pill-divider-color, var(--mb-color-border-neutral));
+   line-height: 1;
+ }
+ 
+@@ -31,16 +32,19 @@
+   min-height: 0.875rem;
+   padding: var(--mantine-spacing-xxxs) var(--mantine-spacing-xxs);
+   border-radius: var(--mantine-radius-xxxs);
+-  background-color: var(--mb-color-background_surface-secondary);
+-  color: var(--mb-color-text-primary);
+-  font-size: 0.75rem;
++  background-color: var(
++    --filter-bar-input-bg,
++    var(--mb-color-background_surface-secondary)
++  );
++  color: var(--filter-bar-input-color, var(--mb-color-text-primary));
++  font-size: var(--filter-bar-font-size, 0.75rem);
+   font-weight: 700;
+   line-height: 0.875rem;
+   white-space: pre;
+ 
+   &[data-placeholder]::after {
+     content: attr(data-placeholder);
+-    color: var(--mb-color-text-disabled);
++    color: var(--filter-bar-placeholder-color, var(--mb-color-text-disabled));
+     font-weight: normal;
+   }
+ 
+@@ -49,3 +53,7 @@
+       var(--mantine-radius-xxxs) var(--mantine-radius-sm);
+   }
+ }
++
++.icon {
++  color: var(--filter-bar-value-color, var(--mb-color-core-filter-strong));
++}
+diff --git a/frontend/src/metabase/filter-bar/components/pill/PillFrame/PillFrame.module.css b/frontend/src/metabase/filter-bar/components/pill/PillFrame/PillFrame.module.css
+index 09d93daeba72..043a0033420c 100644
+--- a/frontend/src/metabase/filter-bar/components/pill/PillFrame/PillFrame.module.css
++++ b/frontend/src/metabase/filter-bar/components/pill/PillFrame/PillFrame.module.css
+@@ -1,27 +1,87 @@
+ .frame {
++  gap: var(--filter-bar-pill-gap, var(--mantine-spacing-xxs));
+   height: var(--pill-height);
+-  box-shadow: var(--mantine-shadow-xs_outline);
++  padding: var(
++    --filter-bar-pill-padding,
++    var(--mantine-spacing-xxs) var(--mantine-spacing-xs)
++      var(--mantine-spacing-xxs) var(--mantine-spacing-xxs)
++  );
++  border-radius: var(--filter-bar-pill-radius, var(--mantine-radius-lg));
++  background-color: var(
++    --filter-bar-pill-bg,
++    var(--mb-color-background_surface-primary)
++  );
++  color: var(--filter-bar-pill-color, inherit);
++  box-shadow: var(--filter-bar-pill-shadow, var(--mantine-shadow-xs_outline));
+   cursor: pointer;
+-  transition: box-shadow 120ms;
++  transition:
++    background-color 120ms,
++    box-shadow 120ms;
+ 
+-  &:hover,
+-  &[data-selected],
+-  &[data-editing] {
++  &[data-pl="sm"] {
++    padding-left: var(--mantine-spacing-sm);
++  }
++
++  &:hover {
++    background-color: var(
++      --filter-bar-pill-hover-bg,
++      var(--filter-bar-pill-bg, var(--mb-color-background_surface-primary))
++    );
++    box-shadow: var(
++      --filter-bar-pill-hover-shadow,
++      var(--filter-bar-pill-shadow, var(--mantine-shadow-xs_outline)),
++      0 0 0 1px
++        var(
++          --filter-bar-ring-gap-color,
++          var(--mb-color-background_page-secondary)
++        ),
++      0 0 0 2px var(--mb-color-core-filter)
++    );
++  }
++
++  &[data-selected] {
+     box-shadow:
+-      var(--mantine-shadow-xs_outline),
+-      0 0 0 1px var(--mb-color-background_page-secondary),
++      var(--filter-bar-pill-shadow, var(--mantine-shadow-xs_outline)),
++      0 0 0 1px
++        var(
++          --filter-bar-ring-gap-color,
++          var(--mb-color-background_page-secondary)
++        ),
+       0 0 0 2px var(--mb-color-core-filter);
+   }
+ 
+   &[data-editing] {
++    background-color: var(
++      --filter-bar-draft-bg,
++      var(--filter-bar-pill-bg, var(--mb-color-background_surface-primary))
++    );
++    color: var(--filter-bar-draft-color, inherit);
++    box-shadow: var(
++      --filter-bar-draft-shadow,
++      var(--filter-bar-pill-shadow, var(--mantine-shadow-xs_outline)),
++      0 0 0 1px
++        var(
++          --filter-bar-ring-gap-color,
++          var(--mb-color-background_page-secondary)
++        ),
++      0 0 0 2px var(--mb-color-core-filter)
++    );
+     cursor: text;
+     transition: none;
+   }
+ 
+   &[data-error] {
+     box-shadow:
+-      var(--mantine-shadow-xs_outline),
+-      0 0 0 1px var(--mb-color-background_page-secondary),
++      var(--filter-bar-pill-shadow, var(--mantine-shadow-xs_outline)),
++      0 0 0 1px
++        var(
++          --filter-bar-ring-gap-color,
++          var(--mb-color-background_page-secondary)
++        ),
+       0 0 0 2px var(--mb-color-feedback-negative);
+   }
++
++  & .remove:not(:hover) {
++    color: var(--filter-bar-pill-remove-color, var(--ai-color));
++  }
+ }
+diff --git a/frontend/src/metabase/filter-bar/components/pill/PillFrame/PillFrame.tsx b/frontend/src/metabase/filter-bar/components/pill/PillFrame/PillFrame.tsx
+index 7b327aaa9559..53918c491a1b 100644
+--- a/frontend/src/metabase/filter-bar/components/pill/PillFrame/PillFrame.tsx
++++ b/frontend/src/metabase/filter-bar/components/pill/PillFrame/PillFrame.tsx
+@@ -26,12 +26,7 @@ export const PillFrame = ({
+     className={S.frame}
+     component="span"
+     align="center"
+-    gap="xxs"
+-    py="xxs"
+-    pr="xs"
+-    pl={pl}
+-    bdrs="lg"
+-    bg="background_surface-primary"
++    data-pl={pl}
+     data-testid={isEditing ? undefined : "filter-pill"}
+     data-selected={isSelected || undefined}
+     data-editing={isEditing || undefined}
+@@ -39,6 +34,7 @@ export const PillFrame = ({
+   >
+     {children}
+     <ActionIcon
++      className={S.remove}
+       size="xs"
+       variant="subtle"
+       aria-label={t`Remove filter`}
+diff --git a/frontend/src/metabase/filter-bar/components/pill/PillPart/PillPart.module.css b/frontend/src/metabase/filter-bar/components/pill/PillPart/PillPart.module.css
+index fcd98a85d0db..71e710b7ea36 100644
+--- a/frontend/src/metabase/filter-bar/components/pill/PillPart/PillPart.module.css
++++ b/frontend/src/metabase/filter-bar/components/pill/PillPart/PillPart.module.css
+@@ -11,10 +11,38 @@
+   cursor: pointer;
+ 
+   &:hover {
+-    background-color: var(--mb-color-background_surface-secondary);
++    background-color: var(
++      --filter-bar-part-hover-bg,
++      var(--mb-color-background_surface-secondary)
++    );
+   }
+ }
+ 
++[data-editing] .part[data-part]:hover {
++  background-color: var(
++    --filter-bar-draft-part-hover-bg,
++    var(
++      --filter-bar-part-hover-bg,
++      var(--mb-color-background_surface-secondary)
++    )
++  );
++}
++
++.part.column,
++.part.expression {
++  color: var(--filter-bar-column-color, var(--mb-color-text-primary));
++}
++
++.part.value {
++  color: var(--filter-bar-value-color, var(--mb-color-core-filter-strong));
++}
++
++.part.operator {
++  color: var(--filter-bar-operator-color, var(--mb-color-text-secondary));
++  font-weight: var(--filter-bar-operator-font-weight, normal);
++  opacity: var(--filter-bar-operator-opacity, 1);
++}
++
+ .column {
+   border-radius: var(--mantine-radius-sm) var(--mantine-radius-xxxs)
+     var(--mantine-radius-xxxs) var(--mantine-radius-sm);
+diff --git a/frontend/src/metabase/filter-bar/components/pill/PillPart/PillPart.tsx b/frontend/src/metabase/filter-bar/components/pill/PillPart/PillPart.tsx
+index d93b2c4e2bdd..b59e4254e555 100644
+--- a/frontend/src/metabase/filter-bar/components/pill/PillPart/PillPart.tsx
++++ b/frontend/src/metabase/filter-bar/components/pill/PillPart/PillPart.tsx
+@@ -14,12 +14,22 @@ type PillPartVariant =
+   | "value"
+   | "expression";
+ 
++const FONT_SIZE = "var(--filter-bar-font-size, var(--mantine-font-size-sm))";
++
+ const VARIANT_PROPS: Record<PillPartVariant, TextProps> = {
+-  column: { c: "text-primary", fw: "bold", maw: "13.875rem" },
+-  operator: { c: "text-secondary" },
+-  operatorSymbol: { c: "text-secondary", ff: "monospace" },
+-  value: { c: "core-filter-strong", fw: "bold", maw: "12.1875rem" },
+-  expression: { c: "text-primary", ff: "monospace", fw: 500 },
++  column: { fw: "bold", maw: "13.875rem" },
++  operator: {},
++  operatorSymbol: { ff: "monospace" },
++  value: { fw: "bold", maw: "12.1875rem" },
++  expression: { ff: "monospace", fw: 500 },
++};
++
++const VARIANT_CLASS_NAMES: Record<PillPartVariant, string> = {
++  column: S.column,
++  operator: S.operator,
++  operatorSymbol: S.operator,
++  value: S.value,
++  expression: S.expression,
+ };
+ 
+ type PillPartProps = {
+@@ -40,9 +50,10 @@ export const PillPart = ({
+   children,
+ }: PillPartProps) => (
+   <Ellipsified
+-    className={cx(S.part, { [S.column]: variant === "column" })}
++    className={cx(S.part, VARIANT_CLASS_NAMES[variant])}
+     span
+-    fz="sm"
++    c={undefined}
++    fz={FONT_SIZE}
+     lh={1.15}
+     tooltip={tooltip}
+     alwaysShowTooltip={alwaysShowTooltip}
+diff --git a/frontend/src/metabase/query_builder/components/view/View/NotebookContainer/FilterBarStep.module.css b/frontend/src/metabase/query_builder/components/view/View/NotebookContainer/FilterBarStep.module.css
+new file mode 100644
+index 000000000000..b7dcd8d444ce
+--- /dev/null
++++ b/frontend/src/metabase/query_builder/components/view/View/NotebookContainer/FilterBarStep.module.css
+@@ -0,0 +1,48 @@
++.bar {
++  --cell-padding: 14px;
++  --cell-item-border-width: 2px;
++  --cell-item-padding: 10px;
++  --cell-item-line-height: 17px;
++  --row-gap: var(--mantine-spacing-sm);
++  --filter-bar-pill-height: calc(
++    2 * (var(--cell-item-border-width) + var(--cell-item-padding)) +
++      var(--cell-item-line-height)
++  );
++  --filter-bar-row-height: calc(var(--filter-bar-pill-height) + var(--row-gap));
++  --filter-bar-editor-padding: calc(var(--cell-padding) - var(--row-gap) / 2)
++    calc(var(--cell-padding) - var(--mantine-spacing-xxs));
++  --filter-bar-padding-right: var(--mantine-spacing-md);
++  --filter-bar-font-size: var(--mantine-font-size-md);
++  --filter-bar-ring-gap-color: var(--mb-color-background_page-primary);
++  --filter-bar-pill-gap: var(--mantine-spacing-xs);
++  --filter-bar-pill-padding: 0 var(--cell-item-padding);
++  --filter-bar-pill-radius: 6px;
++  --filter-bar-pill-bg: var(--mb-color-core-filter);
++  --filter-bar-pill-hover-bg: var(--mb-color-button-filled-filter-default);
++  --filter-bar-pill-color: var(--mb-color-text-primary-inverse);
++  --filter-bar-pill-shadow: 0 0 transparent;
++  --filter-bar-pill-hover-shadow: 0 0 transparent;
++  --filter-bar-pill-remove-color: currentcolor;
++  --filter-bar-pill-divider-color: currentcolor;
++  --filter-bar-draft-bg: transparent;
++  --filter-bar-draft-color: var(--mb-color-core-filter);
++  --filter-bar-draft-shadow: inset 0 0 0 2px var(--mb-color-border-filter);
++  --filter-bar-column-color: currentcolor;
++  --filter-bar-operator-color: currentcolor;
++  --filter-bar-operator-font-weight: bold;
++  --filter-bar-operator-opacity: 0.8;
++  --filter-bar-value-color: currentcolor;
++  --filter-bar-part-hover-bg: var(--mb-color-button-filled-filter-pressed);
++  --filter-bar-draft-part-hover-bg: var(--mb-color-button-light-filter-hover);
++  --filter-bar-input-bg: transparent;
++  --filter-bar-input-color: var(--mb-color-core-filter);
++  --filter-bar-placeholder-color: var(--mb-color-core-filter);
++  --filter-bar-connector-height: var(--filter-bar-pill-height);
++  --filter-bar-connector-padding: 0 var(--cell-item-padding);
++  --filter-bar-connector-radius: 6px;
++  --filter-bar-connector-bg: var(--mb-color-button-light-filter-default);
++  --filter-bar-connector-hover-bg: var(--mb-color-button-light-filter-hover);
++  --filter-bar-connector-color: var(
++    --mb-color-button_label-light-filter-default
++  );
++}
+diff --git a/frontend/src/metabase/query_builder/components/view/View/NotebookContainer/FilterBarStep.tsx b/frontend/src/metabase/query_builder/components/view/View/NotebookContainer/FilterBarStep.tsx
+index aced13611855..c122684b7774 100644
+--- a/frontend/src/metabase/query_builder/components/view/View/NotebookContainer/FilterBarStep.tsx
++++ b/frontend/src/metabase/query_builder/components/view/View/NotebookContainer/FilterBarStep.tsx
+@@ -6,6 +6,8 @@ import { NotebookCell } from "metabase/querying/notebook/components/NotebookCell
+ import type { NotebookStepProps } from "metabase/querying/notebook/types";
+ import { Box } from "metabase/ui";
+ 
++import S from "./FilterBarStep.module.css";
++
+ export const FilterBarStep = ({
+   query,
+   step: { stageIndex },
+@@ -18,7 +20,7 @@ export const FilterBarStep = ({
+   return (
+     <ErrorBoundary>
+       <NotebookCell color={color} p={0} data-testid="notebook-filter-bar">
+-        <Box flex={1} miw={0}>
++        <Box className={S.bar} flex={1} miw={0}>
+           <QueryFilterBar
+             query={query}
+             stageIndexes={stageIndexes}

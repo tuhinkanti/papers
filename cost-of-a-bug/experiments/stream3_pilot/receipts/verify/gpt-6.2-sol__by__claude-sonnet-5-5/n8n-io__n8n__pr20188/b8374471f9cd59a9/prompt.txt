@@ -1,0 +1,244 @@
+=== CANDIDATE FINDING ===
+path: packages/@n8n/api-types/src/schemas/__tests__/user.schema.test.ts
+lines: 153-155
+category: Code Defect
+severity: low
+comment: The test checks only whether parsing succeeds, not whether the parsed output strips restricted fields. It would still pass if `userMemberSchema` became a passthrough schema or accidentally included `isPending`. Use real admin-only properties such as `mfaEnabled` and assert the exact parsed member object.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: n8n-io/n8n
+- Language: TypeScript
+- PR Number: #20188
+- Title: chore(core): Restrict user properties returned based on global scope
+- Base Commit: ef550104cdceb8113381c24fabb63d7e0f6fa6a4
+- Review Commit: f523897785e1a45484b31c9bb16e66e060553601
+
+
+=== TARGET FILE DIFF (packages/@n8n/api-types/src/schemas/__tests__/user.schema.test.ts) ===
+diff --git a/packages/@n8n/api-types/src/schemas/__tests__/user.schema.test.ts b/packages/@n8n/api-types/src/schemas/__tests__/user.schema.test.ts
+index 3ed2487d..543ff0ea 100644
+--- a/packages/@n8n/api-types/src/schemas/__tests__/user.schema.test.ts
++++ b/packages/@n8n/api-types/src/schemas/__tests__/user.schema.test.ts
+@@ -1,4 +1,4 @@
+-import { roleSchema, userListItemSchema, usersListSchema } from '../user.schema';
++import { roleSchema, userAdminSchema, userMemberSchema, usersListSchema } from '../user.schema';
+ 
+ describe('user.schema', () => {
+ 	describe('roleSchema', () => {
+@@ -14,7 +14,7 @@ describe('user.schema', () => {
+ 		});
+ 	});
+ 
+-	describe('userListItemSchema', () => {
++	describe('userAdminSchema', () => {
+ 		test.each([
+ 			{
+ 				name: 'valid user',
+@@ -80,7 +80,78 @@ describe('user.schema', () => {
+ 				isValid: false,
+ 			},
+ 		])('should validate $name', ({ data, isValid }) => {
+-			const result = userListItemSchema.safeParse(data);
++			const result = userAdminSchema.safeParse(data);
++			expect(result.success).toBe(isValid);
++		});
++	});
++
++	describe('userMemberSchema', () => {
++		test.each([
++			{
++				name: 'valid user',
++				data: {
++					id: '123',
++					firstName: 'John',
++					lastName: 'Doe',
++					email: 'johndoe@example.com',
++					role: 'global:member',
++					isPending: false,
++					lastActive: '2023-10-01T12:00:00Z',
++					projects: ['project1', 'project2'],
++				},
++				isValid: true,
++			},
++			{
++				name: 'user with undefined fields',
++				data: {
++					id: '123',
++					role: 'global:member',
++					isPending: false,
++				},
++				isValid: true,
++			},
++			{
++				name: 'invalid email',
++				data: {
++					id: '123',
++					firstName: 'John',
++					lastName: 'Doe',
++					email: 'not-an-email',
++					role: 'global:member',
++					isPending: false,
++					lastActive: '2023-10-01T12:00:00Z',
++					projects: ['project1', 'project2'],
++				},
++				isValid: false,
++			},
++			{
++				name: 'missing required fields',
++				data: {
++					firstName: 'John',
++					lastName: 'Doe',
++					email: null,
++					role: 'global:member',
++					isPending: false,
++					lastActive: '2023-10-01T12:00:00Z',
++				},
++				isValid: false,
++			},
++			{
++				name: 'invalid role',
++				data: {
++					id: '123',
++					firstName: 'John',
++					lastName: 'Doe',
++					email: 'johndoe@example.com',
++					role: 'invalid-role',
++					isPending: false,
++					lastActive: '2023-10-01T12:00:00Z',
++					projects: ['project1', 'project2'],
++				},
++				isValid: false,
++			},
++		])('should validate $name', ({ data, isValid }) => {
++			const result = userMemberSchema.safeParse(data);
+ 			expect(result.success).toBe(isValid);
+ 		});
+ 	});
+
+=== SURROUNDING CODE WINDOW (packages/@n8n/api-types/src/schemas/__tests__/user.schema.test.ts, lines 93-215) ===
+   93 |    93 | 					id: '123',
+   94 |    94 | 					firstName: 'John',
+   95 |    95 | 					lastName: 'Doe',
+   96 |    96 | 					email: 'johndoe@example.com',
+   97 |    97 | 					role: 'global:member',
+   98 |    98 | 					isPending: false,
+   99 |    99 | 					lastActive: '2023-10-01T12:00:00Z',
+  100 |   100 | 					projects: ['project1', 'project2'],
+  101 |   101 | 				},
+  102 |   102 | 				isValid: true,
+  103 |   103 | 			},
+  104 |   104 | 			{
+  105 |   105 | 				name: 'user with undefined fields',
+  106 |   106 | 				data: {
+  107 |   107 | 					id: '123',
+  108 |   108 | 					role: 'global:member',
+  109 |   109 | 					isPending: false,
+  110 |   110 | 				},
+  111 |   111 | 				isValid: true,
+  112 |   112 | 			},
+  113 |   113 | 			{
+  114 |   114 | 				name: 'invalid email',
+  115 |   115 | 				data: {
+  116 |   116 | 					id: '123',
+  117 |   117 | 					firstName: 'John',
+  118 |   118 | 					lastName: 'Doe',
+  119 |   119 | 					email: 'not-an-email',
+  120 |   120 | 					role: 'global:member',
+  121 |   121 | 					isPending: false,
+  122 |   122 | 					lastActive: '2023-10-01T12:00:00Z',
+  123 |   123 | 					projects: ['project1', 'project2'],
+  124 |   124 | 				},
+  125 |   125 | 				isValid: false,
+  126 |   126 | 			},
+  127 |   127 | 			{
+  128 |   128 | 				name: 'missing required fields',
+  129 |   129 | 				data: {
+  130 |   130 | 					firstName: 'John',
+  131 |   131 | 					lastName: 'Doe',
+  132 |   132 | 					email: null,
+  133 |   133 | 					role: 'global:member',
+  134 |   134 | 					isPending: false,
+  135 |   135 | 					lastActive: '2023-10-01T12:00:00Z',
+  136 |   136 | 				},
+  137 |   137 | 				isValid: false,
+  138 |   138 | 			},
+  139 |   139 | 			{
+  140 |   140 | 				name: 'invalid role',
+  141 |   141 | 				data: {
+  142 |   142 | 					id: '123',
+  143 |   143 | 					firstName: 'John',
+  144 |   144 | 					lastName: 'Doe',
+  145 |   145 | 					email: 'johndoe@example.com',
+  146 |   146 | 					role: 'invalid-role',
+  147 |   147 | 					isPending: false,
+  148 |   148 | 					lastActive: '2023-10-01T12:00:00Z',
+  149 |   149 | 					projects: ['project1', 'project2'],
+  150 |   150 | 				},
+  151 |   151 | 				isValid: false,
+  152 |   152 | 			},
+  153 |   153 | 		])('should validate $name', ({ data, isValid }) => {
+  154 |   154 | 			const result = userMemberSchema.safeParse(data);
+  155 |   155 | 			expect(result.success).toBe(isValid);
+  156 |   156 | 		});
+  157 |   157 | 	});
+  158 |   158 | 
+  159 |   159 | 	describe('usersListSchema', () => {
+  160 |   160 | 		test.each([
+  161 |   161 | 			{
+  162 |   162 | 				name: 'valid users list',
+  163 |   163 | 				data: {
+  164 |   164 | 					count: 2,
+  165 |   165 | 					items: [
+  166 |   166 | 						{
+  167 |   167 | 							id: '123',
+  168 |   168 | 							firstName: 'John',
+  169 |   169 | 							lastName: 'Doe',
+  170 |   170 | 							email: 'johndoe@example.com',
+  171 |   171 | 							role: 'global:member',
+  172 |   172 | 							isPending: false,
+  173 |   173 | 							projects: ['project1', 'project2'],
+  174 |   174 | 						},
+  175 |   175 | 						{
+  176 |   176 | 							id: '456',
+  177 |   177 | 							firstName: 'Jane',
+  178 |   178 | 							lastName: 'Doe',
+  179 |   179 | 							email: 'janedoe@example.com',
+  180 |   180 | 							role: 'global:admin',
+  181 |   181 | 							isPending: true,
+  182 |   182 | 							projects: null,
+  183 |   183 | 						},
+  184 |   184 | 					],
+  185 |   185 | 				},
+  186 |   186 | 				isValid: true,
+  187 |   187 | 			},
+  188 |   188 | 			{
+  189 |   189 | 				name: 'empty users list',
+  190 |   190 | 				data: {
+  191 |   191 | 					count: 0,
+  192 |   192 | 					items: [],
+  193 |   193 | 				},
+  194 |   194 | 				isValid: true,
+  195 |   195 | 			},
+  196 |   196 | 			{
+  197 |   197 | 				name: 'missing count',
+  198 |   198 | 				data: {
+  199 |   199 | 					items: [],
+  200 |   200 | 				},
+  201 |   201 | 				isValid: false,
+  202 |   202 | 			},
+  203 |   203 | 			{
+  204 |   204 | 				name: 'missing data',
+  205 |   205 | 				data: {
+  206 |   206 | 					count: 5,
+  207 |   207 | 				},
+  208 |   208 | 				isValid: false,
+  209 |   209 | 			},
+  210 |   210 | 			{
+  211 |   211 | 				name: 'invalid user in list',
+  212 |   212 | 				data: {
+  213 |   213 | 					count: 1,
+  214 |   214 | 					items: [
+  215 |   215 | 						{
+
+Return ONLY the JSON verdict object (KEEP or DROP).

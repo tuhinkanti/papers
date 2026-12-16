@@ -1,0 +1,62 @@
+{
+ "one_low": [
+  {
+   "path": "core/src/main/java/io/kestra/core/runners/pebble/functions/FileEmptyFunction.java",
+   "start_line": 74,
+   "end_line": 76,
+   "side": "right",
+   "category": "Performance",
+   "severity": "medium",
+   "comment": "fileEmpty reads the whole file into memory (readAllBytes, then builds a String) just to check whether it is empty. Large internal-storage files can cause heavy memory use or an OutOfMemoryError during template rendering. The check should stream only enough bytes to find a non-whitespace character. It could also use the storage size attribute. Note that the whitespace-only semantics (isBlank) are also surprising for a function named 'empty'. They differ from fileSize, which would report a non-zero size."
+  },
+  {
+   "path": "core/src/main/java/io/kestra/core/runners/pebble/functions/FileExistsFunction.java",
+   "start_line": 19,
+   "end_line": 19,
+   "side": "right",
+   "category": "Maintainability and Readability",
+   "severity": "low",
+   "comment": "The error message names the wrong function ('fileSize'). The same problem is in FileEmptyFunction, whose message says 'read'. Users who omit the argument get a misleading error. Each message should name its own function. FileEmptyFunction also has an unused import (io.micronaut.context.annotation.Value). The authorization logic is duplicated across the new classes. The copy in FileEmptyFunction needs @SuppressWarnings on checkIfFileFromParentExecution."
+  }
+ ],
+ "one_high": [
+  {
+   "path": "core/src/main/java/io/kestra/core/runners/pebble/functions/FileEmptyFunction.java",
+   "start_line": 74,
+   "end_line": 76,
+   "side": "right",
+   "category": "Performance",
+   "severity": "medium",
+   "comment": "`fileEmpty` loads the whole file into memory with `readAllBytes()`, then builds a `String` from it and calls `isBlank()`. Internal storage files can be very large, so one template evaluation can use a lot of heap or cause an OOM. The check also treats a file that holds only whitespace as empty, which differs from the usual meaning of 'empty'. It also decodes arbitrary binary content as UTF-8. Use a size check (for example `storageInterface.getAttributes(...).getSize() == 0`), or read a bounded prefix and stop at the first non-whitespace byte, instead of reading the whole file."
+  },
+  {
+   "path": "core/src/main/java/io/kestra/core/runners/pebble/functions/FileExistsFunction.java",
+   "start_line": 62,
+   "end_line": 73,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "Both new functions cast `flow` and `execution` from the context and call `.get(...)` on them without a null check. If either variable is missing, for example when the template is rendered outside an execution context, this throws a raw `NullPointerException` rather than a descriptive `PebbleException`. The same code is copied into `FileEmptyFunction`. Both classes also carry copy-pasted error messages that name the wrong function (`FileExistsFunction` says 'fileSize', `FileEmptyFunction` says 'read'). The `IllegalArgumentException` text says 'Unable to read the file', which is also wrong for an existence check. The duplicated validation logic should be moved into a shared helper."
+  }
+ ],
+ "two_low": [
+  {
+   "path": "core/src/main/java/io/kestra/core/runners/pebble/functions/FileEmptyFunction.java",
+   "start_line": 74,
+   "end_line": 76,
+   "side": "right",
+   "category": "Performance",
+   "severity": "medium",
+   "comment": "fileEmpty reads the whole file into memory with readAllBytes(), then builds a String and calls isBlank(). A large internal-storage file can cause heavy memory use or OOM just to check emptiness. It also treats a file containing only whitespace as empty, which differs from what 'empty' means for the file size. Read only until the first non-whitespace byte, or use a size check, so the cost doesn't depend on file size."
+  },
+  {
+   "path": "core/src/main/java/io/kestra/core/runners/pebble/functions/FileExistsFunction.java",
+   "start_line": 19,
+   "end_line": 19,
+   "side": "right",
+   "category": "Maintainability and Readability",
+   "severity": "low",
+   "comment": "ERROR_MESSAGE refers to the 'fileSize' function, so a missing 'path' argument to fileExists reports the wrong function name. FileEmptyFunction has the same copy-paste problem: its message names the 'read' function and mentions namespace files, which it doesn't support (it only accepts kestra:/// URIs). Both messages should name the function they belong to. The two classes also duplicate the URI validation and parent-execution check code, which would be easier to maintain in a shared helper."
+  }
+ ]
+}

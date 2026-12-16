@@ -1,0 +1,113 @@
+{
+  "context": "diff_only",
+  "cost_usd_reported": 0.08259,
+  "effort": "high",
+  "elapsed_seconds": 49.63,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "`Chunked` writes chunks straight into the final blob path (`c.GetFile(d)`) with `O_CREATE|O_WRONLY`. It does not use a temp file and rename, and it never checks the digest of the whole file. It also treats an existing file as complete when its size matches. Chunks are written concurrently with `WriteAt`, so if a pull is interrupted after a later chunk lands, the file is already full length while earlier ranges are still zero-filled. On the next pull, `exists(l)` (size check via `c.Get`) and this `info.Size() == size` shortcut both treat that blob as finished. The corrupt blob is then cached permanently under a digest it doesn't match. An existing file that is too large is also never truncated.",
+      "end_line": 37,
+      "path": "server/internal/cache/blob/chunked.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 26
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Errors from `c.Chunked` and from the `chunksums` iterator only go to `t.update`, followed by `continue`/`break`. They are never returned from `Pull` and never reach the errgroup. If the chunksums request fails, or a chunk line is malformed partway through, `g.Wait()` can return nil and `Pull` carries on writing or linking the manifest. That layer is missing or only partly downloaded, yet the pull reports success.",
+      "end_line": 489,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "high",
+      "side": "right",
+      "start_line": 477
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Blob and chunk requests are now built with `http.NewRequestWithContext` instead of `r.newRequest`. The old code used `r.newRequest`, which adds the registry authentication and headers. Layers under the threshold are fetched from the registry's own `/v2/.../blobs/<digest>` endpoint, so pulls that need auth (for example private models) will now fail.",
+      "end_line": 504,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 498
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`blobURL` is read from the `Content-Location` header without checking it. If the header is missing, every chunk request gets an empty URL and fails. If it is a relative URL, which `Content-Location` allows, it is never resolved against the request URL. Nothing checks that the returned chunk ranges stay within `[0, l.Size)` or cover the whole layer, and there is no final whole-blob digest check. A partial or bad chunksums response can therefore leave a blob that doesn't match `l.Digest`.",
+      "end_line": 772,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 772
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`trackingReader` adds bytes to the shared `progress` counter as they are read, and the count is never rolled back. When a chunk is retried after a partial read, or fails its hash check, those bytes are counted again. Reported progress can then go past `l.Size`.",
+      "end_line": 526,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 524
+    },
+    {
+      "category": "Code Defect",
+      "comment": "For a zero-size layer this builds `Chunk{Start: 0, End: -1}`, so the request header becomes the invalid `Range: bytes=0--1`. The registry is likely to reject it (e.g. with 416), and the pull fails on an otherwise valid empty blob.",
+      "end_line": 729,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 715
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`MarshalJSON` used to emit a config holding the explicit placeholder digest `sha256:000\u2026`. It now emits a zero-value `Layer`, whose digest is the zero `blob.Digest`. The comment above says the server's commit phase expects a config, so if the zero digest serializes as empty or invalid, pushes may be rejected. The previously well-defined placeholder is gone.",
+      "end_line": 609,
+      "path": "server/internal/client/ollama/registry.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 606
+    },
+    {
+      "category": "Code Defect",
+      "comment": "A successful streaming pull no longer sends a final `{\"status\":\"success\"}` message. Progress updates also have an empty `status` and put the model name in the `digest` field. That breaks the existing `/api/pull` streaming contract: clients that wait for `status == \"success\"` or that key progress on layer digests will misbehave. Errors are still returned with HTTP 200.",
+      "end_line": 327,
+      "path": "server/internal/registry/server.go",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 316
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "The ticker made by `time.NewTicker(time.Hour)` is never stopped (`defer t.Stop()` was removed), so each pull request leaves a live ticker behind.",
+      "end_line": 281,
+      "path": "server/internal/registry/server.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 280
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "`TestRegistryPullChunking` is skipped with \"TODO: BRING BACK BEFORE LANDING\". That leaves the new chunked download path, the main change in this PR, without test coverage.",
+      "end_line": 535,
+      "path": "server/internal/client/ollama/registry_test.go",
+      "severity": "low",
+      "side": "right",
+      "start_line": 535
+    }
+  ],
+  "input_tokens": 21362,
+  "instance_id": "ollama__ollama#pr9746",
+  "language": "Go",
+  "model": "claude-sonnet-5-5",
+  "n_findings": 10,
+  "output_tokens": 7304,
+  "pack_sha256": "63a86078fe9be0cf887b78e64497c4df7e83c10dec5bc8870df8549f86b43326",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 5395,
+  "recorded_at": "2026-11-30T02:09:41.958043Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

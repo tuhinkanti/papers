@@ -1,0 +1,94 @@
+Pull Request: ollama__ollama#pr9746
+
+=== REFERENCE COMMENTS (21) ===
+[REF 0] path=cmd/cmd.go lines=800-800 cat=Code Defect note=The change removed digest truncation after prefix removal, causing progress bars to display full 64-character digests instead of the intended 12-character prefixes. This occurred when replacing `resp.Digest[7:19]` with an untruncated `digest` variable after `TrimPrefix`.
+[REF 1] path=cmd/cmd.go lines=801-801 cat=Code Defect note=Logic issue: Hardcoding the initial progress value to 0 instead of using resp.Completed will cause the progress bar to incorrectly start from zero even if there's already downloaded data. This breaks progress tracking when resuming downloads.
+
+[REF 2] path=server/internal/cache/blob/chunked.go lines=32-35 cat=Code Defect note=If the file exists and is larger than `size`, opening it without `os.O_TRUNC` will preserve the extra data at the end of the file. This means the final file will be larger than `size` and potentially corrupt. Consider truncating the file if it is larger than `size`.
+
+[REF 3] path=server/internal/cache/blob/chunked.go lines=56-60 cat=Code Defect note=This EOF handling may be incorrect. io.CopyN returns EOF when it successfully reads exactly n bytes. This code converts ALL EOF errors to ErrUnexpectedEOF, even when the read was successful. Should differentiate between successful completion (nil error) vs actual short read (true ErrUnexpectedEOF).
+
+[REF 4] path=server/internal/cache/blob/chunked.go lines=63-66 cat=Code Defect note=The Close method will cause a nil pointer dereference panic when c.f is nil (pre-validated case). According to the comment on line 24, 'nil means pre-validated'. The Chunked method returns &Chunker{} with nil f when the file already exists and has the correct size (line 33). In this case, calling Close() will panic. You should add a nil check before closing the file.
+
+```suggestion
+// Close closes the underlying file.
+func (c *Chunker) Close() error {
+	if c.f == nil {
+		return nil
+	}
+	return c.f.Close()
+}
+```
+[REF 5] path=server/internal/chunks/chunks.go lines=37-37 cat=Maintainability and Readability note=fmt %q expects a string; here `s` is a type parameter (string or []byte). While it will likely work via interface formatting, it can produce confusing output for []byte and is less explicit. Consider formatting `string(s)` in all error paths to ensure consistent quoting.
+
+```suggestion
+  return Chunk{}, fmt.Errorf("chunks: invalid range %q: missing '-'", string(s))
+```
+[REF 6] path=server/internal/chunks/chunks.go lines=41-41 cat=Maintainability and Readability note=Error messages use "invalid start to %q" / "invalid end to %q" which reads like a typo (likely meant "in" or "for"). Consider rephrasing for clarity and consistency with the earlier message ("invalid range %q").
+
+```suggestion
+  return Chunk{}, fmt.Errorf("chunks: invalid start in %q: %v", s, err)
+```
+[REF 7] path=server/internal/client/ollama/registry.go lines=421-425 cat=Code Defect note=Concurrency/progress accounting concern: `trackingReader.Read` adds bytes even when `err != nil` (including non-EOF errors). This can over-report progress if the read fails mid-stream and then the chunk is retried, effectively double-counting bytes read from failed attempts. Consider only adding bytes when `err == nil || errors.Is(err, io.EOF)` AND the chunk write succeeds, or reset/decrement on retry, or move progress update to after successful `chunked.Put`.
+[REF 8] path=server/internal/client/ollama/registry.go lines=430-430 cat=Maintainability and Readability note=There is a typo in the comment: 'then' should be 'than'.
+
+```suggestion
+// For layers larger than [Registry.MaxChunkSize], the layer is downloaded in
+```
+[REF 9] path=server/internal/client/ollama/registry.go lines=477-482 cat=Performance note=Resource leak: `defer chunked.Close()` is called inside the loop, which means all chunked objects will remain open until the entire Pull() function returns, not when each individual layer download completes. This could lead to excessive open file handles when pulling models with many layers. Consider closing chunked after the goroutine completes, or restructure to ensure timely cleanup.
+
+[REF 10] path=server/internal/client/ollama/registry.go lines=482-482 cat=Code Defect note=There is a potential race condition here. The `defer chunked.Close()` is called at function exit, but `chunked` is being used inside goroutines spawned via `g.Go()`. The `errgroup.Wait()` call ensures all goroutines complete before the function returns, but if any goroutine errors out early, the Close() might be called while other goroutines are still trying to use `chunked`. The Close() should be called after `g.Wait()` returns, not via defer at the function level.
+[REF 11] path=server/internal/client/ollama/registry.go lines=606-606 cat=Maintainability and Readability note=The comment states that Config is "always set to an empty digest", but the code no longer explicitly sets the Config field. It now relies on the zero-value of the Layer struct. Consider updating the comment to reflect this change, or verify that the zero-value Layer produces the same JSON output as the previous `&Layer{Digest: emptyDigest}` implementation.
+
+[REF 12] path=server/internal/client/ollama/registry.go lines=718-728 cat=Code Defect note=Potential edge case issue: If `l.Size` is 0, then `End: l.Size - 1` would be `-1`, which is invalid for a chunk range. This could cause issues when downloading layers with 0 size. Please add a check or handle this edge case.
+
+```suggestion
+ 		if l.Size == 0 {
+ 			// Handle zero-size layer
+ 			yield(chunksum{
+ 				URL:    fmt.Sprintf("%s://%s/v2/%s/%s/blobs/%s", scheme, n.Host(), n.Namespace(), n.Model(), l.Digest),
+ 				Chunk:  blob.Chunk{Start: 0, End: 0},
+ 				Digest: l.Digest,
+ 			}, nil)
+ 			return
+ 		}
+ 		cs := chunksum{
+ 			URL: fmt.Sprintf("%s://%s/v2/%s/%s/blobs/%s",
+ 				scheme,
+ 				n.Host(),
+ 				n.Namespace(),
+ 				n.Model(),
+ 				l.Digest,
+ 			),
+ 			Chunk:  blob.Chunk{Start: 0, End: l.Size - 1},
+ 			Digest: l.Digest,
+ 		}
+```
+[REF 13] path=server/internal/client/ollama/registry.go lines=772-774 cat=Code Defect note=Potential nil/empty header handling: `Content-Location` is required to build chunk download URLs, but if the header is missing/empty you'll later create requests with an empty URL. Add a validation (non-empty, valid URL) and return a clear error before scanning the body.
+[REF 14] path=server/internal/client/ollama/registry.go lines=783-787 cat=Code Defect note=Error handling bug: on invalid digest parse, the returned error drops the underlying parse error (and formats bytes with %q but passes []byte). Prefer `fmt.Errorf("invalid digest %q: %w", string(s.Bytes()), err)` so callers can diagnose the exact cause.
+[REF 15] path=server/internal/registry/server.go lines=199-202 cat=Maintainability and Readability note=Grammar error in comment: 'if the client decisively it to false' should be 'if the client decisively set it to false' or 'if the client decided to set it to false'.
+
+[REF 16] path=server/internal/registry/server.go lines=280-281 cat=Performance note=Resource leak: The ticker 't' is created but never stopped. This will cause a goroutine leak. Add 'defer t.Stop()' after creating the ticker to ensure proper cleanup.
+
+[REF 17] path=server/internal/registry/server.go lines=283-290 cat=Code Defect note=Logic risk: the ticker only starts (Reset to 100ms) when `n > 0`. If the pull errors/finishes before any progress update with `n > 0`, no periodic updates will be emitted for up to 1 hour (until the initial ticker fires). Consider calling `start()` immediately after creating the trace (or use a short initial ticker) and/or send an initial progress update before starting the pull.
+[REF 18] path=server/internal/registry/server.go lines=294-294 cat=Code Defect note=The progress update JSON incorrectly repurposes the 'Digest' field to transmit the model name string, violating its semantic meaning as a content identifier; introduce a dedicated 'Model' field to maintain data integrity and prevent client-side parsing errors.
+[REF 19] path=server/internal/registry/server.go lines=316-327 cat=Code Defect note=Logic error: When the pull completes successfully (err == nil), no success status is sent to the client. The code should encode a success status before returning. Add 'enc.Encode(progressUpdateJSON{Status: "success"})' in the else branch or after the if block.
+
+[REF 20] path=server/internal/cache/blob/cache.go lines=410-411 cat=Code Defect note=Potential panic: Write() now writes to `w.w`, but `checkWriter` only documents that `w` is "set by creator". If any code path constructs `checkWriter` without setting `w.w`, `w.w.Write(p)` will nil-deref. Consider defaulting `w.w = w.f` in the struct (e.g., in a constructor) or adding a defensive nil check (returning an error) before use.
+
+```suggestion
+	w   io.Writer // underlying writer; defaults to f when nil
+	n   int64
+```
+
+=== CANDIDATE FINDINGS (8) ===
+[FINDING 0] path=server/internal/client/ollama/registry.go lines=542-553 cat=Security Vulnerability comment=The chunked path verifies each chunk against a checksum supplied by the chunksums endpoint, but never verifies the assembled blob against the layer digest in the manifest. A matching chunk and checksum only prove that they agree with each other, not that the assembled bytes are the requested blob. Verify the final size and SHA-256 against the manifest before publishing the blob or linking the model.
+[FINDING 1] path=server/internal/cache/blob/chunked.go lines=26-36 cat=Code Defect comment=Writing directly to the final cache path breaks the size-based cache check. If the highest-offset chunk finishes before an earlier chunk fails, the file already has the expected size despite containing holes or partial data. A later or concurrent pull can treat it as cached and skip verification. Write to a staging file and publish it atomically only after all chunks have succeeded.
+[FINDING 2] path=server/internal/client/ollama/registry.go lines=477-488 cat=Code Defect comment=Cache-open and chunksums iteration errors are reported only through the trace. Neither reaches g.Wait(), so Pull can link the manifest and return nil even when a required layer was not downloaded, for example when the chunksums endpoint returns 404. Preserve these errors, wait for any started workers, and return the failure before committing the manifest.
+[FINDING 3] path=server/internal/client/ollama/registry.go lines=797-808 cat=Security Vulnerability comment=Parsed ranges are scheduled without checking them against the manifest's layer size, and Chunker.Put does not enforce its stored size either. Registry-supplied offsets can therefore extend the cache file beyond its declared bounds. Reject out-of-bounds ranges before scheduling writes and require exact, non-overlapping coverage of the layer before accepting it.
+[FINDING 4] path=server/internal/client/ollama/registry.go lines=499-503 cat=Code Defect comment=The below-threshold path now constructs its registry blob request with http.NewRequestWithContext instead of r.newRequest. This drops the configured Authorization and User-Agent headers from a request that previously included them, so authenticated registries can reject pulls of small layers. Preserve the registry request builder for direct blob requests without forwarding credentials to arbitrary Content-Location hosts.
+[FINDING 5] path=server/internal/registry/server.go lines=318-324 cat=Code Defect comment=A successful streaming pull now ends after an aggregate progress message with an empty status; it never emits the previous terminal {"status":"success"} event. Clients that use that event to confirm completion can no longer distinguish an orderly success from a stream that ended early. Restore the terminal success event and assert it in the streaming test.
+[FINDING 6] path=server/internal/cache/blob/chunked.go lines=56-60 cat=Code Defect comment=io.CopyN stops at the expected size, so the new path accepts an oversized response if its prefix has the expected digest. This regresses the old small-layer path, which passed the entire body to DiskCache.Put and rejected extra bytes. Preserve exact-length validation for whole-blob responses and validate the returned range and length for partial responses.
+[FINDING 7] path=server/internal/client/ollama/registry_test.go lines=535-535 cat=Maintainability and Readability comment=The PR skips the existing test for the download path it replaces and adds no chunksums integration test. Update the fixture to serve chunksums and ranged blob responses, then re-enable the test so it checks that concurrent downloads assemble the expected bytes and that failed downloads are not published.
+
+Return ONLY the JSON object with semantic matches.

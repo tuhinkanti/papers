@@ -1,0 +1,79 @@
+diff --git a/src/metabase/run_tracking/db.clj b/src/metabase/run_tracking/db.clj
+index 97e28f02cce2..148ac2c46bb9 100644
+--- a/src/metabase/run_tracking/db.clj
++++ b/src/metabase/run_tracking/db.clj
+@@ -55,11 +55,15 @@
+    :where  [:and (active-clause active) [:in :id ids]]})
+ 
+ (mu/defn inactive-ids
+-  "The ids among `ids` of the `model` rows that no longer match `active`."
+-  [model  :- :keyword
+-   active :- ActivePredicate
+-   ids    :- [:sequential ms/PositiveInt]]
+-  (mdb/select-batched-set #(t2/select-fn-set :id model {:where [:and [:in :id %] [:not (active-clause active)]]}) ids))
++  "The ids among `ids` of the `model` rows that no longer match `active`, a row whose column is NULL included."
++  [model           :- :keyword
++   [column value]  :- ActivePredicate
++   ids             :- [:sequential ms/PositiveInt]]
++  ;; `NOT (column = value)` is NULL, so not a match, for a NULL column, and an ended run has a NULL `is_active`
++  (mdb/select-batched-set #(t2/select-fn-set :id model {:where [:and
++                                                                [:in :id %]
++                                                                [:or [:= column nil] [:not= column value]]]})
++                          ids))
+ 
+ (mu/defn lock-active-stale-rows
+   "The `model` rows matching `active` and any one of `stale`, locked for update."
+diff --git a/test/metabase/run_tracking/core_test.clj b/test/metabase/run_tracking/core_test.clj
+index d26fcd8aa81d..e1072333b6f2 100644
+--- a/test/metabase/run_tracking/core_test.clj
++++ b/test/metabase/run_tracking/core_test.clj
+@@ -125,3 +125,25 @@
+         (is (recent? beat) "a passed, still-active id is stamped")
+         (is (not (recent? skip)) "an id not in the list is left to go stale")
+         (is (not (recent? done)) "an inactive id is not stamped (active guard)")))))
++
++;;; --------------------------------------- heartbeat-and-reconcile! ----------------------------------------
++
++(deftest heartbeat-and-reconcile!-gone-test
++  (testing "calls on-gone for each run that has ended, and not for a run that is active or has no row"
++    (mt/with-temp [:model/Transform    {t1 :id}       {}
++                   :model/Transform    {t2 :id}       {}
++                   :model/TransformRun {active :id}   {:transform_id t1 :status :started :is_active true
++                                                       :run_method :manual :start_time (minutes-ago 10)}
++                   :model/TransformRun {timeout :id}  {:transform_id t1 :status :timeout :is_active nil
++                                                       :run_method :manual :start_time (minutes-ago 10)}
++                   :model/TransformRun {canceled :id} {:transform_id t2 :status :canceled :is_active nil
++                                                       :run_method :manual :start_time (minutes-ago 10)}]
++      (let [beat (atom nil)
++            gone (atom [])]
++        (rt/heartbeat-and-reconcile! {:model      :model/TransformRun
++                                      :active     [:is_active true]
++                                      :ids        [active timeout canceled Integer/MAX_VALUE]
++                                      :heartbeat! #(reset! beat %)
++                                      :on-gone    #(swap! gone conj %)})
++        (is (= [active timeout canceled Integer/MAX_VALUE] @beat))
++        (is (= [timeout canceled] @gone))))))
+diff --git a/test/metabase/transforms/canceling_test.clj b/test/metabase/transforms/canceling_test.clj
+index 066fb550b04f..5d997d07a52a 100644
+--- a/test/metabase/transforms/canceling_test.clj
++++ b/test/metabase/transforms/canceling_test.clj
+@@ -160,3 +160,19 @@
+               (finally
+                 (.cancel heartbeat true)
+                 (canceling/chan-end-run! run-id)))))))))
++
++(deftest heartbeat-cancels-a-run-that-was-ended-elsewhere-test
++  (testing "a run that another path marked as ended gets the cancel signal, so its local work stops"
++    (mt/with-temp [:model/Transform    {transform-id :id} {}
++                   :model/TransformRun {run-id :id}       (assoc run-defaults :transform_id transform-id)]
++      (let [cancel-chan (a/promise-chan)]
++        (canceling/chan-start-run! run-id cancel-chan)
++        (try
++          (canceling/heartbeat-and-reconcile-runs!)
++          (is (nil? (a/poll! cancel-chan))
++              "no signal while the run is active")
++          (t2/update! :model/TransformRun :id run-id {:status :timeout :is_active nil :end_time (OffsetDateTime/now)})
++          (canceling/heartbeat-and-reconcile-runs!)
++          (is (= :cancel! (a/poll! cancel-chan)))
++          (finally
++            (canceling/chan-end-run! run-id)))))))

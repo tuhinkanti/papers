@@ -1,0 +1,33 @@
+{
+ "model": "claude-sonnet-5-5",
+ "instance_id": "infiniflow__ragflow#pr6691",
+ "arm": "high",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "graphrag/entity_resolution.py",
+   "start_line": 113,
+   "end_line": 115,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The lambda passed to `nursery.start_soon` captures `merging_nodes` by reference, not by value. The loop body has no checkpoint, so the spawned tasks only run after the loop finishes. Every task then sees the last component's `merging_nodes`, and the other connected components are never merged. The PR fixes `.nodes` on the set, but this still gives wrong merge results whenever there is more than one component. The concurrent tasks also mutate the same shared `graph` and `change`. Bind the value at call time, for example `nursery.start_soon(self._merge_graph_nodes, graph, merging_nodes, change)` or `functools.partial`."
+  },
+  {
+   "path": "graphrag/utils.py",
+   "start_line": 441,
+   "end_line": 442,
+   "side": "right",
+   "category": "Performance",
+   "severity": "low",
+   "comment": "The deletes now run one at a time: each `await trio.to_thread.run_sync(...)` blocks the loop until the previous doc-store delete finishes. The surrounding `async with trio.open_nursery()` no longer starts any tasks, so it does nothing. With many removed edges after entity resolution, this is a sequential round trip per edge. The line is also indented with 17 spaces instead of the 16 used by the surrounding code. To keep concurrency, bind the loop variables with `functools.partial` or default arguments and keep `start_soon` with `to_thread.run_sync`. Otherwise drop the unused nursery."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 9837,
+ "output_tokens": 1826,
+ "reasoning_tokens": 0,
+ "cost_usd_reported": 0.057604,
+ "seconds": 14.8,
+ "missing_usage": false
+}

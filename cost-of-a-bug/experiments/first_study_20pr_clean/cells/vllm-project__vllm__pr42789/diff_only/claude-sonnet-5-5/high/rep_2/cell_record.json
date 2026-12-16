@@ -1,0 +1,95 @@
+{
+  "context": "diff_only",
+  "cost_usd_reported": 0.053911799999999996,
+  "effort": "high",
+  "elapsed_seconds": 28.163,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "For channel-wise checkpoints (group_size=None, so -1), the weight key is built as QuantKey(int8, ScaleDesc(float32, static, GroupShape(-1, 1))). CPUExpertsInt4._supports_quant_scheme only accepts the four bfloat16 group keys (1,128), (1,64), (1,32) and (1,-1). QuantKey comparison is exact, so the channel-wise key never matches and select_w4a8_int8_moe_backend raises during __init__. Group sizes other than 32/64/128 (for example 256) fail the same way. The old code ran all of these on the dynamic_4bit_int_moe kernel, so this is a regression for W4A8 checkpoints that previously loaded.",
+      "end_line": 111,
+      "path": "vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a8_int8.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 94
+    },
+    {
+      "category": "Code Defect",
+      "comment": "group_size comes from the activation and block-shape fields of the quant config, but make_w4a8_int8_moe_quant_config fills the activation descriptors (_a1/_a2) with the weight GroupShape. For channel-wise the shape is (-1, 1), not per-token, so is_per_act_token is False and group_size becomes block_shape[1] == 1 instead of -1. The kernel would then read the packed weights with the wrong group size. The activations are actually quantized dynamically per token inside the kernel, so the weight group shape should not be put in the activation descriptors. Pass the real group size through some other route, for example a constructor argument or the weight descriptor.",
+      "end_line": 216,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "high",
+      "side": "right",
+      "start_line": 212
+    },
+    {
+      "category": "Code Defect",
+      "comment": "_a1 and _a2 are set to FusedMoEQuantDesc(shape=group_shape), which is the weight quantization group shape. The activations are unquantized BF16/FP and quantized dynamically per token inside the kernel. Because of this mismatch, derived properties such as block_shape and is_per_act_token give wrong answers, which causes the wrong group_size above, and prepare/finalize may also treat the activations as block-quantized.",
+      "end_line": 188,
+      "path": "vllm/model_executor/layers/fused_moe/oracle/w4a8_int8.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 177
+    },
+    {
+      "category": "Code Defect",
+      "comment": "Only the Default, Renormalize and RenormalizeNaive routing methods are accepted, and apply() hardcodes scoring_func='softmax'. The old path passed layer.use_grouped_topk and layer.renormalize straight to select_experts, so models with grouped-topk or other routing methods (for example DeepSeek-style) worked before. Backend selection now rejects them.",
+      "end_line": 108,
+      "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 97
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The test passes activation_kind=1 (SwiGLU_Ug / OAI-style, SiLU(u)*g). The reference uses _silu_and_mul, which is SiLU(first half) * second half, the standard SiLU path (kind 2). Because the activations differ, the comparison checks the wrong thing and is likely to fail. Use activation_kind=2 to match the reference.",
+      "end_line": 266,
+      "path": "tests/kernels/moe/test_cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 264
+    },
+    {
+      "category": "Performance",
+      "comment": "The reference weights are dequantized with element-by-element Python loops. For configs like (768, 2048, 16, ...) that is about 16*1536*2048 + 16*2048*768 \u2248 75M scalar tensor operations, repeated for every M and seed. The suite will be extremely slow or time out. Use vectorized dequantization instead: repeat_interleave the scales and multiply. Also, the bias is added to every weight element rather than to the matmul output, which is wrong whenever has_bias is used.",
+      "end_line": 177,
+      "path": "tests/kernels/moe/test_cpu_int4_moe.py",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 158
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "kInt4W4A8StaticGroupSym is described as a 'generic group-wise with flexible group size' key, but QuantKey matching is exact equality. It only matches GroupShape(1, -1), which is the per-token shape, so it does not act as a wildcard for arbitrary group sizes. The comment is misleading.",
+      "end_line": 207,
+      "path": "vllm/model_executor/layers/quantization/utils/quant_utils.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 203
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The new non-monolithic apply() calls moe_kernel.apply with precomputed topk_weights and topk_ids. The kernel is built only from CPUExpertsInt4, which is a FusedMoEExpertsMonolithic, so this path cannot work and will fail if it is ever reached.",
+      "end_line": 332,
+      "path": "vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a8_int8.py",
+      "severity": "low",
+      "side": "right",
+      "start_line": 311
+    }
+  ],
+  "input_tokens": 39390,
+  "instance_id": "vllm-project__vllm#pr42789",
+  "language": "Python",
+  "model": "claude-sonnet-5-5",
+  "n_findings": 8,
+  "output_tokens": 3979,
+  "pack_sha256": "bf800b43d815296adb0b66066445a02be0ed921d12add0099155bd6347b07ec3",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 2052,
+  "recorded_at": "2026-12-01T07:01:59.079246Z",
+  "replicate": 2,
+  "status": "DELIVERED"
+}

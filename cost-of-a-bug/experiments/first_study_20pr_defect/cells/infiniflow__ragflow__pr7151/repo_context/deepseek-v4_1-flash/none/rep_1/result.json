@@ -1,0 +1,44 @@
+{
+  "effort": "none",
+  "elapsed_seconds": 13.784,
+  "finish_reason": "stop",
+  "http_status": 200,
+  "input_tokens": 40200,
+  "model": "deepseek-v4.1-flash",
+  "output_tokens": 1678,
+  "reason": null,
+  "reasoning_text": "",
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-11-30T00:41:03.617610Z",
+  "reported_model": "deepseek-v4.1-flash",
+  "status": "DELIVERED",
+  "text": "{\"findings\": [{\"path\": \"rag/utils/infinity_conn.py\", \"start_line\": 72, \"end_line\": 84, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"equivalent_condition_to_str now converts every keyword field (source_id, kb_id-derived *_kwd, entity_kwd, from_entity_kwd, etc.) into filter_fulltext() full-text match expressions instead of exact IN/equality comparisons. This changes semantics for callers such as set_graph's delete of removed edges ({'from_entity_kwd': from_node, 'to_entity_kwd': to_node}) and the entity deletion ({'entity_kwd': sorted(change.removed_nodes)}) \u2014 filter_fulltext tokenizes and matches partially, so it can match unrelated entities/edges (or fail to match entities whose names contain separators/punctuation), causing wrong rows to be deleted/updated. For non-list keyword strings the value is interpolated without escaping single quotes (the list branch escapes with item.replace(\\\"'\\\",\\\"''\\\") but the scalar branch does not), so an entity/relationship keyword containing a quote will break the generated filter and raise.\"}, {\"path\": \"rag/utils/infinity_conn.py\", \"start_line\": 574, \"end_line\": 584, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"In the new 'remove' handling, when v is a string the code looks up clmns[v] and assigns newValue[v] = de, but it never deletes the 'remove' key itself from newValue. The loop iterates over a copy of the keys, so newValue['remove'] remains and is passed to table_instance.update(filter, newValue). Also clmns[v] will raise KeyError if v is not a real column name. Additionally, the check `if ty.lower().find(\\\"cha\\\")` is truthy for non-char column types (e.g. find returns -1 which is truthy), which is the same latent bug as exists() but becomes ever more reachable here.\"}, {\"path\": \"rag/utils/infinity_conn.py\", \"start_line\": 589, \"end_line\": 607, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"high\", \"comment\": \"The remove-from-list logic is broken in several ways: (1) row_to_opt is captured before any updates, then the grouped updates build `filter + \\\" AND id in (...)\\\"`, but `filter` is the whole original condition (without a sub-expression being set), so the AND may not be valid depending on the filter contents; (2) the iteration variable `id` shadows nothing but the DataFrame index from getFields is the row id \u2014 if the filter yields no matching ids the remove is silently skipped; (3) `newValue` may have had other fields already normalized to string forms (e.g. joined with ###), but the per-row update writes only `{k: \\\"###\\\".join(v)}` and does not touch/merge the other pending newValue fields, so depending on the backend concurrent/serial update ordering the list-removal update and the main table_instance.update(filter, newValue) can overwrite each other. Also `v` from json.loads is a list, and `\\\"###\\\".join(v)` fails if the list contains non-string elements.\"}, {\"path\": \"rag/utils/infinity_conn.py\", \"start_line\": 592, \"end_line\": 592, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"getFields is called with col_to_remove only, so the returned dict contains only those columns, but the loop later accesses old_v[k] for every k in removeValue. That is consistent here, but if getFields returns an empty dict for a column that has zero non-null rows the subsequent `remove_v in old_v[k]` will raise KeyError. The removal path is not guarded against missing keys or None values (a NULL keyword column will be None rather than a list and `remove_v in None` raises TypeError).\"}, {\"path\": \"graphrag/utils.py\", \"start_line\": 567, \"end_line\": 572, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"rebuild_graph now relies on `len(es_res) == 0` to break the pagination loop after getFields. getFields returns a dict keyed by id, and the loop offset i is incremented by bs regardless of how many rows were actually returned. Because getFields deduplicates by id, any duplicate ids in a page (or rows filtered out when getFields builds result) can make the page shorter than bs and cause the next page to skip rows. More importantly, breaking only when empty works, but if a page legitimately returns fewer rows than bs it does not break early, which is fine; the original getTotal check was total across the whole search, so this is okay for correctness only as long as the underlying search truly paginates. Combined with the removed getTotal check, a transient empty page in the middle (cursor semantics) will terminate the rebuild and silently drop the rest of the graph.\"}, {\"path\": \"graphrag/utils.py\", \"start_line\": 574, \"end_line\": 579, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"For the entity loop, d['entity_kwd'] is expected to be a single string per entity record, but the code takes only d['entity_kwd'][0] when it is a list. In infinity getFields splits keyword columns with '###', so a single entity whose name itself contains '###' (or any multi-keyword entity row) will be truncated to the first segment, producing a different node key than the one used when the graph was originally written and breaking the from/to edge join in the relation loop. The same truncation applies to from_entity_kwd/to_entity_kwd at lines 597-598, so edges may be silently dropped due to key mismatch.\"}, {\"path\": \"graphrag/utils.py\", \"start_line\": 568, \"end_line\": 569, \"side\": \"right\", \"category\": \"Performance\", \"severity\": \"low\", \"category_note\": \"\", \"comment\": \"The commented-out getTotal calls leave dead code and removed the only check that distinguished an empty result set from an exhausted page range. Combined with the change from `return None` to `break` on empty relation results, an all-entity/no-relation or no-entity KB now falls through to the `len(graph.nodes) == 0` check, which is fine, but the removed early termination means we rely solely on getFields returning an empty dict, and the outer `for i in range(0, 1024*bs, bs)` will otherwise keep issuing searches up to 1024 iterations. Not a correctness bug but leaves hard-coded 1024*bs magic and no clear loop contract.\"}, {\"path\": \"rag/utils/infinity_conn.py\", \"start_line\": 577, \"end_line\": 580, \"side\": \"right\", \"category\": \"Code Defect\", \"severity\": \"medium\", \"comment\": \"In the string branch of 'remove', newValue[v] is set to the column default `de` but the surrounding code never removes newValue['remove'] (only the dict branch does `del newValue[k]`). So when v is a str, the resulting update dict contains both the target column reset and the literal 'remove' key=\\\"...\\\" which will be sent to table_instance.update and likely cause an Infinity error or silently write an unexpected column.\"}]}",
+  "trace_visibility": "exposed",
+  "transport": "opencode-go-http",
+  "usage_raw": {
+    "completion_tokens": 1678,
+    "completion_tokens_details": {
+      "reasoning_tokens": 0
+    },
+    "cost": 0,
+    "opencode": {
+      "allowance": 0.00422208,
+      "billing_source": "go",
+      "list_cost": 0.0070368,
+      "tokens": {
+        "cache_read": 0,
+        "cache_write_1h": 0,
+        "cache_write_5m": 0,
+        "input": 40200,
+        "output": 1678,
+        "reasoning": 0
+      }
+    },
+    "prompt_tokens": 40200,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "total_tokens": 41878
+  }
+}

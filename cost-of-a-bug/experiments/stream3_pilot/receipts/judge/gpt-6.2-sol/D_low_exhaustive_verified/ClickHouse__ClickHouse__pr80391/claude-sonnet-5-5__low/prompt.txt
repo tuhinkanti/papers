@@ -1,0 +1,53 @@
+Pull Request: ClickHouse__ClickHouse#pr80391
+
+=== REFERENCE COMMENTS (11) ===
+[REF 0] path=src/Disks/DiskLocalCheckThread.cpp lines=35-38 cat=Code Defect note=Startup log uses `formatReadableTime(static_cast<double>(check_period_ms) * 1e6 /* ns */)`. This assumes `check_period_ms` is milliseconds and converts to nanoseconds by multiplying 1e6, which is correct, but it’s easy to misread and susceptible to overflow/precision loss when `check_period_ms` is large.
+
+Prefer using `std::chrono` conversions and pass an integer duration in nanoseconds if the API supports it, or at least cast to `UInt64` before multiply to avoid double precision issues.
+[REF 1] path=src/Disks/DiskLocalCheckThread.cpp lines=39-39 cat=Maintainability and Readability note=The logging statements in disk operations omit the disk name parameter, making it impossible to correlate log entries with specific disks in multi-disk environments. This affects both the new startup period log and the disk recovery message in the run method.
+[REF 2] path=src/Disks/DiskLocalCheckThread.cpp lines=41-41 cat=Maintainability and Readability note=Function parameters should be const since they are not modified. This improves code clarity and prevents accidental modification.
+
+[REF 3] path=src/Disks/DiskLocalCheckThread.cpp lines=41-44 cat=Maintainability and Readability note=The helper function `diskStatusChange` should be placed in an anonymous namespace or marked as `static` to limit its scope to this translation unit and avoid potential ODR (One Definition Rule) violations. Additionally, consider marking it as `constexpr` for compile-time evaluation.
+
+Suggested approach:
+```cpp
+namespace
+{
+    constexpr int diskStatusChange(bool old_val, bool new_val)
+    {
+        return static_cast<int>(new_val) - static_cast<int>(old_val);
+    }
+}
+```
+Or simply:
+```cpp
+static constexpr int diskStatusChange(bool old_val, bool new_val)
+{
+    return static_cast<int>(new_val) - static_cast<int>(old_val);
+}
+```
+
+[REF 4] path=src/Disks/DiskLocalCheckThread.cpp lines=64-64 cat=Maintainability and Readability note=Disk name should be included in readonly log message to identify the affected disk.
+
+[REF 5] path=src/Disks/DiskLocalCheckThread.cpp lines=77-77 cat=Maintainability and Readability note=Removing disk name from log messages reduces debuggability when multiple disks are present. Consider keeping the disk name in logs for easier troubleshooting.
+
+[REF 6] path=src/Disks/DiskLocalCheckThread.cpp lines=83-84 cat=Code Defect note=CurrentMetrics updates are added at the end, but `run()` can return early when `need_stop` is set, and more importantly it may throw from `disk->canRead()/canWrite()/isReadOnly()/isBroken()` depending on implementation. If an exception occurs mid-run, metrics may become stale or inconsistent.
+
+Consider wrapping the disk probing/decision logic in try/catch to (1) mark disk broken consistently and (2) still update metrics based on final state, or compute deltas right when state changes (immediately after setting `disk->readonly`/`disk->broken`) to avoid relying on re-reading `isReadOnly()/isBroken()`.
+
+Also: `readonly`/`broken` are sampled via methods (`isReadOnly/isBroken`) but state is mutated via fields (`disk->readonly`, `disk->broken`). Mixing access paths can lead to mismatches if the methods include extra logic. Prefer using one consistent API (either methods or fields) for both snapshot and mutation.
+[REF 7] path=src/Common/CurrentMetrics.cpp lines=400-400 cat=Maintainability and Readability note=The ReadonlyDisks metric description contains awkward phrasing and unnecessary implementation details; update it to "How many disks are marked as readonly during disk check." for clarity and conciseness.
+[REF 8] path=src/Common/CurrentMetrics.cpp lines=401-401 cat=Maintainability and Readability note=The proposed description for the `BrokenDisks` metric is overly specific regarding implementation details; update it to "How many disks are marked as broken during disk check." for clarity and consistency.
+[REF 9] path=src/Disks/DiskLocal.cpp lines=537-537 cat=Performance note=Logger initialization should use a fixed "DiskLocal" name instead of dynamically including the disk name to prevent unnecessary per-instance logger creation and memory overhead.
+[REF 10] path=src/Disks/DiskLocal.cpp lines=537-537 cat=Maintainability and Readability note=This change makes the logger name dynamic via `fmt::format`. Two concerns:
+1) This file does not explicitly include a fmt header (only `logger_useful.h` etc.). If fmt is currently available only via transitive includes, this can become a fragile build dependency. Consider adding the appropriate fmt include (e.g. `<fmt/format.h>` or the project’s wrapper) in this TU.
+2) Dynamic logger names can increase logger cardinality and may break existing log-level/config rules targeting the stable name `DiskLocal`. If stable config is desired, consider keeping `getLogger("DiskLocal")` and including `name_` in log messages, or use a supported child/logger component mechanism.
+
+=== CANDIDATE FINDINGS (5) ===
+[FINDING 0] path=src/Disks/DiskLocalCheckThread.cpp lines=84-84 cat=Code Defect comment=BrokenDisks is incremented when the checker marks a disk broken, but shutdown does not remove that contribution. A successful SYSTEM RESTART DISK clears broken in DiskLocal::startupImpl before the next check takes its initial snapshot, so the checker never observes the true-to-false transition. The gauge stays positive after recovery and can count the same disk again if it later fails.
+[FINDING 1] path=src/Disks/DiskLocalCheckThread.cpp lines=83-83 cat=Code Defect comment=ReadonlyDisks assumes the initial readonly flag has already been reflected in the gauge. DiskLocal::checkAccessImpl can set that flag without updating the gauge. If the checker then sees a readable disk that still fails its write probe, it adds zero and leaves the disk uncounted; once writes succeed, it subtracts one even though it never added a contribution. Compute deltas from the last state reported to the gauge rather than from the raw flag at the start of each run.
+[FINDING 2] path=src/Disks/DiskLocalCheckThread.cpp lines=83-83 cat=Code Defect comment=If a checker that already contributed to ReadonlyDisks is stopped while the disk is still read-only and never runs again, the gauge retains that contribution. This can occur on a restart that fails setup and therefore does not reactivate the checker. Release the checker's last published contribution on shutdown and initialize it again on startup.
+[FINDING 3] path=src/Disks/DiskLocal.cpp lines=537-537 cat=Code Defect comment=Configured local disks no longer log under DiskLocal. Existing exact-name log-level overrides and filters for DiskLocal can miss these messages, and DiskLocal(name) is not a dotted child category. Preserve the existing category and include the disk name in the message, or use a child category that preserves inherited settings.
+[FINDING 4] path=src/Disks/DiskLocalCheckThread.cpp lines=41-44 cat=Maintainability and Readability comment=diskStatusChange is used only in this translation unit but has external linkage in namespace DB. Give it internal linkage or make the calculation local to the checker.
+
+Return ONLY the JSON object with semantic matches.

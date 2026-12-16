@@ -1,0 +1,62 @@
+{
+ "one_low": [
+  {
+   "path": "pkg/wshutil/wshproxy.go",
+   "start_line": 204,
+   "end_line": 209,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The remote connserver's socket listener uses HandleClientProxyAuth, where the AuthenticateToken branch is empty and falls through to \"connection not authenticated\". StartRemoteShellProc now passes a swap token instead of WAVETERM_JWT, so the remote startup script's `wsh token` call is rejected and the shell never receives its Wave environment or JWT. Implement token redemption through the upstream server before switching remote startup to this protocol."
+  },
+  {
+   "path": "pkg/blockcontroller/blockcontroller.go",
+   "start_line": 363,
+   "end_line": 365,
+   "side": "right",
+   "category": "Security Vulnerability",
+   "severity": "medium",
+   "comment": "This logs the raw swap token before the shell redeems it. The UUID is a bearer credential: the redemption handler accepts it alone and returns an environment containing WAVETERM_JWT. A log reader with access to the redemption socket could claim the token first, obtaining the JWT and preventing shell initialization. Remove the raw and packed token values from logging throughout the issuance and redemption paths."
+  }
+ ],
+ "one_high": [
+  {
+   "path": "pkg/blockcontroller/blockcontroller.go",
+   "start_line": 365,
+   "end_line": 365,
+   "side": "right",
+   "category": "Security Vulnerability",
+   "severity": "high",
+   "comment": "This logs a live, redeemable swap token before the shell consumes it. The UUID is the credential accepted by `authenticatetoken`, which returns the shell environment, including `WAVETERM_JWT`. Anyone with access to the log while the token is valid could redeem it before the shell does. Remove the raw and packed token values from the new log statements."
+  },
+  {
+   "path": "pkg/shellexec/shellexec.go",
+   "start_line": 403,
+   "end_line": 410,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The remote launcher replaces the explicit `WAVETERM_JWT` assignment with a swap token for both interactive shells and commands launched with `-c`. A non-interactive Bash command does not run the Wave bashrc that redeems the token, so `wsh` commands launched from that block no longer receive the JWT needed for socket RPC. Keep direct JWT delivery for launches that skip the Wave startup script, or redeem the token before running the command."
+  }
+ ],
+ "two_low": [
+  {
+   "path": "pkg/wshutil/wshproxy.go",
+   "start_line": 202,
+   "end_line": 204,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "The SSH socket listener uses HandleClientProxyAuth, but its AuthenticateToken branch is empty and falls through to \"connection not authenticated\". Remote shell startup now passes a swap token instead of WAVETERM_JWT, so the startup scripts cannot retrieve the JWT or initialization environment. Implement the exchange through the upstream router that owns the token store before removing direct JWT injection."
+  },
+  {
+   "path": "pkg/blockcontroller/blockcontroller.go",
+   "start_line": 363,
+   "end_line": 365,
+   "side": "right",
+   "category": "Security Vulnerability",
+   "severity": "medium",
+   "comment": "This logs the raw swap token before the shell redeems it. The UUID is a bearer credential: the redemption handler accepts it alone and returns an environment containing WAVETERM_JWT. A log reader with access to the redemption socket could claim the token first, obtaining the JWT and preventing shell initialization. Remove the raw and packed token values from logging throughout the issuance and redemption paths."
+  }
+ ]
+}

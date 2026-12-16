@@ -1,0 +1,33 @@
+{
+ "model": "claude-sonnet-5-5",
+ "instance_id": "valkey-io__valkey#pr1485",
+ "arm": "high",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "src/networking.c",
+   "start_line": 2062,
+   "end_line": 2069,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The single-block fast path in writeToReplica calls connWrite with `bufpos - c->ref_block_pos` bytes and treats any result <= 0 as WRITE_FLAGS_WRITE_ERROR. If the snapshot position equals the client's current position, the length is 0. This can happen on the main-thread path, which takes the snapshot from `listLast(...)->used` at call time, so the length is 0 whenever nothing is pending. A zero-length write can return 0, and that would be flagged as a write error even though nothing went wrong. The multi-block path guards against this with `total_bytes == 0`, but this path has no equivalent check. Add an early return when `bufpos <= c->ref_block_pos` before calling connWrite."
+  },
+  {
+   "path": "src/networking.c",
+   "start_line": 2076,
+   "end_line": 2091,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "low",
+   "comment": "The multi-block path sizes the iovec array from `min(IOV_MAX, c->conn->iovcnt)`. If a connection type leaves `iovcnt` at 0, the for loop never runs and `total_bytes == 0` returns silently. In that case no progress is made and no error is set, so the client keeps pending replies and the write handler re-fires without making progress. The new unit test sets `iovcnt = IOV_MAX` by hand, which suggests this field is a hidden precondition. The function should clamp `iovmax` to at least 1 or fall back to single-block writes. It should also set `c->nwritten = 0` explicitly on this early return instead of relying on the caller having reset it."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 27003,
+ "output_tokens": 15101,
+ "reasoning_tokens": 0,
+ "cost_usd_reported": 0.259018,
+ "seconds": 110.8,
+ "missing_usage": false
+}

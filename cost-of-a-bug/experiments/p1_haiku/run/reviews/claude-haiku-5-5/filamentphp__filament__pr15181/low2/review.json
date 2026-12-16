@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "packages/actions/src/Exports/Jobs/PrepareCsvExport.php",
+   "start_line": 71,
+   "end_line": 83,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "On pgsql, `$originalOrders` is built with `reject()` and `unique()`, which preserve the original collection keys. If the first ORDER BY entry was the key column, it is rejected and key 0 no longer exists. Line 79 then reads `$originalOrders[0]['column']` on a missing key, which yields null with a warning and passes null to `reorder()`. The result is a broken or incorrect query, or a failed export job on PostgreSQL. The fix is to reindex (e.g. `->values()`) or take `->first()` before indexing. Also, removing `$keyName` from the reject list means unqualified key orderings are now kept, so the keyset tiebreaker used for stable pagination may be lost or duplicated."
+  },
+  {
+   "path": "packages/actions/src/Exports/Jobs/PrepareCsvExport.php",
+   "start_line": 153,
+   "end_line": 155,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "`distinct($qualifiedKeyName)` is now applied only when the first original ORDER BY column is the key. For queries that join other tables and order by a non-key column, the base query no longer has distinct, so one-to-many or join duplicates can be exported as repeated rows. The check also reads `orders[0]` from `$query` (before any pgsql reordering at lines 78-83) while the decision applies to `$baseQuery`, so the gating may not match the final query ordering on PostgreSQL. This behavior change should be confirmed with a test covering joined, non-key-ordered exports."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 5547,
+ "output_tokens": 1837
+}

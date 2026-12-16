@@ -1,0 +1,389 @@
+{"c9d9209eba666b06f": {"path": "enterprise/backend/src/metabase_enterprise/data_testing/models.clj", "start_line": 339, "end_line": 339, "side": "right", "category": "Code Defect", "severity": "medium", "comment": "The one-argument create functions delegate with `opts` set to `nil`, but this code destructures `:writer` from `opts` and only checks names when the writer is not `:import`. A nil writer therefore correctly enters the check; however, the new `opts` argument is declared as `:metabase.events.schema/write-opts`, and the public create wrappers\u2019 one-argument arity passes nil to it. If that schema rejects nil, every normal one-argument create call fails validation before reaching the duplicate-name check. Ensure the default is a valid empty write-opts value or make the argument optional."}, "c9dc39c7e2012bea4": {"path": "enterprise/backend/src/metabase_enterprise/data_testing/models.clj", "start_line": 350, "end_line": 351, "side": "right", "category": "Code Defect", "severity": "medium", "comment": "The name check is a read-before-write with no database constraint or serialization, so two concurrent creates (or renames) for the same subject and name can both pass and persist duplicates. This undermines the uniqueness behavior documented for these APIs; enforcing it reliably requires making the check and write atomic or adding a constraint that also handles existing duplicates."}, "cffb454844c443271": {"path": "enterprise/backend/src/metabase_enterprise/data_testing/models.clj", "start_line": 343, "end_line": 343, "side": "right", "category": "Code Defect", "severity": "high", "comment": "The one-argument create functions explicitly delegate with `opts` set to `nil`, but this function immediately evaluates `(:writer opts)` in its `:before-create` callback. Since `nil` is not `:import`, ordinary calls through these existing one-argument APIs run the uniqueness check; however, the declared `:metabase.events.schema/write-opts` type for `opts` may reject `nil` before reaching this callback. Ensure the optional options argument has a valid default or is accepted as nil so callers using the one-argument API do not fail validation."}}
+
+Pinned diff
+diff --git a/docs/developers-guide/api-changelog.md b/docs/developers-guide/api-changelog.md
+index f59c6f0930a2..4a02b3b561ba 100644
+--- a/docs/developers-guide/api-changelog.md
++++ b/docs/developers-guide/api-changelog.md
+@@ -35,6 +35,14 @@ summary: Breaking changes to the Metabase API, listed by release.
+ 
+ ## Metabase 0.66.0
+ 
++- `POST /api/ee/transform-test`, `POST /api/ee/card-test`, `POST /api/ee/segment-test`, `POST /api/ee/measure-test`
++  and `POST /api/ee/action-test` return `400 Bad Request` when another test of the same transform, card, segment,
++  measure or action has the name. The response has the error code `<type>-test.duplicate-name`, for example
++  `card-test.duplicate-name`, and a message that names the other test and gives its id. `PUT` on the same endpoints
++  with `/:id` returns it when the update gives the test a new name or entity that another test of that entity has,
++  and `POST /api/revision/revert` returns it for a revert of a test that does so. Tests that already share a name are
++  kept, and an update that leaves the name and entity of such a test unchanged is accepted.
++
+ - `GET /api/search` with `verified=true` needs the Content verification feature, and returns `402 Payment Required`
+   without it. Before, the Official collections feature alone was also accepted.
+ 
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/action_api.clj b/enterprise/backend/src/metabase_enterprise/data_testing/action_api.clj
+index cf882a13c2c1..d88f682702db 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/action_api.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/action_api.clj
+@@ -85,7 +85,9 @@
+   The test's tables have the columns that the test's inputs give, and none of the keys, constraints, defaults or
+   triggers of the tables they stand for. A run can therefore differ from the action: an upsert finds no key to
+   conflict on, an id that the database generates is not filled in, and a write that breaks a constraint is not
+-  refused."
++  refused.
++
++  Refused with a 400 when another test of the action has its name."
+   [_route-params
+    _query-params
+    {:keys [action_id] :as body} :- ::create-request]
+@@ -96,7 +98,9 @@
+ (api.macros/defendpoint :put "/:id" :- ::data-testing.schema/action-test
+   "Update an action test. When the request body holds the action, the parameter values, the inputs or the expectations,
+   the updated test is checked as a new test is checked. The update is refused when it leaves the test on an archived
+-  action."
++  action.
++
++  Refused with a 400 when it gives the test the name of another test of its action."
+   [{:keys [id]} :- [:map {:closed true}
+                     [:id ms/PositiveInt]]
+    _query-params
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/api.clj b/enterprise/backend/src/metabase_enterprise/data_testing/api.clj
+index 1a7d4fe3c9fe..c37bb3a30606 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/api.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/api.clj
+@@ -60,7 +60,9 @@
+ 
+   A test is refused when the transform's SQL, or the SQL of an input or of an expectation, is or holds a statement
+   that the SQL parser keeps as text and lists no table for, such as `CALL`: the test cannot find the tables that such
+-  a statement names."
++  a statement names.
++
++  Refused with a 400 when another test of the transform has its name."
+   [_route-params
+    _query-params
+    {:keys [transform_id] :as body} :- ::create-request]
+@@ -71,7 +73,9 @@
+   (first (data-testing.models/create-transform-tests! [(assoc body :creator_id api/*current-user-id*)])))
+ 
+ (api.macros/defendpoint :put "/:id" :- ::data-testing.schema/transform-test
+-  "Update a transform test. `id` is a numeric id or an entity id."
++  "Update a transform test. `id` is a numeric id or an entity id.
++
++  Refused with a 400 when it gives the test the name of another test of its transform."
+   [{id-or-entity-id :id} :- [:map {:closed true}
+                              [:id ms/IdOrEntityId]]
+    _query-params
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/card_api.clj b/enterprise/backend/src/metabase_enterprise/data_testing/card_api.clj
+index 76b434260e6e..3a0de90add1a 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/card_api.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/card_api.clj
+@@ -86,7 +86,9 @@
+ 
+   A test of a card with no query returns 403 for every user, admins included: native query access is checked on the
+   database of the card's query, and there is none. A test of a card whose query is on the audit database returns 403 for
+-  every user, admins included: no one has native query access to the audit database."
++  every user, admins included: no one has native query access to the audit database.
++
++  Refused with a 400 when another test of the card has its name."
+   [_route-params
+    _query-params
+    {:keys [card_id] :as body} :- ::create-request]
+@@ -101,7 +103,9 @@
+   A run is refused when the card's result has two columns of one name, since the run stores the result in a table.
+   On a database that ignores case in column names, two names that differ only in case are one name.
+ 
+-  `id` is a numeric id or an entity id."
++  `id` is a numeric id or an entity id.
++
++  Refused with a 400 when it gives the test the name of another test of its card."
+   [{id-or-entity-id :id} :- [:map {:closed true}
+                              [:id ms/IdOrEntityId]]
+    _query-params
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/db.clj b/enterprise/backend/src/metabase_enterprise/data_testing/db.clj
+index c5bae755a945..2eb41e6630d1 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/db.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/db.clj
+@@ -360,6 +360,13 @@
+    subject-ids    :- [:sequential ms/PositiveInt]]
+   (app-db/select-batched #(t2/select-pks-vec model subject-column [:in %]) subject-ids))
+ 
++(mu/defn saved-test-names-of-subjects :- [:sequential [:map [:id ms/PositiveInt] [:name :string]]]
++  "The `:id`, `:name` and `subject-column` of each test of `model` whose `subject-column` holds one of `subject-ids`."
++  [model          :- saved-test-model
++   subject-column :- :keyword
++   subject-ids    :- [:sequential ms/PositiveInt]]
++  (app-db/select-batched #(t2/select [model :id :name subject-column] subject-column [:in %]) subject-ids))
++
+ (mu/defn saved-tests-with-inputs-containing :- [:sequential [:map
+                                                              [:id ms/PositiveInt]
+                                                              [:name :string]
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/errors.clj b/enterprise/backend/src/metabase_enterprise/data_testing/errors.clj
+index bd1ed957c876..cea54e065f68 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/errors.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/errors.clj
+@@ -38,6 +38,7 @@
+    ::no-output                  400  ; An expectation compares the output of a subject that writes and has none.
+    ::invalid-parameters         400  ; The test's parameter values do not fit the action: a hidden or unknown parameter.
+    ::parameters-not-taken       400  ; A test sets parameter values for a subject type that takes none.
++   ::duplicate-name             400  ; Another test of the same subject has the name.
+ 
+    ;; 403 — the current user
+    ::impersonated-user          403  ; The user's connection to the subject's database is impersonated.
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/measure_api.clj b/enterprise/backend/src/metabase_enterprise/data_testing/measure_api.clj
+index 28745d54b549..68533eb4fa08 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/measure_api.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/measure_api.clj
+@@ -84,7 +84,9 @@
+   definition names no database to check native query access on. A test of a measure on a table of the audit database
+   returns 403 for every user, admins included: no one has native query access to the audit database. A test of a
+   measure whose definition names no table, names a table that no longer exists, or has other than one aggregation is
+-  refused as one whose query cannot be compiled."
++  refused as one whose query cannot be compiled.
++
++  Refused with a 400 when another test of the measure has its name."
+   [_route-params
+    _query-params
+    {measure-id :measure_id :as body} :- ::create-request]
+@@ -100,7 +102,9 @@
+   An update that sets the measure, inputs, expectations or `now`, changed or not, is refused when the definition of a
+   new test with those values would be: for example, when the current user's connection to the measure's database is
+   impersonated. Any other update is refused when it leaves the test on an archived measure. `id` is a numeric id or an
+-  entity id."
++  entity id.
++
++  Refused with a 400 when it gives the test the name of another test of its measure."
+   [{id-or-entity-id :id} :- [:map {:closed true}
+                              [:id ms/IdOrEntityId]]
+    _query-params
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/models.clj b/enterprise/backend/src/metabase_enterprise/data_testing/models.clj
+index 0c15ec1343f4..82a897ed1edd 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/models.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/models.clj
+@@ -1,6 +1,7 @@
+ (ns metabase-enterprise.data-testing.models
+   (:require
+    [java-time.api :as t]
++   [medley.core :as m]
+    [metabase-enterprise.data-testing.db :as data-testing.db]
+    [metabase-enterprise.data-testing.errors :as data-testing.errors]
+    [metabase-enterprise.data-testing.fixture :as data-testing.fixture]
+@@ -329,27 +330,93 @@
+                          :update :event/measure-test-update
+                          :delete :event/measure-test-delete}})
+ 
++(defn- duplicate-name-message
++  "The message of a refusal of the name `test-name`, which the test `other-id` of the same `test-type` subject has."
++  [test-type test-name other-id]
++  (case test-type
++    :transform (tru "This transform already has a test named {0}, with id {1}." test-name other-id)
++    :card      (tru "This card already has a test named {0}, with id {1}." test-name other-id)
++    :segment   (tru "This segment already has a test named {0}, with id {1}." test-name other-id)
++    :measure   (tru "This measure already has a test named {0}, with id {1}." test-name other-id)
++    :action    (tru "This action already has a test named {0}, with id {1}." test-name other-id)))
++
++(defn- check-unique-names
++  "Throw a 400 with the `:error-code` `<test type>-test.duplicate-name` unless each of `written`, the saved tests of
++  `model` as a write leaves them, each with its `:id` when it is stored, has a name that no other test of its subject
++  has:
++
++  - no stored test of the subject, other than one of `written`, has the name; the error gives that test's id, which
++    is no secret, since a user who may create or rename a test of the subject may read its tests
++  - no two of `written` on one subject have the name
++
++  Names match exactly, case and spaces included, as test fixture names do."
++  [model written]
++  ;; No unique key backs this, since instances already hold tests that share a name, so two concurrent
++  ;; writes can both pass. Add one, after a migration that renames those tests, if that race matters.
++  (when (seq written)
++    (let [{:keys [test-type subject-key]} (saved-test-spec model)
++          subject+name                    (juxt subject-key :name)
++          written-ids                     (into #{} (keep :id) written)
++          stored                          (remove (comp written-ids :id)
++                                                  (data-testing.db/saved-test-names-of-subjects
++                                                   model subject-key
++                                                   (into [] (comp (map subject-key) (distinct)) written)))
++          counts                          (frequencies (map subject+name (concat stored written)))]
++      (when-let [taken (m/find-first #(< 1 (counts (subject+name %))) written)]
++        (let [test-name (pr-str (:name taken))
++              other     (m/find-first #(= (subject+name taken) (subject+name %)) stored)
++              message   (if other
++                          (duplicate-name-message test-type test-name (str (:id other)))
++                          (tru "Two of the tests would be named {0}." test-name))]
++          (data-testing.errors/refusing
++           (str (name test-type) "-test")
++           #(throw (data-testing.errors/ex ::data-testing.errors/duplicate-name message {}))))))))
++
++(defn- renamed-tests
++  "The saved tests of `model` that `updates` give a new name or subject, each as `id->stored` holds it with its update
++  applied. The rows of one id merge in order, the last value of a column winning, as [[mdb/update-batched!]] writes
++  them. Left out: a test that keeps both its name and its subject, so that an edit of a test that already shares its
++  name with another one is not refused, and a test that is not stored, which the update does not write."
++  [model updates id->stored]
++  (let [subject-key (:subject-key (saved-test-spec model))
++        id->changes (reduce (fn [acc row] (update acc (:id row) merge row)) {} updates)]
++    (for [id    (distinct (map :id updates))
++          :let  [changes (id->changes id)
++                 stored  (id->stored id)]
++          :when (and stored
++                     (some #(and (contains? changes %) (not= (get changes %) (get stored %))) [subject-key :name]))]
++      (merge (select-keys stored [:id subject-key :name]) (select-keys changes [subject-key :name])))))
++
+ (mu/defn create-saved-tests! :- [:sequential ::data-testing.schema/saved-test]
+   "Insert the `rows` of the saved tests of `model` in one transaction, publishing their create event, and return the
+-  inserted tests."
++  inserted tests. Refused with a 400 when a test would have the name of another test of its subject; an import is not
++  checked, since the instance it comes from may hold such tests, and an import that swaps two names creates or renames
++  one before the other."
+   [model :- :keyword
+-   rows  :- [:sequential ::data-testing.schema/saved-test.create]]
++   rows  :- [:sequential ::data-testing.schema/saved-test.create]
++   opts  :- :metabase.events.schema/write-opts]
+   (mdb/create-batched! model rows
+-                       {:after-create #(events/publish-event! (get-in saved-test-topics [model :create])
+-                                                              (events/create-event %))}))
++                       {:before-create #(when-not (= :import (:writer opts))
++                                          (check-unique-names model %))
++                        :after-create  #(events/publish-event! (get-in saved-test-topics [model :create])
++                                                               (events/create-event %))}))
+ 
+
+[... file diff clipped ...]
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/models/action_test.clj b/enterprise/backend/src/metabase_enterprise/data_testing/models/action_test.clj
+index 756c3185889b..0c4e5bc7ac2e 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/models/action_test.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/models/action_test.clj
+@@ -162,8 +162,11 @@
+ (mu/defn create-action-tests! :- [:sequential ::data-testing.schema/action-test]
+   "Insert the ActionTests `rows`, returning the inserted tests, each row normalized and validated by the column
+   transforms of the model."
+-  [rows :- [:sequential ::data-testing.schema/action-test.create]]
+-  (data-testing.models/create-saved-tests! :model/ActionTest rows))
++  ([rows :- [:sequential ::data-testing.schema/action-test.create]]
++   (create-action-tests! rows nil))
++  ([rows :- [:sequential ::data-testing.schema/action-test.create]
++    opts :- :metabase.events.schema/write-opts]
++   (data-testing.models/create-saved-tests! :model/ActionTest rows opts)))
+ 
+ (mu/defn update-action-tests! :- :nil
+   "Apply the changes in each of `rows`, the id of an ActionTest and the columns to change, which the column transforms
+@@ -210,7 +213,7 @@
+ 
+ (defmethod serialization/spec :model/ActionTest [_]
+   {:schema              ::data-testing.schema/external-action-test
+-   :insert!             create-action-tests!
++   :insert!             #(create-action-tests! % {:writer :import})
+    :update!             #(do (update-action-tests! % {:writer :import}) %)
+    :delete!             delete-action-tests!
+    :copy                [:entity_id :name :description :parameters :inputs :expectations]
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/models/card_test.clj b/enterprise/backend/src/metabase_enterprise/data_testing/models/card_test.clj
+index f47055174a86..e4c1313cd5d6 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/models/card_test.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/models/card_test.clj
+@@ -68,8 +68,11 @@
+ (mu/defn create-card-tests! :- [:sequential ::data-testing.schema/card-test]
+   "Insert the CardTests `rows`, returning the inserted tests, each row normalized and validated by the column
+   transforms of the model."
+-  [rows :- [:sequential ::data-testing.schema/card-test.create]]
+-  (data-testing.models/create-saved-tests! :model/CardTest rows))
++  ([rows :- [:sequential ::data-testing.schema/card-test.create]]
++   (create-card-tests! rows nil))
++  ([rows :- [:sequential ::data-testing.schema/card-test.create]
++    opts :- :metabase.events.schema/write-opts]
++   (data-testing.models/create-saved-tests! :model/CardTest rows opts)))
+ 
+ (mu/defn update-card-tests! :- :nil
+   "Apply the changes in each of `rows`, the id of a CardTest and the columns to change, which the column transforms of
+@@ -122,7 +125,7 @@
+ 
+ (defmethod serialization/spec :model/CardTest [_]
+   {:schema              ::data-testing.schema/external-card-test
+-   :insert!             create-card-tests!
++   :insert!             #(create-card-tests! % {:writer :import})
+    :update!             #(do (update-card-tests! % {:writer :import}) %)
+    :delete!             delete-card-tests!
+    :copy                [:entity_id :name :description :inputs :expectations]
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/models/measure_test.clj b/enterprise/backend/src/metabase_enterprise/data_testing/models/measure_test.clj
+index 6243984e8158..6e5698c07752 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/models/measure_test.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/models/measure_test.clj
+@@ -69,8 +69,11 @@
+ (mu/defn create-measure-tests! :- [:sequential ::data-testing.schema/measure-test]
+   "Insert the MeasureTests `rows` in one transaction, publishing their create event, and return the inserted tests,
+   each row normalized and validated by the column transforms of the model."
+-  [rows :- [:sequential ::data-testing.schema/measure-test.create]]
+-  (data-testing.models/create-saved-tests! :model/MeasureTest rows))
++  ([rows :- [:sequential ::data-testing.schema/measure-test.create]]
++   (create-measure-tests! rows nil))
++  ([rows :- [:sequential ::data-testing.schema/measure-test.create]
++    opts :- :metabase.events.schema/write-opts]
++   (data-testing.models/create-saved-tests! :model/MeasureTest rows opts)))
+ 
+ (mu/defn update-measure-tests! :- :nil
+   "Apply the changes in each of `rows`, the id of a MeasureTest and the columns to change, which the column transforms of
+@@ -124,7 +127,7 @@
+ 
+ (defmethod serialization/spec :model/MeasureTest [_]
+   {:schema              ::data-testing.schema/external-measure-test
+-   :insert!             create-measure-tests!
++   :insert!             #(create-measure-tests! % {:writer :import})
+    :update!             #(do (update-measure-tests! % {:writer :import}) %)
+    :delete!             delete-measure-tests!
+    :copy                [:entity_id :name :description :inputs :expectations]
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/models/segment_test.clj b/enterprise/backend/src/metabase_enterprise/data_testing/models/segment_test.clj
+index b3bb81d75b8b..674f7d36ee3d 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/models/segment_test.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/models/segment_test.clj
+@@ -71,8 +71,11 @@
+ (mu/defn create-segment-tests! :- [:sequential ::data-testing.schema/segment-test]
+   "Insert the SegmentTests `rows`, returning the inserted tests, each row normalized and validated by the column
+   transforms of the model."
+-  [rows :- [:sequential ::data-testing.schema/segment-test.create]]
+-  (data-testing.models/create-saved-tests! :model/SegmentTest rows))
++  ([rows :- [:sequential ::data-testing.schema/segment-test.create]]
++   (create-segment-tests! rows nil))
++  ([rows :- [:sequential ::data-testing.schema/segment-test.create]
++    opts :- :metabase.events.schema/write-opts]
++   (data-testing.models/create-saved-tests! :model/SegmentTest rows opts)))
+ 
+ (mu/defn update-segment-tests! :- :nil
+   "Apply the changes in each of `rows`, the id of a SegmentTest and the columns to change, which the column transforms of
+@@ -125,7 +128,7 @@
+ 
+ (defmethod serialization/spec :model/SegmentTest [_]
+   {:schema              ::data-testing.schema/external-segment-test
+-   :insert!             create-segment-tests!
++   :insert!             #(create-segment-tests! % {:writer :import})
+    :update!             #(do (update-segment-tests! % {:writer :import}) %)
+    :delete!             delete-segment-tests!
+    :copy                [:entity_id :name :description :inputs :expectations]
+diff --git a/enterprise/backend/src/metabase_enterprise/data_testing/segment_api.clj b/enterprise/backend/src/metabase_enterprise/data_testing/segment_api.clj
+index 1da40b2010c5..34de165aa1fa 100644
+--- a/enterprise/backend/src/metabase_enterprise/data_testing/segment_api.clj
++++ b/enterprise/backend/src/metabase_enterprise/data_testing/segment_api.clj
+@@ -89,7 +89,9 @@
+   definition names no database to check native query access on. A test of a segment on a table of the audit database
+   returns 403 for every user, admins included: no one has native query access to the audit database. A test of a
+   segment whose definition names no table, or a table that no longer exists, is refused as one whose query cannot be
+-  compiled."
++  compiled.
++
++  Refused with a 400 when another test of the segment has its name."
+   [_route-params
+    _query-params
+    {:keys [segment_id] :as body} :- ::create-request]
+@@ -99,7 +101,9 @@
+ 
+ (api.macros/defendpoint :put "/:id" :- ::data-testing.schema/segment-test
+   "Update a segment test. The update is refused when it leaves the test on an archived segment. `id` is a numeric id
+-  or an entity id."
++  or an entity id.
++
++  Refused with a 400 when it gives the test the name of another test of its segment."
+   [{id-or-entity-id :id} :- [:map {:closed true}
+                              [:id ms/IdOrEntityId]]
+    _query-params
+diff --git a/enterprise/backend/test/metabase_enterprise/data_testing/card_api_test.clj b/enterprise/backend/test/metabase_enterprise/data_testing/card_api_test.clj
+index 216f7ff74fe5..c4a1ff348de8 100644
+
+[... file diff clipped ...]
+
+[Bounded packet: showing portions of 14 of 23 changed files.]

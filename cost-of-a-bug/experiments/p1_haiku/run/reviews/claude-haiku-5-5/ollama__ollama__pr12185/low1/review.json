@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "ml/backend/ggml/ggml.go",
+   "start_line": 1021,
+   "end_line": 1038,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "Ints() returns nil with no error when the tensor has no sync function and its data is not in CPU memory (ggml_get_data returns nil). Callers cannot distinguish this from an empty tensor. In kvcache/causal.go StartForward, c.curPositions = batch.Positions.Ints() then sets c.curBatchSize = len(c.curPositions), so a nil result yields a batch size of 0. The cache then writes no cells and builds a zero-length mask, and the forward pass proceeds with wrong attention state instead of failing. Ints() should return an error or the caller should validate that len(result) equals Positions.Dim(0)."
+  },
+  {
+   "path": "ml/backend/ggml/ggml.go",
+   "start_line": 1021,
+   "end_line": 1038,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The CPU-memory branch of Ints() (and Floats()) returns unsafe.Slice views aliasing ggml-owned memory rather than copying it, unlike Bytes(), which uses C.GoBytes. Callers such as StartForward store the slice in c.curPositions across the forward pass. When the graph context is closed or the buffer is reused for the next batch's inputs, that stored slice's contents change silently, so cache metadata can be corrupted. The CPU branch should copy the data, for example by allocating a Go slice and copying from the C pointer."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 24949,
+ "output_tokens": 1755
+}

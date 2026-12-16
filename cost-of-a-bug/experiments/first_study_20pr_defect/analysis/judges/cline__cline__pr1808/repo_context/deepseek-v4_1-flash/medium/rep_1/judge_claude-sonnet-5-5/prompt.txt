@@ -1,0 +1,30 @@
+Pull Request: cline__cline#pr1808
+
+=== REFERENCE COMMENTS (5) ===
+[REF 0] path=src/api/providers/openai.ts lines=17-17 cat=Code Defect note=The condition for Azure API shape detection was incorrectly modified to check the base URL for 'deepseek'; it should verify 'azure.com' in the base URL while excluding DeepSeek models via the model ID to prevent duplicated logic.
+[REF 1] path=src/api/providers/openai.ts lines=39-39 cat=Maintainability and Readability note=**Duplicate code**: The condition `modelId.includes("deepseek-reasoner") || modelId.includes("deepseek-r1")` is duplicated across multiple provider files (openai.ts, deepseek.ts, qwen.ts, together.ts, requesty.ts). Consider extracting this into a shared utility function to improve maintainability.
+
+Example:
+```typescript
+// In a shared utils file
+export const isDeepSeekReasonerModel = (modelId: string): boolean => {
+  return modelId.includes("deepseek-reasoner") || modelId.includes("deepseek-r1");
+};
+```
+
+[REF 2] path=src/api/providers/openai.ts lines=39-39 cat=Code Defect note=Model checks using substring `includes` can create false positives (e.g., custom model names that contain these tokens). If model IDs are known, prefer exact match or a small set/regex anchored to expected patterns. Also consider normalizing case once (model IDs can sometimes be mixed-case).
+
+```suggestion
+		const normalizedModelId = modelId.toLowerCase()
+		const isDeepseekReasoner =
+			normalizedModelId === "deepseek-reasoner" || normalizedModelId === "deepseek-r1"
+```
+[REF 3] path=src/api/providers/deepseek.ts lines=26-26 cat=Code Defect note=The change adding "deepseek-r1" to the model ID check is unnecessary for Azure support and should be reverted.
+[REF 4] path=src/api/providers/deepseek.ts lines=26-26 cat=Maintainability and Readability note=The model detection logic is now hard-coded to match multiple substrings ("deepseek-reasoner" or "deepseek-r1"). This can become brittle as model naming evolves and duplicates similar logic across providers. Consider centralizing model family detection (e.g., in getModel()/a helper like isReasonerModel(model.id)) or using an explicit model capability flag in the model config, so adding new aliases doesn’t require code changes in multiple places.
+
+=== CANDIDATE FINDINGS (3) ===
+[FINDING 0] path=src/api/providers/openai.ts lines=50-56 cat=Code Defect comment=This PR adds `deepseek-r1` to `isDeepseekReasoner`, but `createMessage` still passes `temperature: 0` unconditionally in the request. The sibling `DeepSeekHandler` deliberately omits temperature for reasoner models (see deepseek.ts line 43-44: `...(model.id === "deepseek-reasoner" ? {} : { temperature: 0 })` with the comment 'Only set temperature for non-reasoner models'). DeepSeek-R1/reasoner does not support/apply `temperature`, so routing Azure's DeepSeek-R1 through this handler will still send it, which is inconsistent with the DeepSeek provider behavior and may be rejected by the endpoint. Make the parameter conditional on `!isDeepseekReasoner`.
+[FINDING 1] path=src/api/providers/openai.ts lines=17-27 cat=Code Defect comment=The new `includes("deepseek")` branch is checked before the `includes("azure.com")` branch and matches any base URL whose string contains 'deepseek' (including a path/deployment segment). Any Azure endpoint containing 'deepseek' is now routed to the plain `OpenAI` client instead of `AzureOpenAI`, which drops the required `apiVersion` query parameter and the `api-key` header that Azure OpenAI needs, potentially breaking authentication/requests. Conversely, a serverless Azure DeepSeek endpoint whose host does not literally contain 'deepseek' (e.g. `https://<name>.<region>.models.ai.azure.com`) still falls into the AzureOpenAI branch and is not fixed. The bare substring test is fragile; prefer distinguishing host patterns (e.g. `*.models.ai.azure.com`) or at least restricting the 'deepseek' match so it does not shadow genuine Azure OpenAI URLs.
+[FINDING 2] path=src/api/providers/deepseek.ts lines=26-26 cat=Maintainability and Readability comment=`isDeepseekReasoner` now also returns true for ids containing `deepseek-r1`, but the temperature guard on line 44 still uses exact equality `model.id === "deepseek-reasoner"`. Since `getModel()` only returns ids present in `deepSeekModels` (`deepseek-chat`/`deepseek-reasoner`), the `deepseek-r1` clause is currently unreachable; if a `deepseek-r1` model entry is added later, temperature would still be sent to it. Align the temperature check with the `isDeepseekReasoner` flag to avoid this latent inconsistency.
+
+Return ONLY the JSON object with semantic matches.

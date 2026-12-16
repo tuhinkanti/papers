@@ -1,0 +1,26 @@
+{
+ "status": "OK",
+ "findings": [
+  {
+   "path": "pkg/gofr/datasource/pubsub/nats/client.go",
+   "start_line": 285,
+   "end_line": 293,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "Close() calls c.subManager.Close() without a nil check. When the initial Connect() fails, the background retryConnect() goroutine is started, but c.subManager is only assigned after a successful retry (line 94). If the application calls Close() while NATS is still unavailable, subManager is a nil interface and the method call panics. Guard the call with a nil check, as is already done for connManager, and make Close() stop the retry loop so it cannot reconnect after shutdown."
+  },
+  {
+   "path": "pkg/gofr/datasource/pubsub/nats/client.go",
+   "start_line": 71,
+   "end_line": 99,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "retryConnect() runs in a goroutine and writes c.connManager, c.streamManager and c.subManager without synchronization. Publish, Subscribe, CreateTopic and the other public methods read these same fields concurrently through checkClient(), so this is a data race that can produce torn or stale reads under the Go memory model. The loop also has no exit path other than success, so it keeps running after Close() and can install a new connection on a closed client. Protect the fields with a mutex or atomic pointers, and add a cancellation signal tied to Close()."
+  }
+ ],
+ "attempts": 1,
+ "input_tokens": 23269,
+ "output_tokens": 1487
+}

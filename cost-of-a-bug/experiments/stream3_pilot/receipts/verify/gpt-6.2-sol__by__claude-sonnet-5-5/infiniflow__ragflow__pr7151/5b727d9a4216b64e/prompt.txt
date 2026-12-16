@@ -1,0 +1,273 @@
+=== CANDIDATE FINDING ===
+path: rag/utils/infinity_conn.py
+lines: 574-584
+category: Code Defect
+severity: high
+comment: The string form of `remove` adds the replacement value but leaves the `remove` directive in `newValue`. The final `table_instance.update()` therefore receives `remove` as a column assignment alongside the intended reset. This breaks the existing PageRank reset on tables without a `remove` column. Consume the directive in both branches.
+
+=== PR HEADER ===
+# Pull Request Under Review
+- Repository: infiniflow/ragflow
+- Language: Python
+- PR Number: #7151
+- Title: Fix: whole knowledge graph lost after removing any document in the knowledge base
+- Base Commit: 8362ab405c35d260dd2328dc207aefcf30778f66
+- Review Commit: f189316eae1c199a5891f7a8bc47d53bb1b5c818
+
+
+=== TARGET FILE DIFF (rag/utils/infinity_conn.py) ===
+diff --git a/rag/utils/infinity_conn.py b/rag/utils/infinity_conn.py
+index 0abc190..cdecb77 100644
+--- a/rag/utils/infinity_conn.py
++++ b/rag/utils/infinity_conn.py
+@@ -42,6 +42,11 @@ from rag.utils.doc_store_conn import (
+ 
+ logger = logging.getLogger('ragflow.infinity_conn')
+ 
++def field_keyword(field_name: str):
++        # The "docnm_kwd" field is always a string, not list.
++        if field_name == "source_id" or (field_name.endswith("_kwd") and field_name != "docnm_kwd" and field_name != "knowledge_graph_kwd"):
++            return True
++        return False
+ 
+ def equivalent_condition_to_str(condition: dict, table_instance=None) -> str | None:
+     assert "_id" not in condition
+@@ -64,7 +69,20 @@ def equivalent_condition_to_str(condition: dict, table_instance=None) -> str | N
+     for k, v in condition.items():
+         if not isinstance(k, str) or k in ["kb_id"] or not v:
+             continue
+-        if isinstance(v, list):
++        if field_keyword(k):
++            if isinstance(v, list):
++                inCond = list()
++                for item in v:
++                    if isinstance(item, str):
++                        item = item.replace("'","''")
++                    inCond.append(f"filter_fulltext('{k}', '{item}')")
++                if inCond:
++                    strInCond = " or ".join(inCond)
++                    strInCond = f"({strInCond})"
++                    cond.append(strInCond)
++            else:
++                cond.append(f"filter_fulltext('{k}', '{v}')")
++        elif isinstance(v, list):
+             inCond = list()
+             for item in v:
+                 if isinstance(item, str):
+@@ -173,12 +191,6 @@ class InfinityConnection(DocStoreConnection):
+                     ConflictType.Ignore,
+                 )
+ 
+-    def field_keyword(self, field_name: str):
+-        # The "docnm_kwd" field is always a string, not list.
+-        if field_name == "source_id" or (field_name.endswith("_kwd") and field_name != "docnm_kwd" and field_name != "knowledge_graph_kwd"):
+-            return True
+-        return False
+-
+     """
+     Database operations
+     """
+@@ -487,7 +499,7 @@ class InfinityConnection(DocStoreConnection):
+             assert "_id" not in d
+             assert "id" in d
+             for k, v in d.items():
+-                if self.field_keyword(k):
++                if field_keyword(k):
+                     if isinstance(v, list):
+                         d[k] = "###".join(v)
+                     else:
+@@ -534,9 +546,15 @@ class InfinityConnection(DocStoreConnection):
+         table_instance = db_instance.get_table(table_name)
+         #if "exists" in condition:
+         #    del condition["exists"]
++        
++        clmns = {}
++        if table_instance:
++            for n, ty, de, _ in table_instance.show_columns().rows():
++                clmns[n] = (ty, de)
+         filter = equivalent_condition_to_str(condition, table_instance)
++        removeValue = {}
+         for k, v in list(newValue.items()):
+-            if self.field_keyword(k):
++            if field_keyword(k):
+                 if isinstance(v, list):
+                     newValue[k] = "###".join(v)
+                 else:
+@@ -554,13 +572,40 @@ class InfinityConnection(DocStoreConnection):
+                 assert isinstance(v, list)
+                 newValue[k] = "_".join(f"{num:08x}" for num in v)
+             elif k == "remove":
+-                del newValue[k]
+-                if v in [PAGERANK_FLD]:
+-                    newValue[v] = 0
++                if isinstance(v, str):
++                    ty, de = clmns[v]
++                    if ty.lower().find("cha"):
++                        if not de:
++                            de = ""
++                    newValue[v] = de
++                else:
++                    for kk, vv in v.items():
++                        removeValue[kk] = vv
++                    del newValue[k]
+             else:
+                 newValue[k] = v
++                
++        remove_opt = {}     # "[k,new_value]": [id_to_update, ...]
++        if removeValue:
++            col_to_remove = list(removeValue.keys())
++            row_to_opt = table_instance.output(col_to_remove + ['id']).filter(filter).to_df()
++            row_to_opt = self.getFields(row_to_opt, col_to_remove)
++            for id, old_v in row_to_opt.items():
++                for k, remove_v in removeValue.items():
++                    if remove_v in old_v[k]:
++                        new_v = old_v[k].copy()
++                        new_v.remove(remove_v)
++                        kv_key = json.dumps([k, new_v])
++                        if not kv_key in remove_opt:
++                            remove_opt[kv_key] = [id]
++                        else:
++                            remove_opt[kv_key].append(id)
+ 
+         logger.debug(f"INFINITY update table {table_name}, filter {filter}, newValue {newValue}.")
++        for update_kv, ids in remove_opt.items():
++            k, v = json.loads(update_kv)
++            table_instance.update(filter + " AND id in ({0})".format(",".join([f"'{id}'" for id in ids])), {k:"###".join(v)})
++                
+         table_instance.update(filter, newValue)
+         self.connPool.release_conn(inf_conn)
+         return True
+@@ -613,7 +658,7 @@ class InfinityConnection(DocStoreConnection):
+ 
+         for column in res2.columns:
+             k = column.lower()
+-            if self.field_keyword(k):
++            if field_keyword(k):
+                 res2[column] = res2[column].apply(lambda v:[kwd for kwd in v.split("###") if kwd])
+             elif k == "position_int":
+                 def to_position_int(v):
+
+```
+
+
+=== SURROUNDING CODE WINDOW (rag/utils/infinity_conn.py, lines 514-644) ===
+  514 |   514 |                     arr = [num for row in v for num in row]
+  515 |   515 |                     d[k] = "_".join(f"{num:08x}" for num in arr)
+  516 |   516 |                 elif k in ["page_num_int", "top_int"]:
+  517 |   517 |                     assert isinstance(v, list)
+  518 |   518 |                     d[k] = "_".join(f"{num:08x}" for num in v)
+  519 |   519 |                 else:
+  520 |   520 |                     d[k] = v
+  521 |   521 | 
+  522 |   522 |             for n, vs in embedding_clmns:
+  523 |   523 |                 if n in d:
+  524 |   524 |                     continue
+  525 |   525 |                 d[n] = [0] * vs
+  526 |   526 |         ids = ["'{}'".format(d["id"]) for d in docs]
+  527 |   527 |         str_ids = ", ".join(ids)
+  528 |   528 |         str_filter = f"id IN ({str_ids})"
+  529 |   529 |         table_instance.delete(str_filter)
+  530 |   530 |         # for doc in documents:
+  531 |   531 |         #     logger.info(f"insert position_int: {doc['position_int']}")
+  532 |   532 |         # logger.info(f"InfinityConnection.insert {json.dumps(documents)}")
+  533 |   533 |         table_instance.insert(docs)
+  534 |   534 |         self.connPool.release_conn(inf_conn)
+  535 |   535 |         logger.debug(f"INFINITY inserted into {table_name} {str_ids}.")
+  536 |   536 |         return []
+  537 |   537 | 
+  538 |   538 |     def update(
+  539 |   539 |             self, condition: dict, newValue: dict, indexName: str, knowledgebaseId: str
+  540 |   540 |     ) -> bool:
+  541 |   541 |         # if 'position_int' in newValue:
+  542 |   542 |         #     logger.info(f"update position_int: {newValue['position_int']}")
+  543 |   543 |         inf_conn = self.connPool.get_conn()
+  544 |   544 |         db_instance = inf_conn.get_database(self.dbName)
+  545 |   545 |         table_name = f"{indexName}_{knowledgebaseId}"
+  546 |   546 |         table_instance = db_instance.get_table(table_name)
+  547 |   547 |         #if "exists" in condition:
+  548 |   548 |         #    del condition["exists"]
+  549 |   549 |         
+  550 |   550 |         clmns = {}
+  551 |   551 |         if table_instance:
+  552 |   552 |             for n, ty, de, _ in table_instance.show_columns().rows():
+  553 |   553 |                 clmns[n] = (ty, de)
+  554 |   554 |         filter = equivalent_condition_to_str(condition, table_instance)
+  555 |   555 |         removeValue = {}
+  556 |   556 |         for k, v in list(newValue.items()):
+  557 |   557 |             if field_keyword(k):
+  558 |   558 |                 if isinstance(v, list):
+  559 |   559 |                     newValue[k] = "###".join(v)
+  560 |   560 |                 else:
+  561 |   561 |                     newValue[k] = v
+  562 |   562 |             elif re.search(r"_feas$", k):
+  563 |   563 |                 newValue[k] = json.dumps(v)
+  564 |   564 |             elif k == 'kb_id':
+  565 |   565 |                 if isinstance(newValue[k], list):
+  566 |   566 |                     newValue[k] = newValue[k][0]  # since d[k] is a list, but we need a str
+  567 |   567 |             elif k == "position_int":
+  568 |   568 |                 assert isinstance(v, list)
+  569 |   569 |                 arr = [num for row in v for num in row]
+  570 |   570 |                 newValue[k] = "_".join(f"{num:08x}" for num in arr)
+  571 |   571 |             elif k in ["page_num_int", "top_int"]:
+  572 |   572 |                 assert isinstance(v, list)
+  573 |   573 |                 newValue[k] = "_".join(f"{num:08x}" for num in v)
+  574 |   574 |             elif k == "remove":
+  575 |   575 |                 if isinstance(v, str):
+  576 |   576 |                     ty, de = clmns[v]
+  577 |   577 |                     if ty.lower().find("cha"):
+  578 |   578 |                         if not de:
+  579 |   579 |                             de = ""
+  580 |   580 |                     newValue[v] = de
+  581 |   581 |                 else:
+  582 |   582 |                     for kk, vv in v.items():
+  583 |   583 |                         removeValue[kk] = vv
+  584 |   584 |                     del newValue[k]
+  585 |   585 |             else:
+  586 |   586 |                 newValue[k] = v
+  587 |   587 |                 
+  588 |   588 |         remove_opt = {}     # "[k,new_value]": [id_to_update, ...]
+  589 |   589 |         if removeValue:
+  590 |   590 |             col_to_remove = list(removeValue.keys())
+  591 |   591 |             row_to_opt = table_instance.output(col_to_remove + ['id']).filter(filter).to_df()
+  592 |   592 |             row_to_opt = self.getFields(row_to_opt, col_to_remove)
+  593 |   593 |             for id, old_v in row_to_opt.items():
+  594 |   594 |                 for k, remove_v in removeValue.items():
+  595 |   595 |                     if remove_v in old_v[k]:
+  596 |   596 |                         new_v = old_v[k].copy()
+  597 |   597 |                         new_v.remove(remove_v)
+  598 |   598 |                         kv_key = json.dumps([k, new_v])
+  599 |   599 |                         if not kv_key in remove_opt:
+  600 |   600 |                             remove_opt[kv_key] = [id]
+  601 |   601 |                         else:
+  602 |   602 |                             remove_opt[kv_key].append(id)
+  603 |   603 | 
+  604 |   604 |         logger.debug(f"INFINITY update table {table_name}, filter {filter}, newValue {newValue}.")
+  605 |   605 |         for update_kv, ids in remove_opt.items():
+  606 |   606 |             k, v = json.loads(update_kv)
+  607 |   607 |             table_instance.update(filter + " AND id in ({0})".format(",".join([f"'{id}'" for id in ids])), {k:"###".join(v)})
+  608 |   608 |                 
+  609 |   609 |         table_instance.update(filter, newValue)
+  610 |   610 |         self.connPool.release_conn(inf_conn)
+  611 |   611 |         return True
+  612 |   612 | 
+  613 |   613 |     def delete(self, condition: dict, indexName: str, knowledgebaseId: str) -> int:
+  614 |   614 |         inf_conn = self.connPool.get_conn()
+  615 |   615 |         db_instance = inf_conn.get_database(self.dbName)
+  616 |   616 |         table_name = f"{indexName}_{knowledgebaseId}"
+  617 |   617 |         try:
+  618 |   618 |             table_instance = db_instance.get_table(table_name)
+  619 |   619 |         except Exception:
+  620 |   620 |             logger.warning(
+  621 |   621 |                 f"Skipped deleting from table {table_name} since the table doesn't exist."
+  622 |   622 |             )
+  623 |   623 |             return 0
+  624 |   624 |         filter = equivalent_condition_to_str(condition, table_instance)
+  625 |   625 |         logger.debug(f"INFINITY delete table {table_name}, filter {filter}.")
+  626 |   626 |         res = table_instance.delete(filter)
+  627 |   627 |         self.connPool.release_conn(inf_conn)
+  628 |   628 |         return res.deleted_rows
+  629 |   629 | 
+  630 |   630 |     """
+ 
+
+Return ONLY the JSON verdict object (KEEP or DROP).

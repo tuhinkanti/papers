@@ -1,0 +1,32 @@
+{
+ "model": "claude-haiku-5-5",
+ "instance_id": "vllm-project__vllm#pr42789",
+ "effort": "high",
+ "status": "OK",
+ "findings": [
+  {
+   "path": "vllm/model_executor/layers/fused_moe/experts/cpu_int4_moe.py",
+   "start_line": 89,
+   "end_line": 96,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "high",
+   "comment": "_supports_quant_scheme only accepts QuantKeys whose group shape is (1, 128), (1, 64), (1, 32), or (1, -1) with bfloat16 scales. The channel-wise path (group_size == -1) builds its weight key in compressed_tensors_moe_w4a8_int8.py as ScaleDesc(float32, static=True, GroupShape(-1, 1)), which matches none of these entries. select_w4a8_int8_moe_backend therefore rejects every channel-wise W4A8 checkpoint with NotImplementedError or ValueError, even though apply(), the convert path, and the test's (256, 512, 8, 2, -1) config all support group_size == -1. The channel-wise case needs its own supported key, or the mismatch must be resolved in one place."
+  },
+  {
+   "path": "tests/kernels/moe/test_cpu_int4_moe.py",
+   "start_line": 268,
+   "end_line": 271,
+   "side": "right",
+   "category": "Code Defect",
+   "severity": "medium",
+   "comment": "The test passes activation_kind = 1, which the CPUExpertsInt4._activation_kind docstring defines as SiLU(u)*g (SwiGLU_Ug). The reference ref_int4_moe instead applies _silu_and_mul (lines 31-34 and 213), which computes SiLU(first half) * second half. Per the same docstring, that ordering is kind 0 (SiLU(g)*u). Unless the kernel's half-ordering differs from its docstring, which the packet does not show, the reference and kernel use different activation semantics. The test will either fail for valid kernels or validate the wrong ordering, so the test cannot be trusted as an oracle for this kernel."
+  }
+ ],
+ "comments": 2,
+ "attempts": 1,
+ "input_tokens": 29780,
+ "output_tokens": 4490,
+ "cost_usd_reported": 0.00261594,
+ "seconds": 19.8
+}

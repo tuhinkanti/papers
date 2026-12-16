@@ -1,0 +1,46 @@
+{
+ "status": "DELIVERED",
+ "text": "{\"findings\":[{\"path\":\"pkg/gofr/datasource/pubsub/nats/client.go\",\"start_line\":71,\"end_line\":99,\"side\":\"right\",\"category\":\"Code Defect\",\"severity\":\"high\",\"comment\":\"The new `retryConnect` goroutine writes `c.connManager`, `c.streamManager` and `c.subManager` with no synchronization, while `Publish`, `Subscribe`, `CreateTopic`, `DeleteStream` and other methods read them concurrently. That is a data race. The writes are also not atomic as a group. `c.connManager` is assigned at line 83, but `c.streamManager` and `c.subManager` are only assigned at lines 93-94. `checkClient` only inspects `connManager`, so a caller in that window passes the check and then dereferences a nil `c.streamManager` in `CreateTopic`, `DeleteTopic`, `CreateStream` and similar methods, or a nil `c.subManager` in `Subscribe`. That is a nil-pointer panic. Build all three managers locally and publish them together under a mutex or an atomic swap, and have the readers take the same lock.\"},{\"path\":\"pkg/gofr/datasource/pubsub/nats/client.go\",\"start_line\":285,\"end_line\":293,\"side\":\"right\",\"category\":\"Code Defect\",\"severity\":\"medium\",\"comment\":\"`Connect()` now starts a background retry loop when the first attempt fails, but `Close` neither stops it nor guards against the state that case leaves behind. While the client is not yet connected, `c.subManager` is nil, so `c.subManager.Close()` panics with a nil dereference. `retryConnect` has no cancellation or context, so after `Close` it keeps retrying forever, or finally connects and leaves a live NATS connection that nobody will close. Add a stop signal, such as a context or done channel, that `retryConnect` honors, and nil-check `subManager` in `Close`.\"}]}",
+ "seconds": 14.4,
+ "stop": "end_turn",
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 22930,
+  "cache_read_input_tokens": 0,
+  "output_tokens": 1754,
+  "output_tokens_details": {
+   "thinking_tokens": 1116
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 22930,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 1754,
+    "cache_read_input_tokens": 0,
+    "cache_creation_input_tokens": 22930,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 22930
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "input_tokens": 22932,
+ "output_tokens": 1754,
+ "cost_usd_reported": 0.109264,
+ "models": [
+  "claude-sonnet-5-5"
+ ]
+}

@@ -1,0 +1,1652 @@
+# Pull Request Under Review
+- Repository: vllm-project/vllm
+- Language: Python
+- PR Number: #41046
+- Title: [MoE Refactor] Move expert map related code into ExpertMapManager class
+- Base Commit: 7863fff6e591161a03a7df68b0879b9fa61cfc0b
+- Review Commit: b926c6671d0ec8937b2fbf45470a6d24ad824953
+
+## Unified Diff
+```diff
+diff --git a/tests/distributed/test_expert_placement.py b/tests/distributed/test_expert_placement.py
+index 8b3a64b9..46f63408 100644
+--- a/tests/distributed/test_expert_placement.py
++++ b/tests/distributed/test_expert_placement.py
+@@ -3,7 +3,9 @@
+ 
+ import pytest
+ 
+-from vllm.model_executor.layers.fused_moe.layer import determine_expert_map
++from vllm.model_executor.layers.fused_moe.expert_map_manager import (
++    determine_expert_map,
++)
+ 
+ 
+ def verify_round_robin_pattern(expert_map, ep_rank, ep_size, global_num_experts):
+diff --git a/tests/kernels/moe/test_moe.py b/tests/kernels/moe/test_moe.py
+index 54410628..c4efe0a0 100644
+--- a/tests/kernels/moe/test_moe.py
++++ b/tests/kernels/moe/test_moe.py
+@@ -1588,7 +1588,7 @@ def test_unquantized_bf16_flashinfer_trtllm_backend(
+         layer.apply_router_weight_on_input = False
+         layer.routed_scaling_factor = None
+         layer.shared_experts = None
+-        layer._maybe_init_expert_routing_tables = lambda: None
++        layer._expert_routing_tables = lambda: None
+ 
+         quant_method.process_weights_after_loading(layer)
+ 
+diff --git a/tests/kernels/moe/test_moe_permute_unpermute.py b/tests/kernels/moe/test_moe_permute_unpermute.py
+index 92126171..5aafb895 100644
+--- a/tests/kernels/moe/test_moe_permute_unpermute.py
++++ b/tests/kernels/moe/test_moe_permute_unpermute.py
+@@ -10,7 +10,9 @@ import pytest
+ import torch
+ 
+ from vllm.model_executor.layers.fused_moe import fused_topk
+-from vllm.model_executor.layers.fused_moe.layer import determine_expert_map
++from vllm.model_executor.layers.fused_moe.expert_map_manager import (
++    determine_expert_map,
++)
+ from vllm.model_executor.layers.fused_moe.moe_permute_unpermute import (
+     moe_permute,
+     moe_permute_unpermute_supported,
+diff --git a/vllm/model_executor/layers/fused_moe/expert_map_manager.py b/vllm/model_executor/layers/fused_moe/expert_map_manager.py
+new file mode 100644
+index 00000000..71f2186e
+--- /dev/null
++++ b/vllm/model_executor/layers/fused_moe/expert_map_manager.py
+@@ -0,0 +1,516 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++
++"""Expert Map Manager for MoE layers.
++
++This module contains the ExpertMapManager class which manages expert ID
++mappings and placement strategies for Expert Parallelism in MoE models.
++"""
++
++import torch
++
++from vllm.config.parallel import ExpertPlacementStrategy
++from vllm.logger import init_logger
++from vllm.model_executor.layers.fused_moe.config import FusedMoEParallelConfig
++from vllm.model_executor.layers.fused_moe.experts.rocm_aiter_moe import (
++    init_aiter_topK_meta_data,
++)
++
++logger = init_logger(__name__)
++
++
++def determine_expert_map(
++    ep_size: int,
++    ep_rank: int,
++    global_num_experts: int,
++    expert_placement_strategy: ExpertPlacementStrategy = "linear",
++    num_fused_shared_experts: int = 0,
++    return_expert_mask: bool = False,
++) -> tuple[int, torch.Tensor | None, torch.Tensor | None]:
++    """
++    Calculates how many experts should be assigned to each rank for EP and
++    creates a mapping from global to local expert index. Experts are
++    distributed evenly across ranks. Any remaining are assigned to the
++    last rank.
++
++    Args:
++        ep_size: The size of the expert parallel group
++        ep_rank: The rank of the current process in the expert parallel
++            group
++        global_num_experts: The total number of experts in the model.
++        expert_placement_strategy: The expert placement strategy.
++        num_fused_shared_experts: Number of fused shared experts (for AITER)
++        return_expert_mask: Whether to return expert mask for AITER
++
++    Returns:
++        tuple[int, Optional[torch.Tensor], Optional[torch.Tensor]]: A tuple containing:
++            - local_num_experts (int): The number of experts assigned
++                to the current rank.
++            - expert_map (Optional[torch.Tensor]): A tensor of shape
++                (global_num_experts,) mapping from global to local index.
++                Contains -1 for experts not assigned to the current rank.
++                Returns None if ep_size is 1.
++            - expert_mask (Optional[torch.Tensor]): A tensor of shape
++                (global_num_experts + num_fused_shared_experts + 1,)
++                containing 1 for experts assigned to the current rank
++                and 0 for sentinel.
++                Returns None if ep_size is 1.
++                Used only when AITER MOE is enabled.
++    """
++    from typing import get_args
++
++    assert ep_size > 0
++    if ep_size == 1:
++        return (global_num_experts, None, None)
++
++    # Distribute experts as evenly as possible to each rank.
++    base_experts = global_num_experts // ep_size
++    remainder = global_num_experts % ep_size
++    local_num_experts = base_experts + 1 if ep_rank < remainder else base_experts
++
++    # Create a tensor of size num_experts filled with -1
++    expert_map = torch.full((global_num_experts,), -1, dtype=torch.int32)
++
++    # Create an expert map for the local experts
++    if expert_placement_strategy == "linear":
++        start_idx = ep_rank * base_experts + min(ep_rank, remainder)
++        expert_map[start_idx : start_idx + local_num_experts] = torch.arange(
++            0, local_num_experts, dtype=torch.int32
++        )
++    elif expert_placement_strategy == "round_robin":
++        local_log_experts = torch.arange(
++            ep_rank, global_num_experts, ep_size, dtype=torch.int32
++        )
++
++        expert_map[local_log_experts] = torch.arange(
++            0, local_num_experts, dtype=torch.int32
++        )
++    else:
++        raise ValueError(
++            "Unsupported expert placement strategy "
++            f"'{expert_placement_strategy}', expected one of "
++            f"{get_args(ExpertPlacementStrategy)}"
++        )
++
++    expert_mask = None
++    if return_expert_mask:
++        expert_mask = torch.ones(
++            (global_num_experts + num_fused_shared_experts + 1,), dtype=torch.int32
++        )
++        expert_mask[-1] = 0
++        expert_mask[:global_num_experts] = expert_map > -1
++        expert_map = torch.cat(
++            (
++                expert_map,
++                torch.tensor(
++                    [local_num_experts + i for i in range(num_fused_shared_experts)],
++                    dtype=torch.int32,
++                ),
++            ),
++            dim=0,
++        )
++
++    return (local_num_experts, expert_map, expert_mask)
++
++
++def determine_expert_placement_strategy(
++    expert_placement_strategy: ExpertPlacementStrategy,
++    moe_parallel_config: FusedMoEParallelConfig,
++    num_expert_group: int | None,
++    num_redundant_experts: int,
++    enable_eplb: bool,
++) -> ExpertPlacementStrategy:
++    if expert_placement_strategy == "round_robin":
++        round_robin_supported = (
++            (num_expert_group is not None and num_expert_group > 1)
++            and num_redundant_experts == 0
++            and not enable_eplb
++        )
++
++        if not round_robin_supported:
++            logger.warning(
++                "Round-robin expert placement is only supported for "
++                "models with multiple expert groups and no redundant "
++                "experts. Falling back to linear expert placement."
++            )
++            return "linear"
++        if (
++            moe_parallel_config.use_all2all_kernels
++            and not moe_parallel_config.needs_round_robin_routing_tables
++        ):
++            logger.warning(
++                "Round-robin expert placement currently only supports "
++                "the DeepEP low-latency or NIXL EP backend, but '%s' was configured. "
++                "Falling back to linear expert placement.",
++                moe_parallel_config.all2all_backend,
++            )
++            return "linear"
++
++    return expert_placement_strategy
++
++
++class ExpertMapManager:
++    """
++    Manages expert ID mappings and placement for Expert Parallelism.
++
++    Responsibilities:
++    - Calculate local vs global expert counts
++    - Map between global, local, and physical expert IDs
++    - Manage placement strategies (linear, round_robin)
++    - Maintain routing tables for round-robin placement
++    - Support dynamic reconfiguration of EP topology
++
++    When expert_map is required:
++    - Expert Parallelism (EP) is enabled, i.e., when ep_size > 1
++    - EP disabled (ep_size == 1): expert_map is None
++      * All experts are local to the current rank
++      * No mapping is needed
++    - EP enabled (ep_size > 1): expert_map is created
++      * Maps global expert IDs to local expert IDs
++      * Shape: (global_num_experts,)
++      * Contains the local expert index for experts on this rank, -1 for experts
++         on other ranks
++      * Used by kernels to handle distributed expert execution
++    - Kernel support varies:
++      * Supports expert_map: fused_moe, fused_marlin_moe, fused_humming_moe,
++        rocm_aiter_fused_moe, deep_gemm_moe, xpu_moe, gpt_oss_triton_kernels_moe
++      * Does not support: flashinfer_cutlass_moe, fused_batched_moe, most cutlass_moe
++        variants, trtllm_* kernels
++      * When kernel doesn't support expert_map: The modular kernel method sets
++        expert_map=None even if EP is enabled
++    """
++
++    def __init__(
++        self,
++        max_num_batched_tokens: int,
++        top_k: int,
++        global_num_experts: int,
++        num_redundant_experts: int,
++        num_expert_group: int | None,
++        moe_parallel_config: FusedMoEParallelConfig,
++        placement_strategy: ExpertPlacementStrategy,
++        enable_eplb: bool,
++        num_fused_shared_experts: int = 0,
++        rocm_aiter_enabled: bool = False,
++    ):
++        """
++        Initialize expert map manager.
++
++        Args:
++            global_num_experts: Total number of experts across all ranks
++            moe_parallel_config: MoE parallel configuration (contains ep_size,
++                                 ep_rank, backend flags)
++            placement_strategy: Strategy for placing experts ('linear' or 'round_robin')
++            num_fused_shared_experts: Number of fused shared experts (for AITER)
++            rocm_aiter_enabled: Whether ROCm AITER fusion is enabled
++        """
++        self.global_num_experts = global_num_experts
++        self.moe_parallel_config = moe_parallel_config
++        self.num_fused_shared_experts = num_fused_shared_experts
++        self.rocm_aiter_enabled = rocm_aiter_enabled
++        self.top_k = top_k
++        self.max_num_batched_tokens = max_num_batched_tokens
++
++        if moe_parallel_config.use_ep:
++            # Determine expert placement strategy before creating manager
++            placement_strategy = determine_expert_placement_strategy(
++                expert_placement_strategy=placement_strategy,
++                moe_parallel_config=moe_parallel_config,
++                num_expert_group=num_expert_group,
++                num_redundant_experts=num_redundant_experts,
++                enable_eplb=enable_eplb,
++            )
++
++        # Determine effective placement strategy
++        self._placement_strategy = self._determine_placement_strategy(
++            placement_strategy
++        )
++
++        # Calculate expert mappings
++        self._calculate_expert_maps()
++
++        # Initialize routing tables if needed
++        self._routing_tables = self._init_routing_tables()
++
++        self._init_aiter_shared_experts_topK_buffer()
++
++        if self.use_ep and self.rocm_aiter_enabled:
++            expert_mask = self.expert_mask
++            assert expert_mask is None or torch.all(
++                (expert_mask == 0) | (expert_mask == 1)
++            ), "Aiter Fused MoE kernel only supports expert_map with 0 and 1s."
++
++        # Log EP configuration
++        if self.use_ep:
++            logger.info_once(
++                "[EP Rank %s/%s] Expert parallelism is enabled. Expert "
++                "placement strategy: %s. Local/global"
++                " number of experts: %s/%s. Experts local to global index map:"
++                " %s.",
++                self.ep_rank,
++                self.ep_size,
++                self.placement_strategy,
++                self.local_num_experts,
++                self.global_num_experts,
++                self.get_compressed_map_string(),
++            )
++
++    def _init_aiter_shared_experts_topK_buffer(self):
++        if self.num_fused_shared_experts > 0:
++            dp_size = self.moe_parallel_config.dp_size
++            init_aiter_topK_meta_data(
++                n_routed_experts=self.global_num_experts,
++                n_shared_experts=self.num_fused_shared_experts,
++                top_k=self.top_k,
++                tp_rank=self.ep_rank if self.use_ep else self.tp_rank,
++                tp_size=self.ep_size if self.use_ep else self.tp_size,
++                shared_experts_score=1.0,
++                max_num_tokens=self.max_num_batched_tokens * dp_size,
++                is_EP=self.use_ep,
++            )
++
++    @property
++    def use_ep(self) -> int:
++        return self.moe_parallel_config.use_ep
++
++    @property
++    def ep_size(self) -> int:
++        return self.moe_parallel_config.ep_size
++
++    @property
++    def ep_rank(self) -> int:
++        return self.moe_parallel_config.ep_rank
++
++    @property
++    def tp_size(self) -> int:
++        return self.moe_parallel_config.tp_size
++
++    @property
++    def tp_rank(self) -> int:
++        return self.moe_parallel_config.tp_rank
++
++    @property
++    def local_num_experts(self) -> int:
++        return self._local_num_experts
++
++    @property
++    def expert_map(self) -> torch.Tensor | None:
++        """
++        Mapping from global expert ID to local expert ID.
++
++        Returns tensor of shape (global_num_experts,) where:
++        - expert_map[global_id] = local_id if expert is on this rank
++        - expert_map[global_id] = -1 if expert is not on this rank
++
++        Returns None if EP is not enabled (ep_size == 1).
++        """
++        return self._expert_map
++
++    @property
++    def expert_mask(self) -> torch.Tensor | None:
++        """
++        Expert mask for AITER fusion (ROCm-specific).
++
++        Returns tensor of shape (global_num_experts + num_fused_shared + 1,)
++        where 1 indicates expert is on this rank, 0 otherwise.
++        """
++        return self._expert_mask
++
++    @property
++    def placement_strategy(self) -> ExpertPlacementStrategy:
++        """Expert placement strategy ('linear' or 'round_robin')."""
++        return self._placement_strategy
++
++    @property
++    def routing_tables(
++        self,
++    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None:
++        """
++        Routing tables for round-robin placement.
++
++        Returns (global_to_physical, physical_to_global, local_to_global)
++        or None if not using round-robin or tables not needed.
++        """
++        return self._routing_tables
++
++    def map_global_to_local(self, global_id: int) -> int:
++        """
++        Map global expert ID to local expert ID.
++
++        Args:
++            global_id: Global expert ID (0 to global_num_experts - 1)
++
++        Returns:
++            Local expert ID (0 to local_num_experts - 1)
++
++        Raises:
++            ValueError: If expert is not on this rank
++        """
++        if self._expert_map is None:
++            return global_id
++
++        return self._expert_map[global_id].item()
++
++    def is_local_expert(self, global_id: int) -> bool:
++        """Check if expert is assigned to this rank."""
++        if self._expert_map is None:
++            return True
++        return self._expert_map[global_id] != -1
++
++    def get_local_expert_ids(self) -> list[int]:
++        """Get list of global IDs for experts on this rank."""
++        if self._expert_map is None:
++            return list(range(self.global_num_experts))
++
++        return torch.where(self._expert_map != -1)[0].tolist()
++
++    def update(
++        self,
++        moe_parallel_config: FusedMoEParallelConfig,
++        global_num_experts: int,
++    ) -> None:
++        """
++        Update expert mappings for new EP configuration.
++
++        Used during dynamic reconfiguration (e.g., elastic scaling).
++
++        Args:
++            global_num_experts: New total number of experts across all ranks
++            moe_parallel_config: New MoE parallel configuration (contains ep_size,
++                                 ep_rank, backend flags)
++        """
++        self.moe_parallel_config = moe_parallel_config
++        self.global_num_experts = global_num_experts
++
++        if self._expert_map is not None:
++            device = self._expert_map.device
++        elif self._expert_mask is not None:
++            device = self._expert_mask.device
++        else:
++            raise AssertionError("_expert_map or _expert_mask must be present.")
++
++        with device:
++            self._calculate_expert_maps()
++            self._routing_tables = self._init_routing_tables()
++
++            # Reinitialize AITER buffer if needed and parameters provided
++            self._init_aiter_shared_experts_topK_buffer()
++
++    def get_compressed_map_string(self) -> str:
++        """
++        Get compressed string representation of expert map for logging.
++
++        Returns string mapping local to global expert IDs.
++        """
++        if self._expert_map is None:
++            return f"[0..{self.global_num_experts - 1}]"
++
++        global_indices = torch.where(self._expert_map != -1)[0]
++        local_indices = self._expert_map[global_indices]
++        return ", ".join(
++            f"{local_index.item()}->{global_index.item()}"
++            for local_index, global_index in zip(local_indices, global_indices)
++        )
++
++    # Private methods
++
++    def _determine_placement_strategy(
++        self, requested_strategy: ExpertPlacementStrategy
++    ) -> ExpertPlacementStrategy:
++        """Determine effective placement strategy based on config."""
++        if requested_strategy != "round_robin":
++            return requested_strategy
++
++        # Round-robin requires specific conditions
++        if self.ep_size == 1:
++            return "linear"
++
++        if (
++            self.moe_parallel_config.use_all2all_kernels
++            and not self.moe_parallel_config.needs_round_robin_routing_tables
++        ):
++            logger.warning(
++                "Round-robin placement requires DeepEP-ll or NIXL backend. "
++                "Falling back to linear."
++            )
++            return "linear"
++
++        return "round_robin"
++
++    def _calculate_expert_maps(self) -> None:
++        """Calculate expert mappings based on placement strategy."""
++        (
++            self._local_num_experts,
++            self._expert_map,
++            self._expert_mask,
++        ) = determine_expert_map(
++            ep_size=self.ep_size,
++            ep_rank=self.ep_rank,
++            global_num_experts=self.global_num_experts,
++            expert_placement_strategy=self._placement_strategy,
++            num_fused_shared_experts=self.num_fused_shared_experts,
++            return_expert_mask=self.rocm_aiter_enabled,
++        )
++
++        self._local_num_experts += self.num_fused_shared_experts
++
++    def _init_routing_tables(
++        self,
++    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None:
++        """
++        Ensure routing tables are initialized if needed for round-robin.
++
++        This is a public method that can be called to explicitly initialize
++        routing tables. It's safe to call multiple times (idempotent).
++        """
++        if self._placement_strategy != "round_robin":
++            return None
++
++        if not self.moe_parallel_config.needs_round_robin_routing_tables:
++            return None
++
++        if self._expert_map is None:
++            return None
++
++        return self._init_round_robin_expert_routing_tables()
++
++    def _init_round_robin_expert_routing_tables(
++        self,
++    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
++        """Build routing tables for round-robin placement."""
++        assert self.num_fused_shared_experts == 0, (
++            "Round robin not supported for AITER."
++        )
++
++        global_indices = torch.arange(
++            self.global_num_experts,
++            dtype=torch.long,
++        )
++        owner = torch.remainder(global_indices, self.ep_size)
++        local_index = torch.div(global_indices, self.ep_size, rounding_mode="floor")
++
++        base = self.global_num_experts // self.ep_size
++        remainder = self.global_num_experts % self.ep_size
++        physical_offset = owner * base
++
++        if remainder > 0:
++            remainder_tensor = torch.tensor(
++                remainder,
++                dtype=torch.long,
++            )
++            physical_offset = physical_offset + torch.minimum(owner, remainder_tensor)
++
++        global_to_physical = physical_offset + local_index
++        physical_to_global = torch.empty_like(global_to_physical)
++        physical_to_global[global_to_physical] = global_indices
++
++        local_global = torch.arange(
++            self.ep_rank,
++            self.global_num_experts,
++            self.ep_size,
++            dtype=torch.long,
++        )
++        if local_global.numel() != self._local_num_experts:
++            local_global = local_global[: self._local_num_experts]
++
++        return (global_to_physical, physical_to_global, local_global)
+diff --git a/vllm/model_executor/layers/fused_moe/layer.py b/vllm/model_executor/layers/fused_moe/layer.py
+index 2eef8979..ca18e858 100644
+--- a/vllm/model_executor/layers/fused_moe/layer.py
++++ b/vllm/model_executor/layers/fused_moe/layer.py
+@@ -3,13 +3,13 @@
+ 
+ from collections.abc import Callable, Iterable
+ from enum import Enum
+-from typing import Literal, cast, get_args, overload
++from typing import Literal, cast, overload
+ 
+ import torch
+ from torch.nn.parameter import UninitializedParameter
+ 
+ from vllm._aiter_ops import rocm_aiter_ops
+-from vllm.config import VllmConfig, get_current_vllm_config
++from vllm.config import get_current_vllm_config
+ from vllm.config.parallel import ExpertPlacementStrategy
+ from vllm.distributed import (
+     get_dp_group,
+@@ -26,8 +26,8 @@ from vllm.model_executor.layers.fused_moe.config import (
+     FusedMoEQuantConfig,
+     RoutingMethodType,
+ )
+-from vllm.model_executor.layers.fused_moe.experts.rocm_aiter_moe import (
+-    init_aiter_topK_meta_data,
++from vllm.model_executor.layers.fused_moe.expert_map_manager import (
++    ExpertMapManager,
+ )
+ from vllm.model_executor.layers.fused_moe.fused_moe_method_base import (
+     FusedMoEMethodBase,
+@@ -68,152 +68,6 @@ class FusedMoeWeightScaleSupported(Enum):
+     BLOCK = "block"
+ 
+ 
+-def determine_expert_map(
+-    ep_size: int,
+-    ep_rank: int,
+-    global_num_experts: int,
+-    expert_placement_strategy: ExpertPlacementStrategy = "linear",
+-    num_fused_shared_experts: int = 0,
+-    return_expert_mask: bool = False,
+-) -> tuple[int, torch.Tensor | None, torch.Tensor | None]:
+-    """
+-    Calculates how many experts should be assigned to each rank for EP and
+-    creates a mapping from global to local expert index. Experts are
+-    distributed evenly across ranks. Any remaining are assigned to the
+-    last rank.
+-
+-    Args:
+-        ep_size: The size of the expert parallel group
+-        ep_rank: The rank of the current process in the expert parallel
+-            group
+-        global_num_experts: The total number of experts in the model.
+-        expert_placement_strategy: The expert placement strategy.
+-
+-    Returns:
+-        tuple[int, Optional[torch.Tensor]]: A tuple containing:
+-            - local_num_experts (int): The number of experts assigned
+-                to the current rank.
+-            - expert_map (Optional[torch.Tensor]): A tensor of shape
+-                (global_num_experts,) mapping from global to local index.
+-                Contains -1 for experts not assigned to the current rank.
+-                Returns None if ep_size is 1.
+-            - expert_mask (Optional[torch.Tensor]): A tensor of shape
+-                (global_num_experts + num_fused_shared_experts + 1,)
+-                containing 1 for experts assigned to the current rank
+-                and 0 for sentinel.
+-                Returns None if ep_size is 1.
+-                Used only when AITER MOE is enabled.
+-    """
+-    assert ep_size > 0
+-    if ep_size == 1:
+-        return (global_num_experts, None, None)
+-
+-    # Distribute experts as evenly as possible to each rank.
+-    base_experts = global_num_experts // ep_size
+-    remainder = global_num_experts % ep_size
+-    local_num_experts = base_experts + 1 if ep_rank < remainder else base_experts
+-
+-    # Create a tensor of size num_experts filled with -1
+-    expert_map = torch.full((global_num_experts,), -1, dtype=torch.int32)
+-    # Create an expert map for the local experts
+-    if expert_placement_strategy == "linear":
+-        start_idx = ep_rank * base_experts + min(ep_rank, remainder)
+-        expert_map[start_idx : start_idx + local_num_experts] = torch.arange(
+-            0, local_num_experts, dtype=torch.int32
+-        )
+-    elif expert_placement_strategy == "round_robin":
+-        local_log_experts = torch.arange(
+-            ep_rank, global_num_experts, ep_size, dtype=torch.int32
+-        )
+-
+-        expert_map[local_log_experts] = torch.arange(
+-            0, local_num_experts, dtype=torch.int32
+-        )
+-    else:
+-        raise ValueError(
+-            "Unsupported expert placement strategy "
+-            f"'{expert_placement_strategy}', expected one of "
+-            f"{get_args(ExpertPlacementStrategy)}"
+-        )
+-
+-    expert_mask = None
+-    if return_expert_mask:
+-        expert_mask = torch.ones(
+-            (global_num_experts + num_fused_shared_experts + 1,), dtype=torch.int32
+-        )
+-        expert_mask[-1] = 0
+-        expert_mask[:global_num_experts] = expert_map > -1
+-        expert_map = torch.cat(
+-            (
+-                expert_map,
+-                torch.tensor(
+-                    [local_num_experts + i for i in range(num_fused_shared_experts)],
+-                    dtype=torch.int32,
+-                ),
+-            ),
+-            dim=0,
+-        )
+-
+-    return (local_num_experts, expert_map, expert_mask)
+-
+-
+-def determine_expert_placement_strategy(
+-    expert_placement_strategy: ExpertPlacementStrategy,
+-    moe_parallel_config: FusedMoEParallelConfig,
+-    num_expert_group: int | None,
+-    num_redundant_experts: int,
+-    enable_eplb: bool,
+-) -> ExpertPlacementStrategy:
+-    if expert_placement_strategy == "round_robin":
+-        round_robin_supported = (
+-            (num_expert_group is not None and num_expert_group > 1)
+-            and num_redundant_experts == 0
+-            and not enable_eplb
+-        )
+-
+-        if not round_robin_supported:
+-            logger.warning(
+-                "Round-robin expert placement is only supported for "
+-                "models with multiple expert groups and no redundant "
+-                "experts. Falling back to linear expert placement."
+-            )
+-            return "linear"
+-        if (
+-            moe_parallel_config.use_all2all_kernels
+-            and not moe_parallel_config.needs_round_robin_routing_tables
+-        ):
+-            logger.warning(
+-                "Round-robin expert placement currently only supports "
+-                "the DeepEP low-latency or NIXL EP backend, but '%s' was configured. "
+-                "Falling back to linear expert placement.",
+-                moe_parallel_config.all2all_backend,
+-            )
+-            return "linear"
+-
+-    return expert_placement_strategy
+-
+-
+-def get_compressed_expert_map(expert_map: torch.Tensor) -> str:
+-    """
+-    Compresses the expert map by removing any -1 entries.
+-
+-    Args:
+-        expert_map (torch.Tensor): A tensor of shape (global_num_experts,)
+-            mapping from global to local index. Contains -1 for experts not
+-            assigned to the current rank.
+-
+-    Returns:
+-        str: A string mapping from local to global index.
+-            Using str to support hashing for logging once only.
+-    """
+-    global_indices = torch.where(expert_map != -1)[0]
+-    local_indices = expert_map[global_indices]
+-    return ", ".join(
+-        f"{local_index.item()}->{global_index.item()}"
+-        for local_index, global_index in zip(local_indices, global_indices)
+-    )
+-
+-
+ # --8<-- [start:fused_moe]
+ @PluggableLayer.register("fused_moe")
+ class FusedMoE(PluggableLayer):
+@@ -394,55 +248,27 @@ class FusedMoE(PluggableLayer):
+                     "Redundant experts are only supported with EPLB."
+                 )
+ 
+-            self.expert_placement_strategy = determine_expert_placement_strategy(
+-                expert_placement_strategy=self.expert_placement_strategy,
+-                moe_parallel_config=self.moe_parallel_config,
+-                num_expert_group=num_expert_group,
+-                num_redundant_experts=num_redundant_experts,
+-                enable_eplb=self.enable_eplb,
+-            )
++        max_num_batched_tokens = vllm_config.scheduler_config.max_num_batched_tokens
+ 
+-            self._expert_map: torch.Tensor | None
+-            local_num_experts, expert_map, expert_mask = determine_expert_map(
+-                ep_size=self.ep_size,
+-                ep_rank=self.ep_rank,
+-                global_num_experts=self.global_num_experts,
+-                expert_placement_strategy=self.expert_placement_strategy,
+-                num_fused_shared_experts=self.num_fused_shared_experts,
+-                return_expert_mask=self.rocm_aiter_fmoe_enabled,
+-            )
+-            self.local_num_experts = local_num_experts
+-            self.register_buffer("_expert_map", expert_map)
+-            self.register_buffer("expert_mask", expert_mask)
+-            self._maybe_init_expert_routing_tables()
+-            logger.info_once(
+-                "[EP Rank %s/%s] Expert parallelism is enabled. Expert "
+-                "placement strategy: %s. Local/global"
+-                " number of experts: %s/%s. Experts local to global index map:"
+-                " %s.",
+-                self.ep_rank,
+-                self.ep_size,
+-                self.expert_placement_strategy,
+-                self.local_num_experts,
+-                self.global_num_experts,
+-                get_compressed_expert_map(self._expert_map),
+-            )
+-        else:
+-            self.local_num_experts, self._expert_map, self.expert_mask = (
+-                self.global_num_experts,
+-                None,
+-                None,
+-            )
++        # Create ExpertMapManager to handle expert mapping and placement for EP.
++        # See ExpertMapManager for a detailed description of what it does and when
++        # it is required.
++        self.expert_map_manager = ExpertMapManager(
++            max_num_batched_tokens=max_num_batched_tokens,
++            top_k=top_k,
++            global_num_experts=self.global_num_experts,
++            num_redundant_experts=num_redundant_experts,
++            num_expert_group=num_expert_group,
++            moe_parallel_config=self.moe_parallel_config,
++            placement_strategy=self.expert_placement_strategy,
++            enable_eplb=self.enable_eplb,
++            num_fused_shared_experts=self.num_fused_shared_experts,
++            rocm_aiter_enabled=self.rocm_aiter_fmoe_enabled,
++        )
+ 
+-        self.top_k = top_k
++        self.update_expert_map_info()
+ 
+-        self._init_aiter_shared_experts_topK_buffer(
+-            vllm_config=vllm_config, dp_size=dp_size_
+-        )
+-        if self.use_ep and self.rocm_aiter_fmoe_enabled:
+-            assert self.expert_mask is None or torch.all(
+-                (expert_mask == 0) | (expert_mask == 1)
+-            ), "Aiter Fused MoE kernel only supports expert_map with 0 and 1s."
++        self.top_k = top_k
+ 
+         assert intermediate_size % self.tp_size == 0
+         intermediate_size_per_partition = intermediate_size // self.tp_size
+@@ -510,7 +336,7 @@ class FusedMoE(PluggableLayer):
+             in_dtype=moe_in_dtype,
+             moe_backend=vllm_config.kernel_config.moe_backend,
+             router_logits_dtype=router_logits_dtype,
+-            max_num_tokens=vllm_config.scheduler_config.max_num_batched_tokens,
++            max_num_tokens=max_num_batched_tokens,
+             has_bias=has_bias,
+             is_act_and_mul=is_act_and_mul,
+             is_lora_enabled=vllm_config.lora_config is not None,
+@@ -642,11 +468,8 @@ class FusedMoE(PluggableLayer):
+             return None
+ 
+         self.ensure_moe_quant_config_init()
+-        # routing_tables only needed for round-robin expert placement with
+-        # DeepEP all2all backend.
+-        routing_tables = self._maybe_init_expert_routing_tables()
+         prepare_finalize = self.base_quant_method.maybe_make_prepare_finalize(
+-            routing_tables=routing_tables
++            routing_tables=self._expert_routing_tables()
+         )
+         if prepare_finalize is not None:
+             logger.debug(
+@@ -698,16 +521,26 @@ class FusedMoE(PluggableLayer):
+         # By default, router/gate is called before FusedMoE forward pass
+         return self.runner.is_internal_router()
+ 
+-    def _maybe_init_expert_routing_tables(
++    def update_expert_map_info(self):
++        # Update local attributes from ExpertMapManager
++        self.local_num_experts = self.expert_map_manager.local_num_experts
++        self.expert_placement_strategy = self.expert_map_manager.placement_strategy
++        self.register_buffer("_expert_map", self.expert_map_manager.expert_map)
++        self.register_buffer("expert_mask", self.expert_map_manager.expert_mask)
++
++        # Get routing tables from ExpertMapManager
++        routing_tables = self.expert_map_manager.routing_tables
++        if routing_tables is not None:
++            # Register routing tables as buffers for this layer
++            global_to_physical, physical_to_global, local_global = routing_tables
++            self.register_buffer("expert_global_to_physical", global_to_physical)
++            self.register_buffer("expert_physical_to_global", physical_to_global)
++            self.register_buffer("expert_local_to_global", local_global)
++
++    def _expert_routing_tables(
+         self,
+     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None:
+-        # Currently routing_tables only needed for round-robin expert placement
+-        # with DeepEP-ll or NIXL EP all2all backends.
+-        if self.expert_placement_strategy != "round_robin" or (
+-            not self.moe_parallel_config.needs_round_robin_routing_tables
+-        ):
+-            return None
+-
++        # Return cached routing tables if already registered as buffers
+         if hasattr(self, "expert_global_to_physical"):
+             return cast(
+                 tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+@@ -717,85 +550,21 @@ class FusedMoE(PluggableLayer):
+                     self.expert_local_to_global,
+                 ),
+             )
++        return None
+ 
+-        if self._expert_map is None:
+-            return None
+-
+-        routing_tables = self.ensure_round_robin_expert_routing_tables(
++    def update_expert_map(self):
++        # Update ExpertMapManager with new EP configuration
++        # The moe_parallel_config (including ep_size and ep_rank)
++        # should already be updated.
++        # Note: ExpertMapManager.update() recalculates expert maps and
++        # reinitializes routing tables internally.
++        self.expert_map_manager.update(
++            self.moe_parallel_config,
+             global_num_experts=self.global_num_experts,
+-            ep_size=self.ep_size,
+-            ep_rank=self.ep_rank,
+-            local_num_experts=self.local_num_experts,
+-            device=self._expert_map.device,
+-        )
+-
+-        global_to_physical, physical_to_global, local_global = routing_tables
+-        self.register_buffer("expert_global_to_physical", global_to_physical)
+-        self.register_buffer("expert_physical_to_global", physical_to_global)
+-        self.register_buffer("expert_local_to_global", local_global)
+-
+-        return routing_tables
+-
+-    @staticmethod
+-    def ensure_round_robin_expert_routing_tables(
+-        global_num_experts: int,
+-        ep_size: int,
+-        ep_rank: int,
+-        local_num_experts: int,
+-        device: torch.device | None = None,
+-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+-        device_kwargs = {"device": device} if device is not None else {}
+-        global_indices = torch.arange(
+-            global_num_experts, dtype=torch.long, **device_kwargs
+-        )
+-        owner = torch.remainder(global_indices, ep_size)
+-        local_index = torch.div(global_indices, ep_size, rounding_mode="floor")
+-        base = global_num_experts // ep_size
+-        remainder = global_num_experts % ep_size
+-        physical_offset = owner * base
+-        if remainder > 0:
+-            remainder_tensor = torch.tensor(
+-                remainder, dtype=torch.long, **device_kwargs
+-            )
+-            physical_offset = physical_offset + torch.minimum(owner, remainder_tensor)
+-
+-        global_to_physical = physical_offset + local_index
+-        physical_to_global = torch.empty_like(global_to_physical)
+-        physical_to_global[global_to_physical] = global_indices
+-
+-        local_global = torch.arange(
+-            ep_rank,
+-            global_num_experts,
+-            ep_size,
+-            dtype=torch.long,
+-            **device_kwargs,
+         )
+-        if local_global.numel() != local_num_experts:
+-            local_global = local_global[:local_num_experts]
+-
+-        return (global_to_physical, physical_to_global, local_global)
+ 
+-    def update_expert_map(self):
+-        # ep_size and ep_rank should already be updated
+-        assert self._expert_map is not None
+-        with self._expert_map.device:
+-            local_num_experts, expert_map, expert_mask = determine_expert_map(
+-                ep_size=self.ep_size,
+-                ep_rank=self.ep_rank,
+-                global_num_experts=self.global_num_experts,
+-                expert_placement_strategy=self.expert_placement_strategy,
+-                num_fused_shared_experts=self.num_fused_shared_experts,
+-                return_expert_mask=self.rocm_aiter_fmoe_enabled,
+-            )
+-            self.local_num_experts = local_num_experts
+-            self.register_buffer("_expert_map", expert_map)
+-            self.register_buffer("expert_mask", expert_mask)
+-            self._maybe_init_expert_routing_tables()
+-            if self.aiter_fmoe_shared_expert_enabled:
+-                self._init_aiter_shared_experts_topK_buffer(
+-                    vllm_config=get_current_vllm_config(),
+-                    dp_size=get_dp_group().world_size,
+-                )
++        # Update local attributes from ExpertMapManager
++        self.update_expert_map_info()
+ 
+     def _load_per_tensor_weight_scale(
+         self,
+@@ -1063,26 +832,7 @@ class FusedMoE(PluggableLayer):
+             expert_data.copy_(loaded_weight)
+ 
+     def _map_global_expert_id_to_local_expert_id(self, expert_id: int) -> int:
+-        if self._expert_map is None:
+-            return expert_id
+-        return self._expert_map[expert_id].item()
+-
+-    def _init_aiter_shared_experts_topK_buffer(
+-        self, vllm_config: VllmConfig, dp_size: int
+-    ):
+-        if self.num_fused_shared_experts > 0:
+-            init_aiter_topK_meta_data(
+-                n_routed_experts=self.global_num_experts,
+-                n_shared_experts=self.num_fused_shared_experts,
+-                top_k=self.top_k,
+-                tp_rank=self.ep_rank if self.use_ep else self.tp_rank,
+-                tp_size=self.ep_size if self.use_ep else self.tp_size,
+-                shared_experts_score=1.0,
+-                max_num_tokens=vllm_config.scheduler_config.max_num_batched_tokens
+-                * dp_size,
+-                is_EP=self.use_ep,
+-            )
+-        self.local_num_experts += self.num_fused_shared_experts
++        return self.expert_map_manager.map_global_to_local(expert_id)
+ 
+     @overload
+     def weight_loader(
+diff --git a/vllm/model_executor/layers/fused_moe/unquantized_fused_moe_method.py b/vllm/model_executor/layers/fused_moe/unquantized_fused_moe_method.py
+index d9cfce2c..074f216e 100644
+--- a/vllm/model_executor/layers/fused_moe/unquantized_fused_moe_method.py
++++ b/vllm/model_executor/layers/fused_moe/unquantized_fused_moe_method.py
+@@ -191,7 +191,7 @@ class UnquantizedFusedMoEMethod(FusedMoEMethodBase, CustomOp):
+                 moe_config=self.moe,
+                 backend=self.unquantized_backend,
+                 experts_cls=self.experts_cls,
+-                routing_tables=layer._maybe_init_expert_routing_tables(),
++                routing_tables=layer._expert_routing_tables(),
+                 shared_experts=layer.shared_experts,
+             )
+ 
+diff --git a/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a4_mxfp4.py b/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a4_mxfp4.py
+index 2ac2e28f..0755a3b5 100644
+--- a/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a4_mxfp4.py
++++ b/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a4_mxfp4.py
+@@ -194,7 +194,7 @@ class CompressedTensorsW4A4Mxfp4MoEMethod(CompressedTensorsMoEMethod):
+                 experts_cls=self.experts_cls,
+                 mxfp4_backend=self.mxfp4_backend,
+                 shared_experts=layer.shared_experts,
+-                routing_tables=layer._maybe_init_expert_routing_tables(),
++                routing_tables=layer._expert_routing_tables(),
+             )
+ 
+     def apply(
+diff --git a/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a4_nvfp4.py b/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a4_nvfp4.py
+index 29c673d0..46b7db1f 100644
+--- a/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a4_nvfp4.py
++++ b/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w4a4_nvfp4.py
+@@ -236,7 +236,7 @@ class CompressedTensorsW4A4Nvfp4MoEMethod(CompressedTensorsMoEMethod):
+             moe_config=self.moe,
+             experts_cls=self.experts_cls,
+             shared_experts=layer.shared_experts,
+-            routing_tables=layer._maybe_init_expert_routing_tables(),
++            routing_tables=layer._expert_routing_tables(),
+         )
+         self.moe_kernel.fused_experts.process_weights_after_loading(layer)
+ 
+diff --git a/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w8a8_fp8.py b/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w8a8_fp8.py
+index bba7e0e7..433f7a5c 100644
+--- a/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w8a8_fp8.py
++++ b/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w8a8_fp8.py
+@@ -336,7 +336,7 @@ class CompressedTensorsW8A8Fp8MoEMethod(CompressedTensorsMoEMethod):
+                 moe_config=self.moe,
+                 fp8_backend=self.fp8_backend,
+                 experts_cls=self.experts_cls,
+-                routing_tables=layer._maybe_init_expert_routing_tables(),
++                routing_tables=layer._expert_routing_tables(),
+                 shared_experts=layer.shared_experts,
+             )
+ 
+diff --git a/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w8a8_int8.py b/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w8a8_int8.py
+index bad5b389..d39dbee7 100644
+--- a/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w8a8_int8.py
++++ b/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w8a8_int8.py
+@@ -147,7 +147,7 @@ class CompressedTensorsW8A8Int8MoEMethod(CompressedTensorsMoEMethod):
+             moe_quant_config=self.moe_quant_config,
+             moe_config=self.moe,
+             experts_cls=self.experts_cls,
+-            routing_tables=layer._maybe_init_expert_routing_tables(),
++            routing_tables=layer._expert_routing_tables(),
+             shared_experts=layer.shared_experts,
+         )
+ 
+diff --git a/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w8a8_mxfp8.py b/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w8a8_mxfp8.py
+index ecd0b548..219a0526 100644
+--- a/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w8a8_mxfp8.py
++++ b/vllm/model_executor/layers/quantization/compressed_tensors/compressed_tensors_moe/compressed_tensors_moe_w8a8_mxfp8.py
+@@ -138,7 +138,7 @@ class CompressedTensorsW8A8Mxfp8MoEMethod(CompressedTensorsMoEMethod):
+                 moe_config=self.moe,
+                 fp8_backend=self.fp8_backend,
+                 experts_cls=self.experts_cls,
+-                routing_tables=layer._maybe_init_expert_routing_tables(),
++                routing_tables=layer._expert_routing_tables(),
+                 shared_experts=layer.shared_experts,
+             )
+ 
+diff --git a/vllm/model_executor/layers/quantization/fp8.py b/vllm/model_executor/layers/quantization/fp8.py
+index af4419cc..d3d4a15a 100644
+--- a/vllm/model_executor/layers/quantization/fp8.py
++++ b/vllm/model_executor/layers/quantization/fp8.py
+@@ -786,7 +786,7 @@ class Fp8MoEMethod(FusedMoEMethodBase):
+                 moe_config=self.moe,
+                 fp8_backend=self.fp8_backend,
+                 experts_cls=self.experts_cls,
+-                routing_tables=layer._maybe_init_expert_routing_tables(),
++                routing_tables=layer._expert_routing_tables(),
+                 shared_experts=layer.shared_experts,
+             )
+ 
+diff --git a/vllm/model_executor/layers/quantization/gptq_marlin.py b/vllm/model_executor/layers/quantization/gptq_marlin.py
+index 7b6f1f9c..0156744f 100644
+--- a/vllm/model_executor/layers/quantization/gptq_marlin.py
++++ b/vllm/model_executor/layers/quantization/gptq_marlin.py
+@@ -769,7 +769,7 @@ class GPTQMarlinMoEMethod(FusedMoEMethodBase):
+             w2_g_idx=layer.w2_g_idx,
+             w13_g_idx_sort_indices=layer.w13_g_idx_sort_indices,
+             w2_g_idx_sort_indices=layer.w2_g_idx_sort_indices,
+-            routing_tables=layer._maybe_init_expert_routing_tables(),
++            routing_tables=layer._expert_routing_tables(),
+             shared_experts=layer.shared_experts,
+         )
+ 
+diff --git a/vllm/model_executor/layers/quantization/modelopt.py b/vllm/model_executor/layers/quantization/modelopt.py
+index 6566d671..13cbbabd 100644
+--- a/vllm/model_executor/layers/quantization/modelopt.py
++++ b/vllm/model_executor/layers/quantization/modelopt.py
+@@ -901,7 +901,7 @@ class ModelOptFp8MoEMethod(FusedMoEMethodBase):
+             moe_config=self.moe,
+             fp8_backend=self.fp8_backend,
+             experts_cls=self.experts_cls,
+-            routing_tables=layer._maybe_init_expert_routing_tables(),
++            routing_tables=layer._expert_routing_tables(),
+             shared_experts=layer.shared_experts,
+         )
+ 
+@@ -1590,7 +1590,7 @@ class ModelOptNvFp4FusedMoE(FusedMoEMethodBase):
+             moe_config=self.moe,
+             experts_cls=self.experts_cls,
+             shared_experts=layer.shared_experts,
+-            routing_tables=layer._maybe_init_expert_routing_tables(),
++            routing_tables=layer._expert_routing_tables(),
+         )
+         self.moe_kernel.fused_experts.process_weights_after_loading(layer)
+ 
+diff --git a/vllm/model_executor/layers/quantization/mxfp4.py b/vllm/model_executor/layers/quantization/mxfp4.py
+index d3f3033b..ba7be348 100644
+--- a/vllm/model_executor/layers/quantization/mxfp4.py
++++ b/vllm/model_executor/layers/quantization/mxfp4.py
+@@ -369,7 +369,7 @@ class GptOssMxfp4MoEMethod(FusedMoEMethodBase):
+                 moe_config=self.moe,
+                 mxfp4_backend=self.mxfp4_backend,
+                 experts_cls=self.experts_cls,
+-                routing_tables=layer._maybe_init_expert_routing_tables(),
++                routing_tables=layer._expert_routing_tables(),
+                 shared_experts=layer.shared_experts,
+                 layer=layer,
+             )
+@@ -702,7 +702,7 @@ class Mxfp4MoEMethod(FusedMoEMethodBase):
+                 moe_config=self.moe,
+                 mxfp4_backend=self.mxfp4_backend,
+                 experts_cls=self.experts_cls,
+-                routing_tables=layer._maybe_init_expert_routing_tables(),
++                routing_tables=layer._expert_routing_tables(),
+                 shared_experts=layer.shared_experts,
+                 layer=layer,
+             )
+diff --git a/vllm/model_executor/layers/quantization/online/fp8.py b/vllm/model_executor/layers/quantization/online/fp8.py
+index cad65c4c..3e81b791 100644
+--- a/vllm/model_executor/layers/quantization/online/fp8.py
++++ b/vllm/model_executor/layers/quantization/online/fp8.py
+@@ -354,7 +354,7 @@ class _Fp8OnlineMoEBase(OnlineMoEMethodBase):
+                 moe_config=self.moe,
+                 fp8_backend=self.fp8_backend,
+                 experts_cls=self.experts_cls,
+-                routing_tables=layer._maybe_init_expert_routing_tables(),
++                routing_tables=layer._expert_routing_tables(),
+                 shared_experts=layer.shared_experts,
+             )
+ 
+diff --git a/vllm/model_executor/layers/quantization/online/int8.py b/vllm/model_executor/layers/quantization/online/int8.py
+index 4b4c87fb..f4d2f9a2 100644
+--- a/vllm/model_executor/layers/quantization/online/int8.py
++++ b/vllm/model_executor/layers/quantization/online/int8.py
+@@ -99,7 +99,7 @@ class Int8OnlineMoEMethod(OnlineMoEMethodBase):
+             moe_quant_config=self.moe_quant_config,
+             moe_config=self.moe,
+             experts_cls=self.experts_cls,
+-            routing_tables=layer._maybe_init_expert_routing_tables(),
++            routing_tables=layer._expert_routing_tables(),
+             shared_experts=layer.shared_experts,
+         )
+ 
+diff --git a/vllm/model_executor/layers/quantization/online/mxfp8.py b/vllm/model_executor/layers/quantization/online/mxfp8.py
+index 39a32604..312da8a1 100644
+--- a/vllm/model_executor/layers/quantization/online/mxfp8.py
++++ b/vllm/model_executor/layers/quantization/online/mxfp8.py
+@@ -199,7 +199,7 @@ class Mxfp8OnlineMoEMethod(OnlineMoEMethodBase):
+                 moe_config=self.moe,
+                 fp8_backend=self.fp8_backend,
+                 experts_cls=self.experts_cls,
+-                routing_tables=layer._maybe_init_expert_routing_tables(),
++                routing_tables=layer._expert_routing_tables(),
+                 shared_experts=layer.shared_experts,
+             )
+ 
+diff --git a/vllm/model_executor/layers/quantization/quark/quark_moe.py b/vllm/model_executor/layers/quantization/quark/quark_moe.py
+index 3889e376..3caced3d 100644
+--- a/vllm/model_executor/layers/quantization/quark/quark_moe.py
++++ b/vllm/model_executor/layers/quantization/quark/quark_moe.py
+@@ -1340,7 +1340,7 @@ class QuarkOCP_MX_MoEMethod(QuarkMoEMethod):
+                 moe_config=self.moe,
+                 mxfp4_backend=self.mxfp4_backend,
+                 experts_cls=self.experts_cls,
+-                routing_tables=layer._maybe_init_expert_routing_tables(),
++                routing_tables=layer._expert_routing_tables(),
+                 shared_experts=layer.shared_experts,
+             )
+ 
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `tests/distributed/test_expert_placement.py` (at b926c6671d0e)
+```
+    1 | # SPDX-License-Identifier: Apache-2.0
+    2 | # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+    3 | 
+    4 | import pytest
+    5 | 
+    6 | from vllm.model_executor.layers.fused_moe.expert_map_manager import (
+    7 |     determine_expert_map,
+    8 | )
+    9 | 
+   10 | 
+   11 | def verify_round_robin_pattern(expert_map, ep_rank, ep_size, global_num_experts):
+   12 |     """Verify that the expert map follows the round_robin pattern."""
+   13 |     # Calculate expected local experts (supporting non-divisible cases)
+   14 |     base_experts = global_num_experts // ep_size
+   15 |     remainder = global_num_experts % ep_size
+   16 | 
+   17 |     local_num_experts = base_experts + 1 if ep_rank < remainder else base_experts
+   18 | 
+   19 |     # Expected expert IDs for this rank in round_robin pattern
+   20 |     # For non-divisible cases, ranks with extra experts start earlier
+   21 |     expected_expert_ids = []
+   22 |     for expert_idx in range(local_num_experts):
+   23 |         global_expert_id = ep_rank + expert_idx * ep_size
+   24 |         expected_expert_ids.append(global_expert_id)
+   25 | 
+   26 |     # Check that only expected experts are mapped to this rank
+   27 |     for global_expert_id in range(global_num_experts):
+   28 |         if global_expert_id in expected_expert_ids:
+   29 |             local_expert_id = expert_map[global_expert_id]
+   30 |             expected_local_id = expected_expert_ids.index(global_expert_id)
+   31 |             assert local_expert_id == expected_local_id, (
+   32 |                 f"Global expert {global_expert_id} should map to local expert "
+   33 |                 f"{expected_local_id}, got {local_expert_id}"
+   34 |             )
+   35 |         else:
+   36 |             assert expert_map[global_expert_id] == -1, (
+   37 |                 f"Global expert {global_expert_id} should not be mapped to this rank"
+   38 |             )
+   39 | 
+   40 |     # Verify that all local expert IDs are consecutive starting from 0
+   41 |     local_expert_ids = [expert_map[global_id] for global_id in expected_expert_ids]
+   42 |     expected_local_ids = list(range(local_num_experts))
+   43 |     assert local_expert_ids == expected_local_ids, (
+   44 |         f"Expected local expert IDs {expected_local_ids}, got {local_expert_ids}"
+   45 |     )
+   46 | 
+   47 | 
+   48 | @pytest.mark.parametrize("expert_placement_strategy", ["round_robin"])
+   49 | @pytest.mark.parametrize("world_size", [2, 4])
+   50 | def test_expert_placement_various_sizes(expert_placement_strategy, world_size):
+   51 |     """Test round_robin expert placement with various expert counts."""
+   52 | 
+   53 |     # Test with different global_num_experts values
+   54 |     # Include both divisible and non-divisible cases
+   55 |     if world_size == 2:
+   56 |         test_cases = [
+   57 |             (4, 2),  # 4 experts (divisible)
+   58 |             (8, 2),  # 8 experts (divisible)
+   59 |             (9, 2),  # 9 experts (non-divisible)
+   60 |             (16, 2),  # 16 experts (divisible)
+   61 |             (17, 2),  # 17 experts (non-divisible)
+   62 |         ]
+   63 |     elif world_size == 4:
+   64 |         test_cases = [
+   65 |             (8, 4),  # 8 experts (divisible)
+   66 |             (16, 4),  # 16 experts (divisible)
+   67 |             (18, 4),  # 18 experts (non-divisible)
+   68 |             (32, 4),  # 32 experts (divisible)
+   69 |             (33, 4),  # 33 experts (non-divisible)
+   70 |         ]
+   71 |     else:
+   72 |         test_cases = []
+   73 | 
+   74 |     for test_global_experts, test_ep_size in test_cases:
+   75 |         # Ensure ep_size matches world_size
+   76 |         assert test_ep_size == world_size, (
+   77 |             f"ep_size {test_ep_size} must equal world_size {world_size}"
+   78 |         )
+   79 | 
+   80 |         # Test each rank
+   81 |         for ep_rank in range(world_size):
+   82 |             # Calculate expected local experts
+   83 |             base_experts = test_global_experts // test_ep_size
+   84 |             remainder = test_global_experts % test_ep_size
+   85 |             if ep_rank < remainder:
+   86 |                 expected_test_local = base_experts + 1
+   87 |             else:
+   88 |                 expected_test_local = base_experts
+   89 | 
+   90 |             test_local_experts, test_expert_map, _ = determine_expert_map(
+   91 |                 ep_size=test_ep_size,
+   92 |                 ep_rank=ep_rank,
+   93 |                 global_num_experts=test_global_experts,
+   94 |                 expert_placement_strategy=expert_placement_strategy,
+   95 |             )
+   96 | 
+   97 |             assert test_local_experts == expected_test_local, (
+   98 |                 f"For {test_global_experts} experts on {test_ep_size} ranks, "
+   99 |                 f"rank {ep_rank}: expected {expected_test_local} local"
+  100 |                 f"experts, got {test_local_experts}"
+  101 |             )
+  102 | 
+  103 |             if test_expert_map is not None:
+  104 |                 assert test_expert_map.shape == (test_global_experts,), (
+  105 |                     f"Expected expert map shape ({test_global_experts},), "
+  106 |                     f"got {test_expert_map.shape}"
+  107 |                 )
+  108 | 
+  109 |                 # Verify round_robin pattern for this test case
+  110 |                 verify_round_robin_pattern(
+  111 |                     test_expert_map, ep_rank, test_ep_size, test_global_experts
+  112 |                 )
+  113 | 
+  114 | 
+  115 | @pytest.mark.parametrize("expert_placement_strategy", ["round_robin"])
+  116 | @pytest.mark.parametrize("world_size", [2, 4])
+  117 | def test_expert_placement_edge_cases(expert_placement_strategy, world_size):
+  118 |     """Test edge cases for round_robin expert placement."""
+  119 | 
+  120 |     # Test case 1: ep_size = 1 (should return None for expert_map)
+  121 |     local_num_experts, expert_map, _ = determine_expert_map(
+  122 |         ep_size=1,
+  123 |         ep_rank=0,
+  124 |         global_num_experts=8,
+  125 |         expert_placement_strategy=expert_placement_strategy,
+  126 |     )
+  127 |     assert local_num_experts == 8, "For ep_size=1, should get all experts"
+  128 |     assert expert_map is None, "For ep_size=1, expert_map should be None"
+  129 | 
+  130 |     # Test case 2: ep_size = 0 (should raise assertion)
+  131 |     with pytest.raises(AssertionError):
+  132 |         determine_expert_map(
+  133 |             ep_size=0,
+  134 |             ep_rank=0,
+  135 |             global_num_experts=8,
+  136 |             expert_placement_strategy=expert_placement_strategy,
+  137 |         )
+  138 | 
+  139 | 
+  140 | def test_determine_expert_map_comprehensive():
+  141 |     """Test of determine_expert_map function with various configurations."""
+  142 | 
+  143 |     # Test cases: (ep_size, ep_rank, global_num_experts,
+  144 |     # expert_placement_strategy, expected_local, expected_map_pattern)
+  145 |     test_cases = [
+  146 |         # Round robin placement tests
+  147 |         (
+  148 |             2,
+  149 |             0,
+  150 |             8,
+  151 |             "round_robin",
+  152 |             4,
+  153 |             [0, -1, 1, -1, 2, -1, 3, -1],
+  154 |         ),  # rank 0 gets even experts
+  155 |         (
+  156 |             2,
+  157 |             1,
+  158 |             8,
+  159 |             "round_robin",
+  160 |             4,
+  161 |             [-1, 0, -1, 1, -1, 2, -1, 3],
+  162 |         ),  # rank 1 gets odd experts
+  163 |         (
+  164 |             2,
+  165 |             0,
+  166 |             9,
+  167 |             "round_robin",
+  168 |             5,
+  169 |             [0, -1, 1, -1, 2, -1, 3, -1, 4],
+  170 |         ),  # rank 0 gets 5 experts (even + last)
+  171 |         (
+  172 |             2,
+  173 |             1,
+  174 |             9,
+  175 |             "round_robin",
+  176 |             4,
+  177 |             [-1, 0, -1, 1, -1, 2, -1, 3, -1],
+  178 |         ),  # rank 1 gets 4 experts (odd)
+  179 |         # 4-rank tests
+  180 |         (
+  181 |             4,
+  182 |             0,
+  183 |             8,
+  184 |             "round_robin",
+  185 |             2,
+  186 |             [0, -1, -1, -1, 1, -1, -1, -1],
+  187 |         ),  # rank 0 gets experts 0, 4
+  188 |         (
+  189 |             4,
+  190 |             1,
+  191 |             8,
+  192 |             "round_robin",
+  193 |             2,
+  194 |             [-1, 0, -1, -1, -1, 1, -1, -1],
+  195 |         ),  # rank 1 gets experts 1, 5
+  196 |         (
+  197 |             4,
+  198 |             2,
+  199 |             8,
+  200 |             "round_robin",
+  201 |             2,
+  202 |             [-1, -1, 0, -1, -1, -1, 1, -1],
+  203 |         ),  # rank 2 gets experts 2, 6
+  204 |         (
+  205 |             4,
+  206 |             3,
+  207 |             8,
+  208 |             "round_robin",
+  209 |             2,
+  210 |             [-1, -1, -1, 0, -1, -1, -1, 1],
+  211 |         ),  # rank 3 gets experts 3, 7
+  212 |     ]
+  213 | 
+  214 |     for (
+  215 |         ep_size,
+  216 |         ep_rank,
+  217 |         global_num_experts,
+  218 |         expert_placement_strategy,
+  219 |         expected_local,
+  220 |         expected_map_pattern,
+  221 |     ) in test_cases:
+  222 |         local_num_experts, expert_map, _ = determine_expert_map(
+  223 |             ep_size=ep_size,
+  224 |             ep_rank=ep_rank,
+  225 |             global_num_experts=global_num_experts,
+  226 |             expert_placement_strategy=expert_placement_strategy,
+  227 |         )
+  228 | 
+  229 |         assert local_num_experts == expected_local, (
+  230 |             f"ep_size={ep_size}, ep_rank={ep_rank}, "
+  231 |             f"global_num_experts={global_num_experts}, "
+  232 |             f"expert_placement_strategy={expert_placement_strategy}: "
+  233 |             f"expected {expected_local} local experts, got {local_num_experts}"
+  234 |         )
+  235 | 
+  236 |         if expected_map_pattern is None:
+  237 |             assert expert_map is None, "Expected expert_map to be None"
+  238 |         else:
+  239 |             assert expert_map is not None, "Expected expert_map to not be None"
+  240 |             actual_map = expert_map.tolist()
+  241 |             assert actual_map == expected_map_pattern, (
+  242 |                 f"ep_size={ep_size}, ep_rank={ep_rank}, "
+  243 |                 f"global_num_experts={global_num_experts}, "
+  244 |                 f"expert_placement_strategy={expert_placement_strategy}: "
+  245 |                 f"expected map {expected_map_pattern}, got {actual_map}"
+  246 |             )
+```
+
+### File: `tests/kernels/moe/test_moe.py` (at b926c6671d0e)
+```
+    1 | # SPDX-License-Identifier: Apache-2.0
+    2 | # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+    3 | """Tests for the MOE layers.
+    4 | 
+    5 | Run `pytest tests/kernels/test_moe.py`.
+    6 | """
+    7 | 
+    8 | import functools
+    9 | from collections.abc import Callable
+   10 | from dataclasses import dataclass
+   11 | from typing import Any
+   12 | 
+   13 | import pytest
+   14 | import torch
+   15 | from torch.nn import Parameter
+   16 | from torch.nn import functional as F
+   17 | 
+   18 | import vllm.model_executor.layers.fused_moe  # noqa
+   19 | from tests.kernels.moe.utils import (
+   20 |     fused_moe,
+   21 |     make_dummy_moe_config,
+   22 |     modular_triton_fused_moe,
+   23 | )
+   24 | from tests.kernels.utils import opcheck, stack_and_dev, torch_experts, torch_moe
+   25 | from vllm.config import VllmConfig, set_current_vllm_config
+   26 | from vllm.model_executor.layers.fused_moe import (
+   27 |     MoEActivation,
+   28 |     fused_topk,
+   29 | )
+   30 | from vllm.model_executor.layers.fused_moe.config import (
+   31 |     FUSED_MOE_UNQUANTIZED_CONFIG,
+   32 |     int4_w4a16_moe_quant_config,
+   33 |     int8_w8a16_moe_quant_config,
+   34 | )
+   35 | from vllm.model_executor.layers.fused_moe.experts.marlin_moe import (
+   36 |     batched_fused_marlin_moe,
+   37 |     fused_marlin_moe,
+   38 | )
+   39 | from vllm.model_executor.layers.quantization.utils.marlin_utils import (
+   40 |     marlin_permute_bias,
+   41 | )
+   42 | from vllm.model_executor.layers.quantization.utils.marlin_utils_fp4 import (
+   43 |     rand_marlin_weight_mxfp4_like,
+   44 |     rand_marlin_weight_nvfp4_like,
+   45 | )
+   46 | from vllm.model_executor.layers.quantization.utils.marlin_utils_fp8 import (
+   47 |     marlin_quant_fp8_torch,
+   48 | )
+   49 | from vllm.model_executor.layers.quantization.utils.marlin_utils_test import (
+   50 |     awq_marlin_quantize,
+   51 |     marlin_quantize,
+   52 | )
+   53 | from vllm.model_executor.layers.quantization.utils.quant_utils import quantize_weights
+   54 | from vllm.platforms import current_platform
+   55 | from vllm.scalar_type import ScalarType, scalar_types
+   56 | from vllm.utils.math_utils import next_power_of_2
+   57 | from vllm.utils.torch_utils import set_random_seed
+   58 | 
+   59 | 
+   60 | def iterative_moe(
+   61 |     hidden_states: torch.Tensor,
+   62 |     w1: torch.Tensor,
+   63 |     w2: torch.Tensor,
+   64 |     gating_output: torch.Tensor,
+   65 |     topk: int,
+   66 |     global_num_experts: int,
+   67 |     expert_map: torch.Tensor = None,
+   68 |     renormalize: bool = False,
+   69 | ) -> torch.Tensor:
+   70 |     """
+   71 |     Baseline implementation of fused moe.
+   72 | 
+   73 |     Args:
+   74 |         hidden_states: [*, hidden_size]
+   75 |         w1: [num_experts, intermediate_size * 2, hidden_size]
+   76 |         w2: [num_experts, hidden_size, intermediate_size]
+   77 |         gating_output: [*, num_experts]
+   78 |         expert_map: [num_experts]
+   79 |     """
+   80 |     orig_shape = hidden_states.shape
+   81 |     hidden_size = hidden_states.shape[-1]
+   82 |     num_tokens = hidden_states.shape[:-1].numel()
+   83 |     num_experts = w1.shape[0]
+   84 |     intermediate_size = w2.shape[-1]
+   85 |     dtype = hidden_states.dtype
+   86 | 
+   87 |     hidden_states = hidden_states.view(num_tokens, hidden_size)
+   88 |     gating_output = gating_output.view(num_tokens, global_num_experts)
+   89 |     topk_weights = gating_output.softmax(dim=-1, dtype=torch.float)
+   90 |     topk_weights, selected_experts = topk_weights.topk(topk, dim=-1)
+   91 |     if renormalize:
+   92 |         topk_weights = topk_weights / topk_weights.sum(dim=-1, keepdim=True)
+   93 |     topk_weights = topk_weights.to(dtype)
+   94 | 
+   95 |     if expert_map is not None:
+   96 |         selected_experts = expert_map[selected_experts]
+   97 | 
+   98 |     final_hidden_states = None
+   99 |     for expert_idx in range(num_experts):
+  100 |         expert_w1 = w1[expert_idx]
+  101 |         expert_w2 = w2[expert_idx]
+  102 |         expert_mask = selected_experts == expert_idx
+  103 |         expert_weights = (topk_weights * expert_mask).sum(dim=-1, keepdim=True)
+  104 |         x = F.linear(hidden_states, expert_w1)
+  105 |         gate = F.silu(x[:, :intermediate_size])
+  106 |         x = x[:, intermediate_size:] * gate
+  107 |         x = F.linear(x, expert_w2)
+  108 |         current_hidden_states = x * expert_weights
+  109 |         if final_hidden_states is None:
+  110 |             final_hidden_states = current_hidden_states
+  111 |         else:
+  112 |             final_hidden_states = final_hidden_states + current_hidden_states
+  113 | 
+  114 |     return final_hidden_states.view(orig_shape)  # type: ignore
+  115 | 
+  116 | 
+  117 | NUM_EXPERTS = [8, 64, 192]
+  118 | NUM_EXPERTS_LARGE = [128, 256]
+  119 | EP_SIZE = [1, 4]
+  120 | TOP_KS = [2, 6]
+  121 | TOP_KS_SMALL = [1, 2]
+  122 | 
+  123 | MOE_MARLIN_QUANT_TEST_CONFIGS = [
+  124 |     # AWQ-INT4
+  125 |     {"b_type": scalar_types.uint4, "group_blocks": [-1, 2, 4, 8]},
+  126 |     # GPTQ-INT4
+  127 |     {
+  128 |         "b_type": scalar_types.uint4b8,
+  129 |         "support_act_order": True,
+  130 |         "group_blocks": [-1, 2, 4, 8],
+  131 |     },
+  132 |     # GPTQ-INT8
+  133 |     {
+  134 |         "b_type": scalar_types.uint8b128,
+  135 |         "support_act_order": True,
+  136 |         "group_blocks": [-1, 2, 4, 8],
+  137 |     },
+  138 |     # FP8
+  139 |     {"b_type": scalar_types.float8_e4m3fn, "group_blocks": [-1, 8]},
+  140 |     # NVFP4
+  141 |     {"b_type": scalar_types.float4_e2m1f, "group_blocks": [1]},
+  142 |     # MXFP4
+  143 |     {
+  144 |         "a_type": [scalar_types.bfloat16],
+  145 |         "b_type": scalar_types.float4_e2m1f,
+  146 |         "c_type": [scalar_types.bfloat16],
+  147 |         "group_blocks": [2],
+  148 |     },
+  149 |     # MXFP8
+  150 |     {
+  151 |         "a_type": [scalar_types.bfloat16],
+  152 |         "b_type": scalar_types.float8_e4m3fn,
+  153 |         "c_type": [scalar_types.bfloat16],
+  154 |         "group_blocks": [2],
+  155 |     },
+  156 |     # AWQ-INT4 with INT8 activation
+  157 |     {
+  158 |         "a_type": [scalar_types.int8],
+  159 |         "b_type": scalar_types.uint4,
+  160 |         "group_blocks": [-1, 2, 4, 8],
+  161 |     },
+  162 |     # GPTQ-INT4 with INT8 activation
+  163 |     {
+  164 |         "a_type": [scalar_types.int8],
+  165 |         "b_type": scalar_types.uint4b8,
+  166 |         "group_blocks": [-1, 2, 4, 8],
+  167 |     },
+  168 |     # GPTQ-INT4 with FP8 activation
+  169 |     {
+  170 |         "a_type": [scalar_types.float8_e4m3fn],
+  171 |         "b_type": scalar_types.uint4b8,
+  172 |         "group_blocks": [-1, 2, 4, 8],
+  173 |     },
+  174 |     # AWQ-INT4 with FP8 activation
+  175 |     {
+  176 |         "a_type": [scalar_types.float8_e4m3fn],
+  177 |         "b_type": scalar_types.uint4,
+  178 |         "group_blocks": [-1, 2, 4, 8],
+  179 |     },
+  180 |     # MXFP4 with FP8 activation
+ 

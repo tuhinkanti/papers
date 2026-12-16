@@ -1,0 +1,709 @@
+diff --git a/e2e/test/scenarios/data-studio/transforms/transform-tests.cy.spec.ts b/e2e/test/scenarios/data-studio/transforms/transform-tests.cy.spec.ts
+index 47ebf9982201..b2ffa19e3a83 100644
+--- a/e2e/test/scenarios/data-studio/transforms/transform-tests.cy.spec.ts
++++ b/e2e/test/scenarios/data-studio/transforms/transform-tests.cy.spec.ts
+@@ -65,9 +65,102 @@ describe(
+         .findAllByRole("row", { name: /Passed/ })
+         .should("have.length", 2);
+     });
++
++    it("creates a test from the Tests tab, then edits and deletes it from its menu", () => {
++      cy.get<number>("@transformId").then((transformId) =>
++        cy.visit(`/data-studio/transforms/${transformId}/tests`),
++      );
++
++      cy.log("create a test with inline rows and a check on the output rows");
++      H.main()
++        .findByRole("link", { name: /New test/ })
++        .click();
++      H.main().findByTestId("data-test-name-input").type("Keeps the duck");
++      H.main().findByLabelText("Schema").type(TARGET_SCHEMA);
++      H.main().findByLabelText("Table").type(SOURCE_TABLE);
++      fillRows(
++        H.main()
++          .findAllByTestId("data-test-input")
++          .should("have.length", 1)
++          .first(),
++        ["Duck", "20"],
++      );
++      fillRows(
++        H.main()
++          .findAllByTestId("data-test-check")
++          .should("have.length", 1)
++          .first(),
++        ["Duck", "20"],
++      );
++      H.main().findByRole("button", { name: "Save" }).click();
++      H.undoToast().should("contain.text", "Test created");
++      H.expectUnstructuredSnowplowEvent({
++        event: "data_test_created",
++        event_detail: "transform",
++        result: "success",
++      });
++
++      cy.log("the new test passes");
++      H.main()
++        .findByRole("button", { name: /Run now/ })
++        .click();
++      cy.wait("@runTest");
++      H.main()
++        .findByText(/Last ran .*successfully/)
++        .should("be.visible");
++
++      cy.log("rename the test");
++      H.main().findByRole("button", { name: "Test options" }).click();
++      H.popover()
++        .findByRole("menuitem", { name: /Edit test/ })
++        .click();
++      H.main()
++        .findByTestId("data-test-name-input")
++        .clear()
++        .type("Keeps only the duck");
++      H.main().findByRole("button", { name: "Save" }).click();
++      H.undoToast().should("contain.text", "Test saved");
++      H.expectUnstructuredSnowplowEvent({
++        event: "data_test_updated",
++        event_detail: "transform",
++        result: "success",
++      });
++      H.main().findAllByText("Keeps only the duck").should("not.be.empty");
++
++      cy.log("delete the test");
++      H.main().findByRole("button", { name: "Test options" }).click();
++      H.popover()
++        .findByRole("menuitem", { name: /Delete test/ })
++        .click();
++      H.modal().findByRole("button", { name: "Delete" }).click();
++      H.main()
++        .should("contain", TEST_NAME)
++        .and("not.contain", "Keeps only the duck");
++      H.expectUnstructuredSnowplowEvent({
++        event: "data_test_deleted",
++        event_detail: "transform",
++        result: "success",
++      });
++    });
+   },
+ );
+ 
++function fillRows(
++  container: Cypress.Chainable<JQuery<HTMLElement>>,
++  [name, score]: [string, string],
++) {
++  container.within(() => {
++    cy.findByLabelText("Column 1 name").clear().type("name");
++    cy.findByLabelText("Column 1 type").clear().type("text{esc}");
++    cy.findByRole("button", { name: "Add column" }).click();
++    cy.findByLabelText("Column 2 name").type("score");
++    cy.findByLabelText("Column 2 type").clear().type("integer{esc}");
++    cy.findByRole("button", { name: /Add row/ }).click();
++    cy.findByLabelText("Row 1, name").type(name);
++    cy.findByLabelText("Row 1, score").type(score);
++  });
++}
++
+ function createTransformWithTest() {
+   H.createSqlTransform({
+     name: "High scores",
+diff --git a/enterprise/frontend/src/metabase-enterprise/data-testing/analytics.ts b/enterprise/frontend/src/metabase-enterprise/data-testing/analytics.ts
+index cdda03deb999..c29986bd7146 100644
+--- a/enterprise/frontend/src/metabase-enterprise/data-testing/analytics.ts
++++ b/enterprise/frontend/src/metabase-enterprise/data-testing/analytics.ts
+@@ -35,3 +35,41 @@ export function trackDataTestTriggerManualRun({
+     )
+     .exhaustive();
+ }
++
++type DataTestEditResult = "success" | "failure";
++
++export function trackDataTestSaved({
++  testType,
++  testId,
++  isNew,
++  result,
++}: {
++  testType: DataTestType;
++  testId: DataTestId | null;
++  isNew: boolean;
++  result: DataTestEditResult;
++}) {
++  trackSimpleEvent({
++    event: isNew ? "data_test_created" : "data_test_updated",
++    event_detail: testType,
++    target_id: testId,
++    result,
++  });
++}
++
++export function trackDataTestDeleted({
++  testType,
++  testId,
++  result,
++}: {
++  testType: DataTestType;
++  testId: DataTestId;
++  result: DataTestEditResult;
++}) {
++  trackSimpleEvent({
++    event: "data_test_deleted",
++    event_detail: testType,
++    target_id: testId,
++    result,
++  });
++}
+diff --git a/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestActionsMenu/DataTestActionsMenu.tsx b/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestActionsMenu/DataTestActionsMenu.tsx
+new file mode 100644
+index 000000000000..eab2a1c937e6
+--- /dev/null
++++ b/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestActionsMenu/DataTestActionsMenu.tsx
+@@ -0,0 +1,87 @@
++import { useDisclosure } from "@mantine/hooks";
++import { t } from "ttag";
++
++import { ForwardRefLink } from "metabase/common/components/Link";
++import { MoreMenuButton } from "metabase/common/data-studio/components/MoreMenuButton";
++import { useNavigate } from "metabase/router";
++import { Icon, Menu } from "metabase/ui";
++import type { DataTestType } from "metabase-types/api";
++
++import { useCanEditDataTests } from "../../hooks/use-can-edit-data-tests";
++import { getDataTestTypeDefinition } from "../../test-types";
++import type { DataTestByType } from "../../types";
++import { DataTestDeleteModal } from "../DataTestDeleteModal";
++
++type DataTestActionsMenuProps<K extends DataTestType> = {
++  testType: K;
++  test: DataTestByType[K];
++};
++
++export function DataTestActionsMenu<K extends DataTestType>({
++  testType,
++  test,
++}: DataTestActionsMenuProps<K>) {
++  const definition = getDataTestTypeDefinition(testType);
++  const subjectId = definition.getSubjectId(test);
++  const { canEdit } = useCanEditDataTests(testType, subjectId);
++  const { getEditTestUrl, getTestListUrl } = definition.useTestUrls();
++  const navigate = useNavigate();
++  const [isDeleting, { open: openDeleteModal, close: closeDeleteModal }] =
++    useDisclosure(false);
++
++  if (!canEdit) {
++    return null;
++  }
++
++  return (
++    <>
++      <Menu position="bottom-end">
++        <Menu.Target>
++          <MoreMenuButton aria-label={t`Test options`} />
++        </Menu.Target>
++        <Menu.Dropdown>
++          <DataTestEditMenuItems
++            editTestUrl={getEditTestUrl(test)}
++            onDelete={openDeleteModal}
++          />
++        </Menu.Dropdown>
++      </Menu>
++      <DataTestDeleteModal
++        testType={testType}
++        test={test}
++        opened={isDeleting}
++        onClose={closeDeleteModal}
++        onDeleted={() => navigate(getTestListUrl(subjectId))}
++      />
++    </>
++  );
++}
++
++type DataTestEditMenuItemsProps = {
++  editTestUrl: string;
++  onDelete: () => void;
++};
++
++export function DataTestEditMenuItems({
++  editTestUrl,
++  onDelete,
++}: DataTestEditMenuItemsProps) {
++  return (
++    <>
++      <Menu.Item
++        component={ForwardRefLink}
++        to={editTestUrl}
++        leftSection={<Icon name="pencil" />}
++      >
++        {t`Edit test`}
++      </Menu.Item>
++      <Menu.Item
++        c="feedback-negative"
++        leftSection={<Icon name="trash" />}
++        onClick={onDelete}
++      >
++        {t`Delete test`}
++      </Menu.Item>
++    </>
++  );
++}
+diff --git a/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestActionsMenu/index.ts b/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestActionsMenu/index.ts
+new file mode 100644
+index 000000000000..437eb6bfe099
+--- /dev/null
++++ b/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestActionsMenu/index.ts
+@@ -0,0 +1,4 @@
++export {
++  DataTestActionsMenu,
++  DataTestEditMenuItems,
++} from "./DataTestActionsMenu";
+diff --git a/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestDeleteModal/DataTestDeleteModal.tsx b/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestDeleteModal/DataTestDeleteModal.tsx
+new file mode 100644
+index 000000000000..269c3fe1560c
+--- /dev/null
++++ b/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestDeleteModal/DataTestDeleteModal.tsx
+@@ -0,0 +1,65 @@
++import { useState } from "react";
++import { t } from "ttag";
++
++import { getErrorMessage } from "metabase/api/utils";
++import { ConfirmModal } from "metabase/common/components/ConfirmModal";
++import { useMetadataToasts } from "metabase/common/hooks";
++import type { DataTestType } from "metabase-types/api";
++
++import { trackDataTestDeleted } from "../../analytics";
++import { getDataTestTypeDefinition } from "../../test-types";
++import type { DataTest } from "../../types";
++
++type DataTestDeleteModalProps = {
++  testType: DataTestType;
++  test: DataTest;
++  opened: boolean;
++  onClose: () => void;
++  onDeleted?: () => void;
++};
++
++export function DataTestDeleteModal({
++  testType,
++  test,
++  opened,
++  onClose,
++  onDeleted,
++}: DataTestDeleteModalProps) {
++  const definition = getDataTestTypeDefinition(testType);
++  const [deleteTest] = definition.useDeleteTestMutation();
++  const { sendSuccessToast } = useMetadataToasts();
++  const [deleteError, setDeleteError] = useState<string>();
++
++  const handleClose = () => {
++    setDeleteError(undefined);
++    onClose();
++  };
++
++  const handleDelete = async () => {
++    const { error } = await deleteTest(test.id);
++    trackDataTestDeleted({
++      testType,
++      testId: test.id,
++      result: error ? "failure" : "success",
++    });
++    if (error) {
++      setDeleteError(getErrorMessage(error, t`Failed to delete the test`));
++      return;
++    }
++    sendSuccessToast(t`Test deleted`);
++    handleClose();
++    onDeleted?.();
++  };
++
++  return (
++    <ConfirmModal
++      opened={opened}
++      title={t`Delete ${test.name}?`}
++      message={t`Its runs won't be shown anymore, and it will be removed from the test suites that include it.`}
++      confirmButtonText={t`Delete`}
++      errorMessage={deleteError}
++      onConfirm={handleDelete}
++      onClose={handleClose}
++    />
++  );
++}
+diff --git a/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestDeleteModal/index.ts b/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestDeleteModal/index.ts
+new file mode 100644
+index 000000000000..d07e6c69046e
+--- /dev/null
++++ b/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestDeleteModal/index.ts
+@@ -0,0 +1 @@
++export { DataTestDeleteModal } from "./DataTestDeleteModal";
+diff --git a/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestEditPage/DataTestEditPage.tsx b/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestEditPage/DataTestEditPage.tsx
+new file mode 100644
+index 000000000000..c7adbca2d243
+--- /dev/null
++++ b/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestEditPage/DataTestEditPage.tsx
+@@ -0,0 +1,114 @@
++import type { ReactNode } from "react";
++import { t } from "ttag";
++
++import { skipToken } from "metabase/api";
++import { Link } from "metabase/common/components/Link";
++import { LoadingAndErrorWrapper } from "metabase/common/components/LoadingAndErrorWrapper";
++import { PageContainer } from "metabase/common/data-studio/components/PageContainer";
++import { Center } from "metabase/ui";
++import type { DataTestType } from "metabase-types/api";
++
++import { useCanEditDataTests } from "../../hooks/use-can-edit-data-tests";
++import { useRouteDataTestEdit } from "../../hooks/use-route-data-test-edit";
++import { getDataTestTypeDefinition } from "../../test-types";
++import type { DataTestSubjectId } from "../../types";
++import {
++  DataTestEditor,
++  type DataTestParametersEditorProps,
++} from "../DataTestEditor";
++
++type DataTestEditPageProps<K extends DataTestType, S> = {
++  readonly testType: K;
++  readonly subject: S | undefined;
++  readonly subjectId: DataTestSubjectId | undefined;
++  readonly isLoading: boolean;
++  readonly error: unknown;
++  readonly renderBreadcrumbs: (
++    subject: S,
++    testBreadcrumbs: ReactNode,
++  ) => ReactNode;
++  readonly renderParameters?: (
++    subject: S,
++    props: DataTestParametersEditorProps,
++  ) => ReactNode;
++};
++
++export function DataTestEditPage<K extends DataTestType, S>({
++  testType,
++  subject,
++  subjectId,
++  isLoading: isLoadingSubject,
++  error: subjectError,
++  renderBreadcrumbs,
++  renderParameters,
++}: DataTestEditPageProps<K, S>) {
++  const definition = getDataTestTypeDefinition(testType);
++  const { getTestUrl } = definition.useTestUrls();
++  const {
++    isNew,
++    test,
++    isLoading: isLoadingTest,
++    error: testError,
++  } = useRouteDataTestEdit(testType, subjectId);
++  const {
++    canEdit,
++    isLoading: isLoadingCanEdit,
++    error: canEditError,
++  } = useCanEditDataTests(testType, subjectId ?? skipToken);
++
++  const isLoading = isLoadingSubject || isLoadingTest || isLoadingCanEdit;
++  const error = subjectError ?? testError ?? canEditError;
++  const isLoaded =
++    subject !== undefined &&
++    subjectId !== undefined &&
++    (isNew || test !== undefined);
++
++  if (!isLoaded || isLoading || error != null) {
++    return (
++      <Center h="100%">
++        <LoadingAndErrorWrapper
++          loading={isLoading}
++          error={error ?? (isLoading ? undefined : t`Not found.`)}
++        />
++      </Center>
++    );
++  }
++
++  if (!canEdit) {
++    return (
++      <Center h="100%">
++        <LoadingAndErrorWrapper
++          loading={false}
++          error={t`You can't edit tests here.`}
++        />
++      </Center>
++    );
++  }
++
++  return (
++    <PageContainer data-testid={`${testType}-test-editor`}>
++      <DataTestEditor
++        key={test?.id ?? "new"}
++        testType={testType}
++        subjectId={subjectId}
++        test={test}
++        breadcrumbs={renderBreadcrumbs(
++          subject,
++          test === undefined
++            ? t`New test`
++            : [
++                <Link key="test" to={getTestUrl(test)}>
++                  {test.name}
++                </Link>,
++                <span key="edit">{t`Edit`}</span>,
++              ],
++        )}
++        renderParameters={
++          renderParameters !== undefined
++            ? (props) => renderParameters(subject, props)
++            : undefined
++        }
++      />
++    </PageContainer>
++  );
++}
+diff --git a/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestEditPage/index.ts b/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestEditPage/index.ts
+new file mode 100644
+index 000000000000..97c087da7faf
+--- /dev/null
++++ b/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestEditPage/index.ts
+@@ -0,0 +1 @@
++export { DataTestEditPage } from "./DataTestEditPage";
+diff --git a/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestEditor/DataTestChecksEditor.tsx b/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestEditor/DataTestChecksEditor.tsx
+new file mode 100644
+index 000000000000..07ca3436942c
+--- /dev/null
++++ b/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestEditor/DataTestChecksEditor.tsx
+@@ -0,0 +1,175 @@
++import { t } from "ttag";
++
++import {
++  Button,
++  Card,
++  Divider,
++  Group,
++  Icon,
++  Select,
++  Text,
++  TextInput,
++  Tooltip,
++} from "metabase/ui";
++
++import type { DataTestCheckKind, DataTestEditorOptions } from "../../types";
++import { DataTestSection } from "../DataTestSection";
++
++import E from "./DataTestEditor.module.css";
++import { DataTestEditorCardHeader } from "./DataTestEditorCardHeader";
++import { DataTestRowsEditor } from "./DataTestRowsEditor";
++import { DataTestSqlEditor } from "./DataTestSqlEditor";
++import { type DataTestCheckDraft, getNewCheckDraft } from "./drafts";
++
++type DataTestChecksEditorProps = {
++  options: DataTestEditorOptions;
++  checks: DataTestCheckDraft[];
++  onChange: (checks: DataTestCheckDraft[]) => void;
++};
++
++export function DataTestChecksEditor({
++  options,
++  checks,
++  onChange,
++}: DataTestChecksEditorProps) {
++  const updateCheck = (key: string, check: DataTestCheckDraft) =>
++    onChange(checks.map((current) => (current.key === key ? check : current)));
++
++  return (
++    <DataTestSection
++      label={options.getChecksLabel()}
++      description={options.getChecksDescription()}
++    >
++      {checks.map((check, index) => (
++        <DataTestCheckEditor
++          key={check.key}
++          check={check}
++          index={index}
++          checkKinds={options.checkKinds}
++          sqlPlaceholder={options.getCheckSqlPlaceholder()}
++          onChange={(newCheck) => updateCheck(check.key, newCheck)}
++          onRemove={() =>
++            onChange(checks.filter((current) => current.key !== check.key))
++          }
++        />
++      ))}
++      <Group>
++        <Button
++          variant="subtle"
++          leftSection={<Icon name="add" />}
++          onClick={() =>
++            onChange([...checks, getNewCheckDraft(options, checks.length)])
++          }
++        >
++          {t`Add check`}
++        </Button>
++      </Group>
++    </DataTestSection>
++  );
++}
++
++function getCheckKindLabel(kind: DataTestCheckKind) {
++  switch (kind) {
++    case "rows":
++      return t`Must hold exactly these rows`;
++    case "sql":
++      return t`Must hold exactly the rows of a query`;
++    case "empty":
++      return t`This query must return no rows`;
++  }
++}
++
++function getCheckKindDescription(kind: DataTestCheckKind) {
++  switch (kind) {
++    case "rows":
++      return t`In the columns listed here, the output must hold exactly these rows, in any order. Other columns aren't compared.`;
++    case "sql":
++      return t`In the columns this query returns, the output must hold exactly the rows it returns, in any order. Other columns aren't compared.`;
++    case "empty":
++      return undefined;
++  }
++}
++
++type DataTestCheckEditorProps = {
++  check: DataTestCheckDraft;
++  index: number;
++  checkKinds: readonly DataTestCheckKind[];
++  sqlPlaceholder: string;
++  onChange: (check: DataTestCheckDraft) => void;
++  onRemove: () => void;
++};
++
++function DataTestCheckEditor({
++  check,
++  index,
++  checkKinds,
++  sqlPlaceholder,
++  onChange,
++  onRemove,
++}: DataTestCheckEditorProps) {
++  const label = check.name.trim() !== "" ? check.name : t`Check ${index + 1}`;
++  const kindDescription = getCheckKindDescription(check.kind);
++
++  return (
++    <Card withBorder p={0} aria-label={label} data-testid="data-test-check">
++      <DataTestEditorCardHeader
++        icon="list"
++        removeLabel={t`Remove ${label}`}
++        onRemove={onRemove}
++        actions={
++          <Group gap="xs" wrap="nowrap">
++            {kindDescription !== undefined && (
++              <Tooltip label={kindDescription} maw={320}>
++                <Icon name="info" c="text-secondary" />
++              </Tooltip>
++            )}
++            {checkKinds.length > 1 ? (
++              <Select
++                aria-label={t`Kind of ${label}`}
++                size="sm"
++                w={280}
++                data={checkKinds.map((kind) => ({
++                  value: kind,
++                  label: getCheckKindLabel(kind),
++                }))}
++                value={check.kind}
++                onChange={(kind) => {
++                  if (kind !== null) {
++                    onChange({ ...check, kind });
++                  }
++                }}
++              />
++            ) : (
++              <Text c="text-secondary">{getCheckKindLabel(check.kind)}</Text>
++            )}
++          </Group>
++        }
++      >
++        <TextInput
++          aria-label={t`Check name`}
++          placeholder={t`Check name`}
++          fw="bold"
++          classNames={{ input: E.inlineInput }}
++          flex={1}
++          value={check.name}
++          onChange={(event) => onChange({ ...check, name: event.target.value })}
++        />
++      </DataTestEditorCardHeader>
++      <Divider />
++      {check.kind === "rows" ? (
++        <DataTestRowsEditor
++          label={t`Expected rows of ${label}`}
++          rows={check.rows}
++          onChange={(rows) => onChange({ ...check, rows })}
++        />
++      ) : (
++        <DataTestSqlEditor
++          label={t`Query of ${label}`}
++          value={check.sql}
++          placeholder={sqlPlaceholder}
++          onChange={(sql) => onChange({ ...check, sql })}
++        />
++      )}
++    </Card>
++  );
++}
+diff --git a/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestEditor/DataTestEditor.module.css b/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestEditor/DataTestEditor.module.css
+new file mode 100644
+index 000000000000..d852a256f322
+--- /dev/null
++++ b/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestEditor/DataTestEditor.module.css
+@@ -0,0 +1,22 @@
++.inlineInput.inlineInput {
++  height: auto;
++  min-height: 0;
++  padding: 2px var(--mantine-spacing-xs);
++  border: 1px solid transparent;
++  border-radius: var(--mantine-radius-sm);
++  background-color: transparent;
++  line-height: 1.4;
++}
++
++.inlineInput.inlineInput:hover {
++  border-color: var(--mb-color-border-neutral);
++}
++
++.inlineInput.inlineInput:focus {
++  border-color: var(--mb-color-core-brand);
++}
++
++.secondaryInlineInput {
++  composes: inlineInput;
++  color: var(--mb-color-text-secondary);
++}
+diff --git a/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestEditor/DataTestEditor.tsx b/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestEditor/DataTestEditor.tsx
+new file mode 100644
+index 000000000000..6c0d296545aa
+--- /dev/null
++++ b/enterprise/frontend/src/metabase-enterprise/data-testing/components/DataTestEditor/DataTestEditor.tsx
+@@ -0,0 +1,170 @@
++import { type ReactNode, useEffect, useRef, useState } from "react";
++import { t } from "ttag";
++import _ from "underscore";
++
++import { EditableText } from "metabase/common/components/EditableText";
++import { LeaveRouteConfirmModal } from "metabase/common/components/LeaveConfirmModal";
++import {
++  PaneHeader,
++  PaneHeaderActions,
++  PaneHeaderInput,
++} from "metabase/common/data-studio/components/PaneHeader";
++import { useNavigate } from "metabase/router";
++import { Alert, Box, Icon, Stack } from "metabase/ui";
++import type { ActionTestParameters, DataTestType } from "metabase-types/api";
++
++import { getDataTestTypeDefinition } from "../../test-types";
++import type { DataTestByType, DataTestSubjectId } from "../../types";
++import { DataTestSection } from "../DataTestSection";
++
++import { DataTestChecksEditor } from "./DataTestChecksEditor";
++import { DataTestInputsEditor } from "./DataTestInputsEditor";
++import { DataTestNowField } from "./DataTestNowField";
++import {
++  type DataTestDraft,
++  getDataTestDraft,
++  getDataTestDraftError,
++} from "./drafts";
++import { useDataTestSave } from "./use-data-test-save";
++
+
+[... file diff clipped ...]
+
+[Bounded packet: showing portions of 11 of 77 changed files.]

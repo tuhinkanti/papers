@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: filamentphp__filament#pr15181\n\n=== REFERENCE COMMENTS (4) ===\n[REF 0] path=packages/actions/src/Exports/Jobs/PrepareCsvExport.php lines=72-72 cat=Code Defect note=The removal of the primary key column rejection logic causes the original descending order on the non-qualified primary key (`id`) to persist after reapplying the ascending order via `reorder()`, resulting in unexpected sort behavior where records are incorrectly ordered within date groups. Specifically, the conflict between preserved `id DESC` and enforced `qualifiedKeyName ASC` produces non-sequential ID sequences like 100\u219299\u2192...\u21921 followed by 150\u2192149 in the output.\n[REF 1] path=packages/actions/src/Exports/Jobs/PrepareCsvExport.php lines=72-72 cat=Code Defect note=The `in_array` check for a single column name should be replaced with direct equality (`===`) to prevent type juggling issues and improve efficiency.\n[REF 2] path=packages/actions/src/Exports/Jobs/PrepareCsvExport.php lines=78-80 cat=Maintainability and Readability note=Using array index access [0] on a Collection object is not recommended. Use Collection methods like first() and shift() instead for better readability and safety.\n\n[REF 3] path=packages/actions/src/Exports/Jobs/PrepareCsvExport.php lines=153-155 cat=Code Defect note=Potential runtime error: The code accesses `$query->getQuery()->orders[0]` without first checking if the `orders` array exists or is non-empty. If `orders` is null or an empty array, this will cause an \"Undefined array key 0\" error or \"Attempt to read property on null\" error. Consider checking if orders exist and have at least one element before accessing index 0, similar to how `$baseQueryOrders` is handled on line 158.\n\n\n=== CANDIDATE FINDINGS (1) ===\n[FINDING 0] path=packages/actions/src/Exports/Jobs/PrepareCsvExport.php lines=78-80 cat=Code Defect comment=Collection::reject() and Collection::unique() preserve original array keys, so if the first entry in $query->getQuery()->orders (at key 0) matches $qualifiedKeyName and is rejected while subsequent orders remain, $originalOrders will no longer have key 0. Since ! empty($originalOrders->all()) is still true, accessing $originalOrders[0]['column'] and $originalOrders[0]['direction'] will fail with an undefined array key 0 error (and forget(0) will not remove the used order). In addition, unlike lines 86-88, line 79 accesses 'column' and 'direction' without checking if they are blank or missing (e.g., for raw order entries). Re-indexing or using first()/shift() after filtering out entries lacking 'column'/'direction' avoids both issues.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "ddbcb9cd97397fedf082b6eadbd5cb6f06f759db1e5695ea26c37a2ad72da02f",
+  "transport": "opencode-go-http"
+}

@@ -1,0 +1,167 @@
+{
+  "context": "repo_context",
+  "cost_usd_reported": 0.0072099,
+  "effort": "none",
+  "elapsed_seconds": 22.965,
+  "findings": [
+    {
+      "category": "Code Defect",
+      "comment": "The bounds check only validates the upper bound; a negative nodeIndex passes the check and will cause an ArrayIndexOutOfBoundsException later in server.getBaseUrl(nodeIndex). The argument order in the exception message is also reversed (it formats clusterSize() as nodeIndex and nodeIndex as cluster size), misleading callers.",
+      "end_line": 19,
+      "path": "test-framework/clustering/src/main/java/org/keycloak/testframework/clustering/LoadBalancer.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 17
+    },
+    {
+      "category": "Code Defect",
+      "comment": "When `images` is non-null and non-empty with a single value, `imagePeServer` is assigned the split result and the condition short-circuits on `.length == 1`, but the fallback `imagePeServer == null ? SNAPSHOT_IMAGE : imagePeServer[0]` is only needed for the null case. That is correct, but more critically, when `images` is null or empty, `imagePeServer` stays null and SNAPSHOT_IMAGE is used \u2014 okay. However, if `imagePeServer[0]` is an empty string (e.g. `images=\",\"` or trailing comma producing empty tokens), a RemoteDockerImage for an empty name is created and startup fails with an opaque error. Empty tokens in the comma-separated list are not validated.",
+      "end_line": 64,
+      "path": "test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java",
+      "severity": "high",
+      "side": "right",
+      "start_line": 63
+    },
+    {
+      "category": "Code Defect",
+      "comment": "For a mixed cluster, only the image-count mismatch is validated. If a mixed cluster (i.e. more than one image) is used, this path is only reached when `images.split(\",\").length > 1`, so the mismatch check is effectively comparing against a container count derived from `numContainers`. If `numContainers` config is lower/higher than image count, the test framework will throw here, which is fine, but there is no validation that each image string is a valid Docker image reference; a malformed entry produces a Testcontainers failure mid-startup leaving already-started containers around, because `stop()` only iterates containers assigned so far.",
+      "end_line": 74,
+      "path": "test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 70
+    },
+    {
+      "category": "Code Defect",
+      "comment": "If `container.run(...)` throws for one of the nodes (e.g. a container fails to start), the previously started containers are not stopped here; the exception propagates out of `start()` and the partially-initialized cluster leaks containers. This is particularly problematic given `getDefaultLifecycle` is GLOBAL and cleanup relies on a fully constructed server instance being returned.",
+      "end_line": 110,
+      "path": "test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 102
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The `@ConfigProperty` annotations are placed on instance fields, but the supplier is instantiated via `SupplierHelpers.getInstance()` with the no-arg constructor; there is no CDI/Quarkus injection involved, so these annotations have no effect and the fields keep their hardcoded defaults (numContainers=2, images=\"-\"). The documented config keys (`KC_TEST_SERVER_IMAGES`) will therefore be ignored. Config should be read through `Config.get(...)`/`Config.getValueTypeConfig(...)` instead.",
+      "end_line": 14,
+      "path": "test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServerSupplier.java",
+      "severity": "high",
+      "side": "right",
+      "start_line": 10
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`getResource(\".\")` can return null (e.g. depending on the classloader/IDE setup), which would NPE on `.toURI()`. Only `URISyntaxException` is handled, so a missing resource results in an NPE with no helpful diagnostic instead of a clear failure message.",
+      "end_line": 48,
+      "path": "test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 47
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The URL rewrite assumes the JDBC URL literally contains `host:firstMappedPort` as produced by `getHost()`. For some databases (e.g. Oracle uses a SID/service name in the URL, MSSQL can use named instances or differing URL shapes) this replacement will silently not match and return the original localhost URL, so the `internal` option quietly does nothing. Also, when `getNetworks()` is empty or the first network has a null IP (e.g. host networking), `ip` is null and the URL becomes `null:<port>`, causing a confusing downstream failure.",
+      "end_line": 89,
+      "path": "test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 86
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The constructor now eagerly calls `BuildToolHelper.getProjectDir(Paths.get(\"\"))` when no image is supplied. This resolves the project dir from an empty relative path, which is fragile and will throw/NPE if the working directory isn't inside a recognized Maven project. Previously image resolution happened lazily in `getKeycloakContainer()`. It also makes constructing the distribution perform filesystem resolution as a side effect.",
+      "end_line": 89,
+      "path": "quarkus/tests/junit5/src/main/java/org/keycloak/it/utils/DockerKeycloakDistribution.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 89
+    },
+    {
+      "category": "Code Defect",
+      "comment": "`getMappedPort` dereferences `keycloakContainer` without a null check. Since `run()` sets `keycloakContainer = null` on a failed start, calling `getBaseUrl`/`getMappedPort` after a failed start produces a NullPointerException rather than a meaningful failure.",
+      "end_line": 342,
+      "path": "quarkus/tests/junit5/src/main/java/org/keycloak/it/utils/DockerKeycloakDistribution.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 340
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "`copyToContainer` is keyed by `MountableFile`, but `Map.put` uses the `MountableFile` hashCode/equals. MountableFile does not override equals/hashCode, so every distinct instance is kept (fine), but the current API provides no way to clear previously copied files, so repeated `run()` invocations on the same distribution keep accumulating file mounts \u2014 unlike `clearEnv()`. Consider exposing a way to reset or documenting this behavior.",
+      "end_line": 204,
+      "path": "quarkus/tests/junit5/src/main/java/org/keycloak/it/utils/DockerKeycloakDistribution.java",
+      "severity": "low",
+      "side": "right",
+      "start_line": 193
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The test performs `Thread.sleep(TimeUnit.MINUTES.toMillis(1))`, blocking the test thread for a full minute on every run. This is a leftover placeholder that substantially slows the suite and does not assert anything; the preceding `println` calls are the only checks. This is not a meaningful test and should either wait for a concrete condition or be removed.",
+      "end_line": 40,
+      "path": "tests/clustering/src/test/java/org/keycloak/tests/compatibility/MixedVersionClusterTest.java",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 40
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "The new config key is read as `kc.test.<alias>.internal` (via getValueTypeConfig with name \"internal\"). The README documents `KC_TEST_DATABASE_INTERNAL=true`, which should be equivalent through env mapping, but there is no documentation/validation of which databases support the internal URL rewriting; for unsupported databases this setting silently no-ops as described above.",
+      "end_line": 21,
+      "path": "test-framework/core/src/main/java/org/keycloak/testframework/database/AbstractContainerTestDatabase.java",
+      "severity": "low",
+      "side": "right",
+      "start_line": 21
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "The parameter name `mumServers` is a typo (likely `numServers`), and `images` is typed as a comma-separated String while parsing/validation is scattered between constructor and `start()`. Consider documenting/validating the accepted formats centrally in the supplier.",
+      "end_line": 57,
+      "path": "test-framework/clustering/src/main/java/org/keycloak/testframework/server/ClusteredKeycloakServer.java",
+      "severity": "low",
+      "side": "right",
+      "start_line": 55
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "The `keycloak-test-framework-clustering` dependency is declared with an explicit hardcoded version `999.0.0-SNAPSHOT` instead of omitting the version and relying on the imported `keycloak-test-framework-bom` (which now manages this artifact). This defeats the BOM and will break version alignment if the project version changes.",
+      "end_line": 95,
+      "path": "tests/base/pom.xml",
+      "severity": "low",
+      "side": "right",
+      "start_line": 91
+    },
+    {
+      "category": "Code Defect",
+      "comment": "The clustering module depends only on `keycloak-test-framework-core`, but its sources import `org.keycloak.it.utils.DockerKeycloakDistribution` (from the quarkus junit5 test utils), `io.quarkus.bootstrap.utils.BuildToolHelper`, and Testcontainers classes (`RemoteDockerImage`, `DockerImageName`, `LazyFuture`, `OutputFrame`, etc.). None of these are declared as dependencies, so the module will not compile unless they leak in transitively (and if they do, they should be declared explicitly). This is a missing-dependency defect.",
+      "end_line": 21,
+      "path": "test-framework/clustering/pom.xml",
+      "severity": "medium",
+      "side": "right",
+      "start_line": 15
+    },
+    {
+      "category": "Maintainability and Readability",
+      "comment": "The new clustering artifact is managed with `<scope>test</scope>` like other framework modules, but `tests/base/pom.xml` adds the dependency without a scope. Because the BOM-managed scope is `test`, downstream production code in tests/base would not see the clustering classes outside test scope; this inconsistency between managed scope and declared usage should be clarified.",
+      "end_line": 113,
+      "path": "test-framework/bom/pom.xml",
+      "severity": "low",
+      "side": "right",
+      "start_line": 108
+    }
+  ],
+  "input_tokens": 37782,
+  "instance_id": "keycloak__keycloak#pr40283",
+  "language": "Java",
+  "model": "deepseek-v4.1-flash",
+  "n_findings": 16,
+  "output_tokens": 2571,
+  "pack_sha256": "13c0284b0098ec14247bbd37ce7236b772a326c4dca917112e87692c67b08285",
+  "parse_error": null,
+  "parse_ok": true,
+  "reason": null,
+  "reasoning_text_chars": 0,
+  "reasoning_tokens": 0,
+  "recorded_at": "2026-11-30T04:17:15.214917Z",
+  "replicate": 1,
+  "status": "DELIVERED"
+}

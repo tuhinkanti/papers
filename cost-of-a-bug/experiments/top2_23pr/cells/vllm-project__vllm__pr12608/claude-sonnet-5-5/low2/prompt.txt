@@ -1,0 +1,754 @@
+# Pull Request Under Review
+- Repository: vllm-project/vllm
+- Language: Python
+- PR Number: #12608
+- Title: (unavailable)
+- Base Commit: 7a8987dac5f0ed0c798a73e8b4ec8f5e640bc63a
+- Review Commit: 075f1b5b8015e343f25b45d36ccff571cb39739b
+
+## Unified Diff
+```diff
+diff --git a/tests/v1/core/test_prefix_caching.py b/tests/v1/core/test_prefix_caching.py
+index f434fa8..bbc4e6e 100644
+--- a/tests/v1/core/test_prefix_caching.py
++++ b/tests/v1/core/test_prefix_caching.py
+@@ -164,7 +164,7 @@ def test_decode():
+     req0.num_computed_tokens = 55
+     for _ in range(4):
+         req0.append_output_token_ids(8)
+-    new_blocks = manager.append_slots(req0, 4)
++    new_blocks = manager.allocate_slots(req0, 4, [])
+     assert new_blocks is not None and len(new_blocks) == 0
+     assert manager.req_to_blocks[req0.request_id][-2].block_hash is None
+ 
+@@ -175,7 +175,7 @@ def test_decode():
+     # the preallocated block.
+     for _ in range(5 + 10):
+         req0.append_output_token_ids(7)
+-    new_blocks = manager.append_slots(req0, 15)
++    new_blocks = manager.allocate_slots(req0, 15, [])
+     assert new_blocks is not None and len(new_blocks) == 0
+     assert manager.req_to_blocks[req0.request_id][-2].block_hash is not None
+ 
+@@ -185,7 +185,7 @@ def test_decode():
+     # the preallocated block.
+     for _ in range(6 + 11):
+         req0.append_output_token_ids(12)
+-    new_blocks = manager.append_slots(req0, 17)
++    new_blocks = manager.allocate_slots(req0, 17, [])
+     # Plus one preallocated block.
+     assert new_blocks is not None and len(new_blocks) == 2
+ 
+@@ -395,12 +395,14 @@ def test_preallocate_blocks(num_preallocate_tokens: int, block_size: int):
+     req.num_computed_tokens = block_size
+     assert len(blocks) == 1 + num_preallocated_blocks
+ 
+-    # Assume all computed.
+-    manager.append_slots(req, block_size * (len(blocks) - 1))
+-    req.num_computed_tokens = block_size * len(blocks)
++    # Assume all computed, only when num_preallocate_tokens > 0, we need to
++    # consume the previously preallocated blocks.
++    if num_preallocated_blocks > 0:
++        manager.allocate_slots(req, block_size * (len(blocks) - 1), [])
++        req.num_computed_tokens = block_size * len(blocks)
+ 
+     # Append 1 block.
+-    blocks = manager.append_slots(req, block_size)
++    blocks = manager.allocate_slots(req, block_size, [])
+     assert len(blocks) == 1 + num_preallocated_blocks
+ 
+ 
+@@ -503,7 +505,7 @@ def test_mm_prefix_caching():
+     # Append slots without allocating a new block.
+     for _ in range(5):
+         req0.append_output_token_ids(8)
+-    new_blocks = manager.append_slots(req0, 5)
++    new_blocks = manager.allocate_slots(req0, 5, [])
+     assert new_blocks is not None and len(new_blocks) == 0
+ 
+     # The just completed block should have hashes with extra keys.
+@@ -648,7 +650,7 @@ def test_uncache_blocks():
+     # Simulate speculative tokens.
+     for _ in range(5):
+         req0.append_output_token_ids(8)
+-    manager.append_slots(req0, 5)
++    manager.allocate_slots(req0, 5, [])
+     assert len(manager.cached_block_hash_to_block) == 2
+ 
+     # After sampling, assuming only 1 token is accepted.
+diff --git a/vllm/v1/core/kv_cache_manager.py b/vllm/v1/core/kv_cache_manager.py
+index 18fdfdf..643e3e6 100644
+--- a/vllm/v1/core/kv_cache_manager.py
++++ b/vllm/v1/core/kv_cache_manager.py
+@@ -1,5 +1,5 @@
+ from collections import defaultdict
+-from typing import Dict, Iterable, List, Optional, Tuple
++from typing import DefaultDict, Dict, Iterable, List, Optional, Tuple
+ 
+ from vllm.logger import init_logger
+ from vllm.utils import cdiv
+@@ -67,7 +67,8 @@ class KVCacheManager:
+         # Mapping from request ID to blocks to track the blocks allocated
+         # for each request, so that we can free the blocks when the request
+         # is finished.
+-        self.req_to_blocks: Dict[str, List[KVCacheBlock]] = {}
++        self.req_to_blocks: DefaultDict[str,
++                                        List[KVCacheBlock]] = defaultdict(list)
+ 
+     def get_computed_blocks(
+             self, request: Request) -> Tuple[List[KVCacheBlock], int]:
+@@ -110,39 +111,72 @@ class KVCacheManager:
+         num_computed_tokens = len(computed_blocks) * self.block_size
+         return computed_blocks, num_computed_tokens
+ 
+-    def append_slots(
+-        self,
+-        request: Request,
+-        num_tokens: int,
++    def allocate_slots(
++        self, request: Request, num_tokens: int,
++        new_computed_blocks: List[KVCacheBlock]
+     ) -> Optional[List[KVCacheBlock]]:
+-        """Append slots to the block table of the request.
+-        We first append slots to already allocated blocks. If the allocated
+-        blocks are not enough, we allocate new blocks.
++        """Add slots for a new prefill or a new decode request.
+ 
+         Args:
+-            request: The request to append slots.
+-            num_tokens: The number of tokens to append.
++            request: The request to allocate slots.
++            num_tokens: The number of tokens to allocate. Note that this does
++                not include the tokens that have already been computed.
++            new_computed_blocks: A list of new computed blocks just hitting the
++                prefix caching.
++
++        Blocks layout:
++        -----------------------------------------------------------------------
++        | < computed > | < new computed > |    < new >    | < pre-allocated > |
++        -----------------------------------------------------------------------
++        |                  < required >                   |
++        --------------------------------------------------
++        |                    < full >                  |
++        ------------------------------------------------
++                                          | <new full> |
++                                          --------------
++        The following *_blocks are illustrated in this layout.
+ 
+         Returns:
+-            A list of new blocks if new blocks are allocated, or None
+-            if new blocks are required but cannot be allocated.
++            A list of new allocated blocks.
+         """
+-        num_required_blocks = cdiv(request.num_computed_tokens + num_tokens,
++        if num_tokens == 0:
++            raise ValueError(
++                f"num_tokens must be greater than 0, got {num_tokens}")
++
++        # Touch the computed blocks to make sure they won't be evicted.
++        if self.enable_caching:
++            self._touch(new_computed_blocks)
++        else:
++            assert not new_computed_blocks, (
++                "Computed blocks should be empty when "
++                "prefix caching is disabled")
++
++        # The number of computed tokens is the number of computed tokens plus
++        # the new prefix cacheing hits
++        num_computed_tokens = (request.num_computed_tokens +
++                               len(new_computed_blocks) * self.block_size)
++        num_required_blocks = cdiv(num_computed_tokens + num_tokens,
+                                    self.block_size)
+         req_blocks = self.req_to_blocks[request.request_id]
+-
+-        num_new_blocks = num_required_blocks - len(req_blocks)
++        num_new_blocks = (num_required_blocks - len(req_blocks) -
++                          len(new_computed_blocks))
+         if num_new_blocks > self.free_block_queue.num_free_blocks:
+-            # Need to allocate new blocks due to insufficient pre-allocated
+-            # slots, but we cannot allocate new blocks due to the limit.
++            # Cannot allocate new blocks
++            self._untouch(new_computed_blocks)
+             return None
+ 
++        # Append the new computed blocks to the request blocks until now to
++        # avoid the case where the new blocks cannot be allocated.
++        req_blocks.extend(new_computed_blocks)
++
++        # Start to handle new blocks
++
++        # Determine the number of new blocks to allocate considering
++        # preallocated blocks.
+         if num_new_blocks <= 0:
+             # No new block is needed.
+             new_blocks = []
+         else:
+-            # Get new blocks from the free block pool considering
+-            # preallocated blocks.
+             num_new_blocks = min(
+                 num_new_blocks + self.num_preallocate_blocks,
+                 self.free_block_queue.num_free_blocks,
+@@ -155,112 +189,29 @@ class KVCacheManager:
+             )
+             assert num_new_blocks > 0
+ 
++            # Concatenate the computed block IDs and the new block IDs.
+             new_blocks = self._get_new_blocks(num_new_blocks)
+             req_blocks.extend(new_blocks)
+ 
+         if not self.enable_caching:
+             return new_blocks
+ 
+-        num_computed_full_blocks = (request.num_computed_tokens //
+-                                    self.block_size)
+-
+         # NOTE(rickyx): We are assuming the `num_tokens` are actual
+         # tokens rather than lookahead slots (e.g. for speculative decoding).
+         # TODO(rickyx): When supporting speculative decoding, we will need to
+         # differentiate between them so that we can know how many blocks are
+         # full after appending the actual tokens.
+-        num_full_blocks_after_append = (request.num_computed_tokens +
+-                                        num_tokens) // self.block_size
+-        assert num_full_blocks_after_append <= len(req_blocks)
+-
+-        new_full_blocks = req_blocks[
+-            num_computed_full_blocks:num_full_blocks_after_append]
+-        if new_full_blocks:
+-            self._cache_full_blocks(
+-                request=request,
+-                blk_start_idx=num_computed_full_blocks,
+-                full_blocks=new_full_blocks,
+-                prev_block=req_blocks[num_computed_full_blocks - 1]
+-                if num_computed_full_blocks >= 1 else None,
+-            )
+-
+-        return new_blocks
+-
+-    def allocate_slots(
+-        self,
+-        request: Request,
+-        num_tokens: int,
+-        computed_blocks: List[KVCacheBlock],
+-    ) -> Optional[List[KVCacheBlock]]:
+-        """Allocate slots for a new request.
+-
+-        Args:
+-            request: The request to allocate slots.
+-            num_tokens: The number of tokens to allocate. Note that this does
+-                not include the tokens that have already been computed.
+-            computed_blocks: A list of computed blocks.
+-
+-        Returns:
+-            A list of new allocated blocks.
+-        """
+-        if num_tokens == 0:
+-            raise ValueError(
+-                f"num_tokens must be greater than 0, got {num_tokens}")
+-
+-        # If a computed block of a request is an eviction candidate (in the
+-        # free queue and ref_cnt == 0), it cannot be counted as a free block
+-        # when allocating this request.
+-        num_evictable_computed_blocks = sum(1 for blk in computed_blocks
+-                                            if blk.ref_cnt == 0)
+-
+-        num_required_blocks = cdiv(num_tokens, self.block_size)
+-        if (num_required_blocks > self.free_block_queue.num_free_blocks -
+-                num_evictable_computed_blocks):
+-            # Cannot allocate new blocks.
+-            return None
+-
+-        # Touch the computed blocks to make sure they won't be evicted.
+-        if self.enable_caching:
+-            self._touch(computed_blocks)
+-        else:
+-            assert not computed_blocks, (
+-                "Computed blocks should be empty when "
+-                "prefix caching is disabled")
+-
+-        # Determine the number of new blocks to allocate considering
+-        # preallocated blocks.
+-        num_new_blocks = min(
+-            num_required_blocks + self.num_preallocate_blocks,
+-            self.free_block_queue.num_free_blocks,
+-            # Should not exceed the maximum number of blocks per request.
+-            # This is especially because the block table has the shape
+-            # [..., max_num_blocks_per_req].
+-            # TODO(woosuk): Check and reject requests if
+-            # num_prompt_tokens + max_tokens > max_model_len.
+-            self.max_num_blocks_per_req - len(computed_blocks),
+-        )
+-        assert num_new_blocks > 0
+-
+-        # Concatenate the computed block IDs and the new block IDs.
+-        new_blocks = self._get_new_blocks(num_new_blocks)
+-        self.req_to_blocks[request.request_id] = computed_blocks + new_blocks
+-
+-        if not self.enable_caching:
+-            return new_blocks
+-
+-        num_computed_tokens = len(computed_blocks) * self.block_size
+         num_full_blocks = (num_computed_tokens + num_tokens) // self.block_size
+-
+-        new_full_blocks = self.req_to_blocks[
+-            request.request_id][len(computed_blocks):num_full_blocks]
++        num_computed_full_blocks = num_computed_tokens // self.block_size
++        new_full_blocks = req_blocks[num_computed_full_blocks:num_full_blocks]
+         if new_full_blocks:
+             self._cache_full_blocks(
+                 request=request,
+-                blk_start_idx=len(computed_blocks),
++                blk_start_idx=num_computed_full_blocks,
+                 # The new full blocks are the full blocks that are not computed.
+                 full_blocks=new_full_blocks,
+-                prev_block=computed_blocks[-1] if computed_blocks else None,
+-            )
++                prev_block=(req_blocks[num_computed_full_blocks - 1]
++                            if num_computed_full_blocks > 0 else None))
+ 
+         return new_blocks
+ 
+@@ -471,6 +422,21 @@ class KVCacheManager:
+                 self.free_block_queue.remove(block)
+             block.incr_ref()
+ 
++    def _untouch(self, blocks: List[KVCacheBlock]) -> None:
++        """Untouch a block decreases its reference count by 1, and may add
++        the block to the free queue. This is used to reverse touched blocks
++        that are hit by another request with the same prefix.
++
++        Args:
++            blocks: A list of blocks to touch.
++        """
++        for block in blocks:
++            block.decr_ref()
++            # ref_cnt=0 means this block can be added in the free list
++            # (i.e. eviction candidate).
++            if block.ref_cnt == 0:
++                self.free_block_queue.append(block)
++
+     def _cache_full_blocks(
+         self,
+         request: Request,
+diff --git a/vllm/v1/core/scheduler.py b/vllm/v1/core/scheduler.py
+index 7a88cc9..09d5665 100644
+--- a/vllm/v1/core/scheduler.py
++++ b/vllm/v1/core/scheduler.py
+@@ -138,8 +138,8 @@ class Scheduler:
+             assert num_new_tokens > 0
+ 
+             while True:
+-                new_blocks = self.kv_cache_manager.append_slots(
+-                    request, num_new_tokens)
++                new_blocks = self.kv_cache_manager.allocate_slots(
++                    request, num_new_tokens, [])
+                 if new_blocks is None:
+                     # The request cannot be scheduled.
+                     # Preempt the lowest-priority request.
+
+```
+
+## Full Modified Files (at Review Commit)
+### File: `tests/v1/core/test_prefix_caching.py` (at 075f1b5b8015)
+```
+    1 | """Compare the with and without prefix caching."""
+    2 | import pytest
+    3 | 
+    4 | from vllm.multimodal.inputs import MultiModalKwargs, PlaceholderRange
+    5 | from vllm.sampling_params import SamplingParams
+    6 | from vllm.utils import cdiv
+    7 | from vllm.v1.core.kv_cache_manager import KVCacheManager, Request
+    8 | from vllm.v1.core.kv_cache_utils import KVCacheBlock, hash_block_tokens
+    9 | 
+   10 | 
+   11 | def make_request(request_id,
+   12 |                  prompt_token_ids,
+   13 |                  mm_positions=None,
+   14 |                  mm_hashes=None):
+   15 |     if mm_positions is None:
+   16 |         multi_modal_inputs = None
+   17 |     else:
+   18 |         multi_modal_inputs = [MultiModalKwargs({})] * len(mm_positions)
+   19 | 
+   20 |     return Request(
+   21 |         request_id=request_id,
+   22 |         prompt=None,
+   23 |         prompt_token_ids=prompt_token_ids,
+   24 |         multi_modal_inputs=multi_modal_inputs,
+   25 |         multi_modal_hashes=mm_hashes,
+   26 |         multi_modal_placeholders=mm_positions,
+   27 |         sampling_params=SamplingParams(max_tokens=17),
+   28 |         eos_token_id=100,
+   29 |         arrival_time=0,
+   30 |         lora_request=None,
+   31 |     )
+   32 | 
+   33 | 
+   34 | def test_prefill():
+   35 |     manager = KVCacheManager(
+   36 |         block_size=16,
+   37 |         num_gpu_blocks=10,
+   38 |         max_model_len=8192,
+   39 |         sliding_window=None,
+   40 |         enable_caching=True,
+   41 |         num_preallocate_tokens=16,
+   42 |     )
+   43 | 
+   44 |     # Complete 3 blocks (48 tokens)
+   45 |     common_token_ids = [i for i in range(3) for _ in range(16)]
+   46 | 
+   47 |     # Fully cache miss
+   48 |     # Incomplete 1 block (7 tokens)
+   49 |     unique_token_ids = [3] * 7
+   50 |     all_token_ids = common_token_ids + unique_token_ids
+   51 |     req0 = make_request("0", all_token_ids)
+   52 |     computed_blocks, num_computed_tokens = manager.get_computed_blocks(req0)
+   53 |     assert len(req0.kv_block_hashes) == 3
+   54 |     assert not computed_blocks
+   55 |     assert num_computed_tokens == 0
+   56 |     blocks = manager.allocate_slots(req0, 55, computed_blocks)
+   57 |     assert [b.block_id for b in blocks] == [0, 1, 2, 3, 4]
+   58 | 
+   59 |     # Check full block metadata
+   60 |     parent_block_hash = None
+   61 |     for block_id in (0, 1, 2):
+   62 |         block_tokens = tuple(all_token_ids[block_id * 16:(block_id + 1) * 16])
+   63 |         block_hash = hash_block_tokens(parent_block_hash, block_tokens)
+   64 |         assert manager.block_pool[block_id].block_hash == block_hash
+   65 |         assert manager.block_pool[block_id].ref_cnt == 1
+   66 |         parent_block_hash = block_hash.hash_value
+   67 | 
+   68 |     # Check partial/preallocated block metadata
+   69 |     for block_id in (3, 4):
+   70 |         assert manager.block_pool[block_id].block_hash is None
+   71 |         assert manager.block_pool[block_id].ref_cnt == 1
+   72 | 
+   73 |     # Cache hit in the common prefix when the original block is still in use.
+   74 |     # Incomplete 1 block (5 tokens)
+   75 |     unique_token_ids = [3] * 5
+   76 |     req1 = make_request("1", common_token_ids + unique_token_ids)
+   77 |     computed_blocks, num_computed_tokens = manager.get_computed_blocks(req1)
+   78 |     assert len(req1.kv_block_hashes) == 3
+   79 |     assert [b.block_id for b in computed_blocks] == [0, 1, 2]
+   80 |     assert num_computed_tokens == 3 * 16
+   81 |     num_new_tokens = 53 - 3 * 16
+   82 |     blocks = manager.allocate_slots(req1, num_new_tokens, computed_blocks)
+   83 |     assert [b.block_id for b in blocks] == [5, 6]
+   84 |     for block in computed_blocks:
+   85 |         assert block.ref_cnt == 2
+   86 | 
+   87 |     # At this point, we should have 3 free blocks left.
+   88 |     assert manager.free_block_queue.num_free_blocks == 3
+   89 | 
+   90 |     manager.free(req0)
+   91 |     manager.free(req1)
+   92 | 
+   93 |     # All blocks should be available.
+   94 |     assert manager.free_block_queue.num_free_blocks == 10
+   95 |     # The order should be
+   96 |     # [unallocated (7, 8, 9)]
+   97 |     # [unique_req0 (4, 3)]
+   98 |     # [unique_req1 (6, 5)]
+   99 |     # [common (2, 1, 0)]
+  100 |     assert [
+  101 |         b.block_id for b in manager.free_block_queue.get_all_free_blocks()
+  102 |     ] == [7, 8, 9, 4, 3, 6, 5, 2, 1, 0]
+  103 | 
+  104 |     # Cache hit in the common prefix when the original block is already free.
+  105 |     # Incomplete 1 block (6 tokens)
+  106 |     unique_token_ids = [3] * 6
+  107 |     req2 = make_request("2", common_token_ids + unique_token_ids)
+  108 |     computed_blocks, num_computed_tokens = manager.get_computed_blocks(req2)
+  109 |     assert len(req2.kv_block_hashes) == 3
+  110 |     assert [b.block_id for b in computed_blocks] == [0, 1, 2]
+  111 |     assert num_computed_tokens == 3 * 16
+  112 |     num_new_tokens = 53 - 3 * 16
+  113 |     blocks = manager.allocate_slots(req2, num_new_tokens, computed_blocks)
+  114 |     assert [b.block_id for b in blocks] == [7, 8]
+  115 | 
+  116 |     # Although we only have 5 free blocks, we have 8 blocks in
+  117 |     # the free block queue due to lazy removal.
+  118 |     assert manager.free_block_queue.num_free_blocks == 5
+  119 |     assert all([
+  120 |         b.ref_cnt == 0 for b in manager.free_block_queue.get_all_free_blocks()
+  121 |     ])
+  122 |     assert len([b
+  123 |                 for b in manager.free_block_queue.get_all_free_blocks()]) == 5
+  124 | 
+  125 |     manager.free(req2)
+  126 | 
+  127 |     # Cache miss and eviction.
+  128 |     req3 = make_request("3", [99] * (16 * 9))
+  129 |     computed_blocks, num_computed_tokens = manager.get_computed_blocks(req3)
+  130 |     assert not computed_blocks
+  131 |     assert num_computed_tokens == 0
+  132 |     blocks = manager.allocate_slots(req3, 16 * 9, computed_blocks)
+  133 |     # This block ID order also checks the eviction order.
+  134 |     assert [b.block_id for b in blocks] == [9, 4, 3, 6, 5, 8, 7, 2, 1, 0]
+  135 |     assert manager.free_block_queue.num_free_blocks == 0
+  136 |     assert manager.free_block_queue.free_list_head is None
+  137 |     assert manager.free_block_queue.free_list_tail is None
+  138 | 
+  139 | 
+  140 | def test_decode():
+  141 |     manager = KVCacheManager(
+  142 |         block_size=16,
+  143 |         num_gpu_blocks=10,
+  144 |         max_model_len=8192,
+  145 |         sliding_window=None,
+  146 |         enable_caching=True,
+  147 |         num_preallocate_tokens=16,
+  148 |     )
+  149 | 
+  150 |     # Complete 3 blocks (48 tokens)
+  151 |     common_token_ids = [i for i in range(3) for _ in range(16)]
+  152 | 
+  153 |     # Fully cache miss
+  154 |     # Incomplete 1 block (7 tokens)
+  155 |     unique_token_ids = [3] * 7
+  156 |     req0 = make_request("0", common_token_ids + unique_token_ids)
+  157 |     computed_blocks, num_computed_tokens = manager.get_computed_blocks(req0)
+  158 |     assert not computed_blocks
+  159 |     assert num_computed_tokens == 0
+  160 |     blocks = manager.allocate_slots(req0, 55, computed_blocks)
+  161 |     assert [b.block_id for b in blocks] == [0, 1, 2, 3, 4]
+  162 | 
+  163 |     # Append slots without allocating a new block.
+  164 |     req0.num_computed_tokens = 55
+  165 |     for _ in range(4):
+  166 |         req0.append_output_token_ids(8)
+  167 |     new_blocks = manager.allocate_slots(req0, 4, [])
+  168 |     assert new_blocks is not None and len(new_blocks) == 0
+  169 |     assert manager.req_to_blocks[req0.request_id][-2].block_hash is None
+  170 | 
+  171 |     # Append slots without allocating a new block, but start using the
+  172 |     # preallocated block.
+  173 |     req0.num_computed_tokens = 59
+  174 |     # 6 tokens to fill the previous block, and 10 tokens to fill
+  175 |     # the preallocated block.
+  176 |     for _ in range(5 + 10):
+  177 |         req0.append_output_token_ids(7)
+  178 |     new_blocks = manager.allocate_slots(req0, 15, [])
+  179 |     assert new_blocks is not None and len(new_blocks) == 0
+  180 |     assert manager.req_to_blocks[req0.request_id][-2].block_hash is not None
+  181 | 
+  182 |     # Append slots with allocating a new block.
+  183 |     req0.num_computed_tokens = 74
+  184 |     # 6 tokens to fill the previous block, and 10 tokens to fill
+  185 |     # the preallocated block.
+  186 |     for _ in range(6 + 11):
+  187 |         req0.append_output_token_ids(12)
+  188 |     new_blocks = manager.allocate_slots(req0, 17, [])
+  189 |     # Plus one preallocated block.
+  190 |     assert new_blocks is not None and len(new_blocks) == 2
+  191 | 
+  192 | 
+  193 | def test_evict():
+  194 |     manager = KVCacheManager(
+  195 |         block_size=16,
+  196 |         num_gpu_blocks=10,
+  197 |         max_model_len=8192,
+  198 |         sliding_window=None,
+  199 |         enable_caching=True,
+  200 |         num_preallocate_tokens=16,
+  201 |     )
+  202 | 
+  203 |     last_token_id = 5 * 16 + 7
+  204 |     req0 = make_request("0", list(range(last_token_id)))
+  205 |     computed_blocks, num_computed_tokens = manager.get_computed_blocks(req0)
+  206 |     assert not computed_blocks
+  207 |     assert num_computed_tokens == 0
+  208 |     blocks = manager.allocate_slots(req0, 5 * 16 + 7, computed_blocks)
+  209 |     assert len(blocks) == 7  # 5 full + 1 partial + 1 preallocated
+  210 | 
+  211 |     # 3 blocks.
+  212 |     req1 = make_request("1", list(range(last_token_id,
+  213 |                                         last_token_id + 3 * 16)))
+  214 |     computed_blocks, num_computed_tokens = manager.get_computed_blocks(req1)
+  215 |     assert not computed_blocks
+  216 |     assert num_computed_tokens == 0
+  217 |     blocks = manager.allocate_slots(req1, 3 * 16, computed_blocks)
+  218 |     assert len(blocks) == 3  # 3 full blocks
+  219 |     last_token_id += 3 * 16
+  220 | 
+  221 |     assert manager.free_block_queue.num_free_blocks == 0
+  222 | 
+  223 |     manager.free(req0)
+  224 |     manager.free(req1)
+  225 |     assert manager.free_block_queue.num_free_blocks == 10
+  226 |     assert [
+  227 |         b.block_id for b in manager.free_block_queue.get_all_free_blocks()
+  228 |     ] == [6, 5, 4, 3, 2, 1, 0, 9, 8, 7]
+  229 | 
+  230 |     # Touch the first 2 blocks.
+  231 |     req2 = make_request("2", list(range(2 * 16 + 3)))
+  232 |     computed_blocks, num_computed_tokens = manager.get_computed_blocks(req2)
+  233 |     assert [b.block_id for b in computed_blocks] == [0, 1]
+  234 |     assert num_computed_tokens == 2 * 16
+  235 |     blocks = manager.allocate_slots(req2, 3, computed_blocks)
+  236 |     assert [b.block_id for b in blocks] == [6, 5]
+  237 |     assert manager.free_block_queue.num_free_blocks == 6
+  238 | 
+  239 | 
+  240 | def test_hash_block_correct_reuse():
+  241 |     """
+  242 |     This tests when a previously cached block is reused as a new block,
+  243 |     its hash metadata should be correctly reset.
+  244 |     """
+  245 |     block_size = 16
+  246 |     manager = KVCacheManager(
+  247 |         block_size=block_size,
+  248 |         num_gpu_blocks=1,
+  249 |         max_model_len=8192,
+  250 |         sliding_window=None,
+  251 |         enable_caching=True,
+  252 |         num_preallocate_tokens=0,
+  253 |     )
+  254 | 
+  255 |     # Allocate 1 block and cache it.
+  256 |     num_tokens = block_size * 1
+  257 |     req = make_request("0", list(range(num_tokens)))
+  258 |     computed_blocks, num_computed_tokens = manager.get_computed_blocks(req)
+  259 |     assert not computed_blocks
+  260 |     assert num_computed_tokens == 0
+  261 |     blocks = manager.allocate_slots(req, num_tokens, computed_blocks)
+  262 |     assert len(blocks) == 1
+  263 | 
+  264 |     # Deallocate the block.
+  265 |     manager.free(req)
+  266 | 
+  267 |     # Allocate a new block that's not full, make sure hash info on the
+  268 |     # block is cleared.
+  269 |     req = make_request("1", list(range(num_tokens - 1)))
+  270 |     computed_blocks, num_computed_tokens = manager.get_computed_blocks(req)
+  271 |     assert not computed_blocks
+  272 |     assert num_computed_tokens == 0
+  273 |     blocks = manager.allocate_slots(req, num_tokens - 1, computed_blocks)
+  274 |     assert len(blocks) == 1
+  275 | 
+  276 |     assert manager.block_pool[blocks[0].block_id].block_hash is None
+  277 | 
+  278 | 
+  279 | def test_computed_blocks_not_evicted():
+  280 |     """
+  281 |     Test that the computed blocks are not evicted when getting new blocks
+  282 |     for a request if there are any other free blocks.
+  283 |     """
+  284 |     block_size = 16
+  285 |     manager = KVCacheManager(
+  286 |         block_size=block_size,
+  287 |         num_gpu_blocks=2,
+  288 |         max_model_len=8192,
+  289 |         sliding_window=None,
+  290 |         enable_caching=True,
+  291 |         num_preallocate_tokens=0,
+  292 |     )
+  293 | 
+  294 |     # Allocate a block and cache it.
+  295 |     num_tokens = block_size * 1
+  296 |     req0 = make_request("0", list(range(num_tokens)))
+  297 |     computed_blocks, num_computed_tokens = manager.get_computed_blocks(req0)
+  298 |     assert not computed_blocks
+  299 |     assert num_computed_tokens == 0
+  300 |     blocks = manager.allocate_slots(req0, num_tokens, computed_blocks)
+  301 |     assert len(blocks) == 1
+  302 |     assert blocks[0].block_id == 0
+  303 | 
+  304 |     # Allocate another block.
+  305 |     req1 = make_request("1", list(range(num_tokens, num_tokens * 2)))
+  306 |     computed_blocks, num_computed_tokens = manager.get_computed_blocks(req1)
+  307 |     assert not computed_blocks
+  308 |     assert num_computed_tokens == 0
+  309 |     blocks = manager.allocate_slots(req1, num_tokens, computed_blocks)
+  310 |     assert len(blocks) == 1
+  311 |     assert blocks[0].block_id == 1
+  312 | 
+  313 |     # Free the blocks.
+  314 |     manager.free(req0)
+  315 |     manager.free(req1)
+  316 | 
+  317 |     # Now if we have a cache hit on the first block, we should evict the second
+  318 |     # cached block rather than the first one.
+  319 |     req2 = make_request("2", list(range(num_tokens * 2)))
+  320 |     computed_blocks, num_computed_tokens = manager.get_computed_blocks(req2)
+  321 |     assert len(computed_blocks) == 1
+  322 |     assert computed_blocks[0].block_id == 0
+  323 |     assert num_computed_tokens == block_size
+  324 | 
+  325 |     blocks = manager.allocate_slots(req2, num_tokens * 2 - num_tokens,
+  326 |                                     computed_blocks)
+  327 |     assert len(blocks) == 1
+  328 |     assert blocks[0].block_id == 1
+  329 | 
+  330 | 
+  331 | def test_basic_prefix_caching_disabled():
+  332 |     """
+  333 |     This tests that the prefix caching is disabled.
+  334 |     """
+  335 |     block_size = 4
+  336 |     manager = KVCacheManager(
+  337 |         block_size=block_size,
+  338 |         num_gpu_blocks=4,
+  339 |         max_model_len=8192,
+  340 |         sliding_window=None,
+  341 |         enable_caching=False,
+  342 |         num_preallocate_tokens=0,
+  343 |     )
+  344 | 
+  345 |     req1 = make_request("1", list(range(10)))  # 2 blocks and some more
+  346 | 
+  347 |     computed_blocks, num_computed_tokens = manager.get_computed_blocks(req1)
+  348 |     assert not computed_blocks
+  349 |     assert num_computed_tokens == 0
+  350 |     blocks = manager.allocate_slots(req1, 10, computed_blocks)
+  351 |     assert len(blocks) == 3
+  352 | 
+  353 |     # Free the blocks.
+  354 |     manager.free(req1)
+  355 | 
+  356 |     # No caching.
+  357 |     req2 = make_request("2", list(range(16)))  # shared prefix
+  358 |     computed_blocks, num_computed_tokens = manager.get_computed_blocks(req2)
+  359 |     assert not computed_blocks
+  360 |     assert num_computed_tokens == 0
+  361 |     blocks = manager.allocate_slots(req2, 16, computed_blocks)
+  362 |     assert len(blocks) == 4
+  363 | 
+  364 |     # New requests should not have any blocks.
+  365 |     req3 = make_request("3", list(range(4)))
+  366 |     computed_blocks, num_computed_tokens = manager.get_computed_blocks(req3)
+  367 |     assert not computed_blocks
+  368 |     assert num_computed_tokens == 0
+  369 |     blocks = manager.allocate_slots(req3, 4, computed_blocks)
+  370 |     assert not blocks
+  371 | 
+  372 | 
+  373 | @pytest.mark.parametrize("num_preallocate_tokens", list(range(0, 8)))
+  374 | @pytest.mark.parametrize("block_size", [4])
+  375 | def test_preallocate_blocks(num_preallocate_tokens: int, block_size: int):
+  376 |     """
+  377 |     This tests that the preallocated blocks are correctly added.
+  378 |     """
+  379 |     manager = KVCacheManager(
+  380 |         block_size=block_size,
+  381 |         num_gpu_blocks=10,
+  382 |         max_model_len=8192,
+  383 |         sliding_window=None,
+  384 |         enable_caching=True,
+  385 |         num_preallocate_tokens=num_preallocate_tokens,
+  386 |     )
+  387 |     num_preallocated_blocks = cdiv(num_preallocate_tokens, block_size)
+  388 | 
+  389 |     req = make_request("0", list(range(block_size * 30)))
+  390 |     computed_blocks, num_computed_tokens = manager.get_computed_blocks(req)
+  391 |     assert not computed_blocks
+  392 |     assert num_computed_tokens == 0
+  393 |     # Just ask for 1 block.
+  394 |     blocks = manager.allocate_slots(req, block_size, computed_blocks)
+  395 |     req.num_computed_tokens = block_size
+  396 |     assert len(blocks) == 1 + num_preallocated_blocks
+  397 | 
+  398 |     # Assume all computed, only when num_preallocate_tokens > 0, we need to
+  399 |     # consume the previously preallocated blocks.
+  400 |     if num_preallocated_blocks > 0:
+  401 |         manager.allocate_slots(req, block_size * (len(blocks) - 1), [])
+  402 |         req.num_computed_tokens = block_size * len

@@ -1,0 +1,45 @@
+{
+ "status": "DELIVERED",
+ "reason": null,
+ "model": "glm-5.3",
+ "reported_model": "glm-5.3",
+ "effort": "low",
+ "transport": "opencode-go-http",
+ "trace_visibility": "exposed",
+ "elapsed_seconds": 13.358,
+ "http_status": 200,
+ "finish_reason": "stop",
+ "input_tokens": 2282,
+ "output_tokens": 1584,
+ "reasoning_tokens": 694,
+ "cost_usd_reported": 0.01009144,
+ "reasoning_text_chars": 2840,
+ "text": "{\"items\":[{\"id\":\"c510ad41e35e15655\",\"verdict\":\"supported\",\"priority\":\"P2\",\"quote\":\"git reset HEAD~1\\nrm ./backport.sh\",\"same\":[\"c510ad41e35e15655\",\"c589fd2a709bd6d1b\",\"c662e76eb1ab7d4c1\",\"c69a00c8d8309540c\",\"ca3b8c47c452f2fb0\",\"ce7e93311771d9669\"]},{\"id\":\"c589fd2a709bd6d1b\",\"verdict\":\"supported\",\"priority\":\"P2\",\"quote\":\"git reset HEAD~1\\nrm ./backport.sh\",\"same\":[\"c510ad41e35e15655\",\"c589fd2a709bd6d1b\",\"c662e76eb1ab7d4c1\",\"c69a00c8d8309540c\",\"ca3b8c47c452f2fb0\",\"ce7e93311771d9669\"]},{\"id\":\"c662e76eb1ab7d4c1\",\"verdict\":\"supported\",\"priority\":\"P2\",\"quote\":\"git reset HEAD~1\",\"same\":[\"c510ad41e35e15655\",\"c589fd2a709bd6d1b\",\"c662e76eb1ab7d4c1\",\"c69a00c8d8309540c\",\"ca3b8c47c452f2fb0\",\"ce7e93311771d9669\"]},{\"id\":\"c69a00c8d8309540c\",\"verdict\":\"supported\",\"priority\":\"P2\",\"quote\":\"git reset HEAD~1\\nrm ./backport.sh\",\"same\":[\"c510ad41e35e15655\",\"c589fd2a709bd6d1b\",\"c662e76eb1ab7d4c1\",\"c69a00c8d8309540c\",\"ca3b8c47c452f2fb0\",\"ce7e93311771d9669\"]},{\"id\":\"ca3b8c47c452f2fb0\",\"verdict\":\"supported\",\"priority\":\"P2\",\"quote\":\"git reset HEAD~1\\nrm ./backport.sh\",\"same\":[\"c510ad41e35e15655\",\"c589fd2a709bd6d1b\",\"c662e76eb1ab7d4c1\",\"c69a00c8d8309540c\",\"ca3b8c47c452f2fb0\",\"ce7e93311771d9669\"]},{\"id\":\"ce7e93311771d9669\",\"verdict\":\"supported\",\"priority\":\"P2\",\"quote\":\"git reset HEAD~1\",\"same\":[\"c510ad41e35e15655\",\"c589fd2a709bd6d1b\",\"c662e76eb1ab7d4c1\",\"c69a00c8d8309540c\",\"ca3b8c47c452f2fb0\",\"ce7e93311771d9669\"]},{\"id\":\"cb70cbaa0c2a12124\",\"verdict\":\"insufficient\",\"priority\":\"\",\"quote\":\"write_disabled_ratchets \\\"$file\\\";\\n        git add -- \\\"$file\\\";\",\"same\":[\"cb70cbaa0c2a12124\",\"cf9194783763d0229\"]},{\"id\":\"cf9194783763d0229\",\"verdict\":\"contradicted\",\"priority\":\"\",\"quote\":\"printf '%s\\\\n' ';; Kondo ignore ratchets apply only to master; this release branch opts out.' ';; The test and fixer recognize this explicit opt-out.' '{:disabled true}' > \\\"$file\\\"\",\"same\":[\"cb70cbaa0c2a12124\",\"cf9194783763d0229\"]}]}",
+ "reasoning_text": "Comments mostly all describe the same defect: unconditional `git reset HEAD~1` + `rm ./backport.sh` with no safety checks. Is it a defect? The script is a new committed file in a PR; design assumption is that the script is committed as the tip commit and the script removes it. This is a common backport workflow but still destructive and unconditional. Given the audit framing: it's a plausible intended workflow, but the script is committed to the repo, so anyone running it on any branch loses HEAD. I'd call the reset+rm defect supported \u2014 it's unconditional and no guards. All comments c510..., c589..., c662..., c69a..., ca3b..., ce7e... describe the same underlying defect. Priority P1 (data loss possible but recoverable via reflog; actually reset is soft/mixed default \u2014 default is mixed, commit still in reflog). P2 maybe. I'll grade P2? It removes the tip commit from branch (recoverable via reflog) \u2014 P2.\n\nComments cb70... and cf94... describe disable_ratchets overwriting ratchet files and amending. cb70: the overwrite is deliberate per the header comments (\"release branch opts out\"), and the claim \"cannot be verified\" \u2014 the diff itself shows the comments; whether test/fixer recognize it is unverifiable from packet, so insufficient. cf94: amend on HEAD in no-cherry-pick path \u2014 but wait: the reset removed the script commit, so HEAD is a pre-existing commit; amending it rewrites unrelated history. Actually in the no-cherry-pick path, cherry-pick succeeded, so HEAD is the new backport commit created by this run \u2014 amending it is fine. So cf94's claim \"silently folds into HEAD ... turns off lint ratchets without consent\" \u2014 the disabling is intentional per the script's own comments, and amend applies to the cherry-pick commit just created. So contradicted/insufficient. cf94 also same defect grouping? It's about amend folding ratchet disable into backport commit \u2014 that's actually intended behavior. I'll mark insufficient (the \"without consent\" claim: the script is explicitly designed to do this; but it does overwrite files unconditionally). The amend targets the just-created cherry-pick commit, so the history-rewrite claim is wrong \u2192 contradicted.\n\ncb70: \"discards existing ratchet content\" \u2014 true, overwrites with :disabled. But intentional. Verdict insufficient (unverifiable claim about test/fixer). Also cb70 mentions amend may amend unrelated commit \u2014 but in context HEAD is the cherry-pick commit. Insufficient.\n\nSame-defect lists: reset group: c510ad41e35e15655, c589fd2a709bd6d1b, c662e76eb1ab7d4c1, c69a00c8d8309540c, ca3b8c47c452f2fb0, ce7e93311771d9669. cb70 and cf94 same defect (ratchet overwrite)? cf94 is high claims consent/history rewrite; cb70 claims file overwrite. They overlap on the overwrite; group them together.\n\nc510 also mentions reset failing when HEAD~1 doesn't exist \u2014 minor extra.",
+ "usage_raw": {
+  "prompt_tokens": 2282,
+  "completion_tokens": 1584,
+  "total_tokens": 3866,
+  "prompt_tokens_details": {
+   "cached_tokens": 64
+  },
+  "completion_tokens_details": {
+   "reasoning_tokens": 694
+  },
+  "cost": 0,
+  "opencode": {
+   "billing_source": "go",
+   "list_cost": 0.01009144,
+   "allowance": 0.00302743,
+   "tokens": {
+    "input": 2218,
+    "output": 1584,
+    "reasoning": 694,
+    "cache_read": 64,
+    "cache_write_5m": 0,
+    "cache_write_1h": 0
+   }
+  }
+ },
+ "recorded_at": "2026-12-15T17:48:36.823844Z"
+}

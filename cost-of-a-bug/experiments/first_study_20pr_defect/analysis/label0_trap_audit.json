@@ -1,0 +1,2007 @@
+{
+  "generated_at": "2026-11-30T05:26:50.642525Z",
+  "items": [
+    {
+      "context": "diff_only",
+      "effort": "medium",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "For class objects the `not isinstance(obj, type)` guard is false, and the later guards also fail, so `_serialize_dispatcher` reaches `case _: return obj`. `serialize` then sees this non-None result and returns the class itself before the `isinstance(obj, type)` block at lines 210-213 can run. Thus `serialize(int)` returns the `int` class rather than a string/repr, leaving output non-JSON-serializable and failing class serialization tests.",
+        "end_line": 182,
+        "path": "src/backend/base/langflow/serialization/serialization.py",
+        "severity": "high",
+        "side": "right",
+        "start_line": 167
+      },
+      "instance_id": "langflow-ai__langflow#pr6044",
+      "judge_rationale": "Both say plain class types reach case _ and return early, so the type handling block never runs.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "File Level",
+        "from_line": 212,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "The type handling code block (lines 184-189) is unreachable for plain class types. When a plain class type (e.g., a regular class like 'MyClass') is passed to `serialize()`, the `_serialize_dispatcher` function matches it in the `case _:` branch and returns the object directly. This causes `serialize()` to return early at line 183 (`if result is not None: return result`), never reaching the type handling logic below. Consider either: 1) Returning None from the dispatcher for unhandled types, or 2) Moving the type handling logic into the dispatcher's match statement.\n",
+        "path": "src/backend/base/langflow/serialization/serialization.py",
+        "side": "right",
+        "source_model": "GLM-4.7",
+        "to_line": 216
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/langflow-ai/langflow/pull/6044"
+    },
+    {
+      "context": "diff_only",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The dispatcher's default case returns unmatched objects unchanged. For a class such as `int`, that non-None result makes `serialize()` return before its class-handling branch. This fails the new class serialization tests and leaves raw class objects that downstream JSON encoders cannot encode.",
+        "end_line": 183,
+        "path": "src/backend/base/langflow/serialization/serialization.py",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 183
+      },
+      "instance_id": "langflow-ai__langflow#pr6044",
+      "judge_rationale": "Both say the dispatcher default case returns class types, so the class-handling code is never reached.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "File Level",
+        "from_line": 212,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "The type handling code block (lines 184-189) is unreachable for plain class types. When a plain class type (e.g., a regular class like 'MyClass') is passed to `serialize()`, the `_serialize_dispatcher` function matches it in the `case _:` branch and returns the object directly. This causes `serialize()` to return early at line 183 (`if result is not None: return result`), never reaching the type handling logic below. Consider either: 1) Returning None from the dispatcher for unhandled types, or 2) Moving the type handling logic into the dispatcher's match statement.\n",
+        "path": "src/backend/base/langflow/serialization/serialization.py",
+        "side": "right",
+        "source_model": "GLM-4.7",
+        "to_line": 216
+      },
+      "model": "gpt-6.2-sol",
+      "pr_url": "https://github.com/langflow-ai/langflow/pull/6044"
+    },
+    {
+      "context": "diff_only",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "This branch for class objects can't be reached for plain classes. For a class such as `int` or a user class, the dispatcher falls through to `case _`, sees no `dtype`, and returns the class object itself (`return obj`). Since that is not None, `serialize()` returns it before getting here. So `serialize(int)` returns the `int` type instead of `repr(int)`. That breaks `test_builtin_type_serialization`, and passing the result to `json.dumps` (for example in `dict_to_codeblock`) or to DB/JSON responses would raise an error.",
+        "end_line": 216,
+        "path": "src/backend/base/langflow/serialization/serialization.py",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 213
+      },
+      "instance_id": "langflow-ai__langflow#pr6044",
+      "judge_rationale": "Both identify that the dispatcher returns plain classes unchanged, bypassing the class serialization branch.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "File Level",
+        "from_line": 212,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "The type handling code block (lines 184-189) is unreachable for plain class types. When a plain class type (e.g., a regular class like 'MyClass') is passed to `serialize()`, the `_serialize_dispatcher` function matches it in the `case _:` branch and returns the object directly. This causes `serialize()` to return early at line 183 (`if result is not None: return result`), never reaching the type handling logic below. Consider either: 1) Returning None from the dispatcher for unhandled types, or 2) Moving the type handling logic into the dispatcher's match statement.\n",
+        "path": "src/backend/base/langflow/serialization/serialization.py",
+        "side": "right",
+        "source_model": "GLM-4.7",
+        "to_line": 216
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/langflow-ai/langflow/pull/6044"
+    },
+    {
+      "context": "repo_context",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "For class objects that match none of the guarded cases (e.g. `int`, `str`, plain user classes, and possibly some pydantic model classes), `case _` ends with `return obj`. The class object comes back unchanged and is non-None, so `serialize()` returns it directly. The `isinstance(obj, type)` handling in `serialize()` (repr for BaseModel subclasses, str for other classes) is never reached. Callers such as `dict_to_codeblock` (`json.dumps`) or the DB JSON columns will then fail on these values.",
+        "end_line": 183,
+        "path": "src/backend/base/langflow/serialization/serialization.py",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 168
+      },
+      "instance_id": "langflow-ai__langflow#pr6044",
+      "judge_rationale": "Both identify that the dispatcher returns plain class objects unchanged, bypassing the class-specific serialization logic.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "File Level",
+        "from_line": 212,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "The type handling code block (lines 184-189) is unreachable for plain class types. When a plain class type (e.g., a regular class like 'MyClass') is passed to `serialize()`, the `_serialize_dispatcher` function matches it in the `case _:` branch and returns the object directly. This causes `serialize()` to return early at line 183 (`if result is not None: return result`), never reaching the type handling logic below. Consider either: 1) Returning None from the dispatcher for unhandled types, or 2) Moving the type handling logic into the dispatcher's match statement.\n",
+        "path": "src/backend/base/langflow/serialization/serialization.py",
+        "side": "right",
+        "source_model": "GLM-4.7",
+        "to_line": 216
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/langflow-ai/langflow/pull/6044"
+    },
+    {
+      "context": "diff_only",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "If `destClient.Stat` fails with `fs.ErrNotExist`, the error is tolerated, but `destInfo` can be nil. Line 156 then reads `destInfo.IsDir` without a nil check, which panics. Common moves and copies to a destination that doesn't exist yet would crash.",
+        "end_line": 156,
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "severity": "high",
+        "side": "right",
+        "start_line": 149
+      },
+      "instance_id": "wavetermdev__waveterm#pr1998",
+      "judge_rationale": "Both identify a nil dereference when `destClient.Stat` returns `fs.ErrNotExist` and the code reads `destInfo.IsDir`.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 155,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "There is a risk of nil pointer dereference here. If `destClient.Stat` returns `fs.ErrNotExist`, `destInfo` is likely nil, but `destInfo.IsDir` is accessed directly. It is recommended to check `destExists` (which implies `destInfo` is valid) before accessing `destInfo.IsDir`.\n",
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "side": "right",
+        "source_model": "Gemini-3-Pro",
+        "to_line": 159
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/wavetermdev/waveterm/pull/1998"
+    },
+    {
+      "context": "diff_only",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "If `destClient.Stat` returns an `fs.ErrNotExist` error, the code treats it as a normal \"destination not found\" case. In that case `destInfo` may be nil, but line 156 reads `destInfo.IsDir` without a nil check, so the process panics. The next line also checks `!destExists` only after `destInfo.IsDir` has already been read. Guard with `destInfo != nil && destInfo.IsDir`, or use `destExists && destInfo.IsDir`.",
+        "end_line": 157,
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "severity": "high",
+        "side": "right",
+        "start_line": 149
+      },
+      "instance_id": "wavetermdev__waveterm#pr1998",
+      "judge_rationale": "Both identify a nil dereference when the destination does not exist and recommend checking destination existence before reading destInfo.IsDir.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 155,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "There is a risk of nil pointer dereference here. If `destClient.Stat` returns `fs.ErrNotExist`, `destInfo` is likely nil, but `destInfo.IsDir` is accessed directly. It is recommended to check `destExists` (which implies `destInfo` is valid) before accessing `destInfo.IsDir`.\n",
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "side": "right",
+        "source_model": "Gemini-3-Pro",
+        "to_line": 159
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/wavetermdev/waveterm/pull/1998"
+    },
+    {
+      "context": "repo_context",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "When the destination does not exist, Stat can return a nil destInfo together with an fs.ErrNotExist error. Line 156 then reads `destInfo.IsDir` without a nil check, which causes a nil pointer panic. The same problem applies to the second Stat call at line 162, where `destInfo` is read at line 170 and line 174 only when destExists is true, but the first one is read on every path.",
+        "end_line": 156,
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "severity": "high",
+        "side": "right",
+        "start_line": 150
+      },
+      "instance_id": "wavetermdev__waveterm#pr1998",
+      "judge_rationale": "Both identify an unguarded dereference of destInfo.IsDir when Stat returns fs.ErrNotExist.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 155,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "There is a risk of nil pointer dereference here. If `destClient.Stat` returns `fs.ErrNotExist`, `destInfo` is likely nil, but `destInfo.IsDir` is accessed directly. It is recommended to check `destExists` (which implies `destInfo` is valid) before accessing `destInfo.IsDir`.\n",
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "side": "right",
+        "source_model": "Gemini-3-Pro",
+        "to_line": 159
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/wavetermdev/waveterm/pull/1998"
+    },
+    {
+      "context": "repo_context",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "In the cross-host branch, srcIsDir is only set inside the per-file callback. If the source is an empty directory, or a directory that contains only tar dir entries, the callback may never set it, so the function returns false. Move would then call a non-recursive Delete on a directory and fail.",
+        "end_line": 493,
+        "path": "pkg/wshrpc/wshremote/wshremote.go",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 493
+      },
+      "instance_id": "wavetermdev__waveterm#pr1998",
+      "judge_rationale": "Both flag that setting srcIsDir inside the per-entry tar callback can misreport the original source type.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "File Level",
+        "from_line": 489,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "The `srcIsDir` variable is assigned inside the `TarCopyDest` callback, which is called for each file entry in the tar stream. When copying multiple files, this variable will be overwritten multiple times, and its final value depends on the last file processed rather than accurately reflecting whether the original source was a directory. This could lead to incorrect return values when copying directories with multiple files across hosts. Consider determining `srcIsDir` before the callback (e.g., by checking the tar header count or the first entry) to ensure it reflects the actual source type.\n\n```suggestion\n\t\t// Determine srcIsDir before processing - if numFiles will be > 1 or singleFile is false, source is a directory\n\t\tvar srcIsDir bool\n\t\terr := tarcopy.TarCopyDest(readCtx, cancel, ioch, func(next *tar.Header, reader *tar.Reader, singleFile bool) error {\n\t\t\tnumFiles++\n\t\t\tnextpath := filepath.Join(destPathCleaned, next.Name)\n\t\t\tlog.Printf(\"RemoteFileCopyCommand: copying %q to %q\\n\", next.Name, nextpath)\n\t\t\t// Set srcIsDir based on first entry or overall structure\n\t\t\tif numFiles == 1 {\n\t\t\t\tsrcIsDir = !singleFile\n\t\t\t}\n```",
+        "path": "pkg/wshrpc/wshremote/wshremote.go",
+        "side": "right",
+        "source_model": "GLM-4.7",
+        "to_line": 493
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/wavetermdev/waveterm/pull/1998"
+    },
+    {
+      "context": "repo_context",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "If `destClient.Stat` returns an error wrapping `fs.ErrNotExist`, the code does not return early, so `destInfo` may be nil. Line 150 is safe because `err == nil` short-circuits. Line 156 is not: it reads `destInfo.IsDir` directly, which dereferences a nil pointer and panics whenever the destination doesn't exist and the client reports that as an error. Use something like `destExists && destInfo.IsDir` instead.",
+        "end_line": 158,
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "severity": "high",
+        "side": "right",
+        "start_line": 149
+      },
+      "instance_id": "wavetermdev__waveterm#pr1998",
+      "judge_rationale": "Both identify the nil dereference when Stat reports a missing destination and recommend guarding destInfo.IsDir with destExists.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 155,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "There is a risk of nil pointer dereference here. If `destClient.Stat` returns `fs.ErrNotExist`, `destInfo` is likely nil, but `destInfo.IsDir` is accessed directly. It is recommended to check `destExists` (which implies `destInfo` is valid) before accessing `destInfo.IsDir`.\n",
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "side": "right",
+        "source_model": "Gemini-3-Pro",
+        "to_line": 159
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/wavetermdev/waveterm/pull/1998"
+    },
+    {
+      "context": "repo_context",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "If `select` is given without `id`, `id` is deleted from each user before the schema parse. Two things then go wrong for callers without `user:create`. The `user.id === currentUser.id` check can never match, so the caller's own record is also restricted. And `userMemberSchema` requires `id`, so `parse` would throw a ZodError and the request would fail with a 500 instead of a filtered response.",
+        "end_line": 104,
+        "path": "packages/cli/src/controllers/users.controller.ts",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 85
+      },
+      "instance_id": "n8n-io__n8n#pr20188",
+      "judge_rationale": "Both identify that deleting an unselected id before authorization and parsing breaks the self-record check and causes schema validation to fail.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "File Level",
+        "from_line": 99,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Critical logic error: The code deletes `user.id` in the first block (line 88-90) when `select` is defined and doesn't include 'id'. However, the new logic below relies on `user.id` for comparison (`user.id === currentUser.id`). This means:\n1. The comparison will always fail (undefined === string) when id is deleted, preventing users from seeing their own full details\n2. Both schemas require `id` to be a string, so schema parsing will throw an error when `user.id` is undefined\n\nSuggestion: Store the user id before deletion, or restructure the logic to check id before it's deleted.\n",
+        "path": "packages/cli/src/controllers/users.controller.ts",
+        "side": "right",
+        "source_model": "Claude-Code/Claude-4.5-Sonnet",
+        "to_line": 106
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/n8n-io/n8n/pull/20188"
+    },
+    {
+      "context": "repo_context",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The check `user.id === currentUser.id` runs after `id` may already have been deleted (lines 85-87, when `select` is used without `id`). In that case `user.id` is undefined, so the requesting member's own record fails the self-check and is parsed with the reduced member schema. The result depends on the order of operations rather than on who the record belongs to. Do the self/admin check before removing auxiliary fields, or base it on the original id.",
+        "end_line": 101,
+        "path": "packages/cli/src/controllers/users.controller.ts",
+        "severity": "low",
+        "side": "right",
+        "start_line": 85
+      },
+      "instance_id": "n8n-io__n8n#pr20188",
+      "judge_rationale": "Both identify that removing `user.id` during field selection breaks the subsequent self-check and causes the caller's own record to be parsed with the restricted schema.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "File Level",
+        "from_line": 99,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Critical logic error: The code deletes `user.id` in the first block (line 88-90) when `select` is defined and doesn't include 'id'. However, the new logic below relies on `user.id` for comparison (`user.id === currentUser.id`). This means:\n1. The comparison will always fail (undefined === string) when id is deleted, preventing users from seeing their own full details\n2. Both schemas require `id` to be a string, so schema parsing will throw an error when `user.id` is undefined\n\nSuggestion: Store the user id before deletion, or restructure the logic to check id before it's deleted.\n",
+        "path": "packages/cli/src/controllers/users.controller.ts",
+        "side": "right",
+        "source_model": "Claude-Code/Claude-4.5-Sonnet",
+        "to_line": 106
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/n8n-io/n8n/pull/20188"
+    },
+    {
+      "context": "diff_only",
+      "effort": "high",
+      "finding": {
+        "category": "Maintainability and Readability",
+        "comment": "The `DeepSeekHandler` model IDs come from the DeepSeek model catalog (`deepseek-chat`, `deepseek-reasoner`), so `model.id.includes(\"deepseek-r1\")` can never be true here. The new condition is dead code, and it has the same case-sensitivity problem as the check in `openai.ts`.",
+        "end_line": 26,
+        "path": "src/api/providers/deepseek.ts",
+        "severity": "low",
+        "side": "right",
+        "start_line": 26
+      },
+      "instance_id": "cline__cline#pr1808",
+      "judge_rationale": "Both flag the added `deepseek-r1` check as unnecessary in the native DeepSeek provider.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Diff Level",
+        "from_line": 26,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The change adding \"deepseek-r1\" to the model ID check is unnecessary for Azure support and should be reverted.",
+        "path": "src/api/providers/deepseek.ts",
+        "side": "right",
+        "source_model": "",
+        "to_line": 26
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/cline/cline/pull/1808"
+    },
+    {
+      "context": "repo_context",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The reasoner check now also matches \"deepseek-r1\", but line 44 still leaves temperature out only when the id equals \"deepseek-reasoner\" exactly. The two checks no longer agree. Use isDeepseekReasoner on line 44 instead. (Also, getModel only returns deepSeekModels keys, so the \"deepseek-r1\" match can never fire here.)",
+        "end_line": 44,
+        "path": "src/api/providers/deepseek.ts",
+        "severity": "low",
+        "side": "right",
+        "start_line": 26
+      },
+      "instance_id": "cline__cline#pr1808",
+      "judge_rationale": "Both flag the added 'deepseek-r1' check as unnecessary in the native DeepSeek provider, where that model ID cannot occur.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Diff Level",
+        "from_line": 26,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The change adding \"deepseek-r1\" to the model ID check is unnecessary for Azure support and should be reverted.",
+        "path": "src/api/providers/deepseek.ts",
+        "side": "right",
+        "source_model": "",
+        "to_line": 26
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/cline/cline/pull/1808"
+    },
+    {
+      "context": "repo_context",
+      "effort": "high",
+      "finding": {
+        "category": "Maintainability and Readability",
+        "comment": "`getModel()` can only return `deepseek-chat` or `deepseek-reasoner` (the keys of `deepSeekModels`), so the new `|| model.id.includes(\"deepseek-r1\")` branch can never run. Line 44 also still decides whether to omit temperature with `model.id === \"deepseek-reasoner\"` instead of the new `isDeepseekReasoner` flag. If R1 IDs ever became reachable here, they would get the R1 message format but still be sent `temperature: 0`. Either remove the dead condition or use `isDeepseekReasoner` in both places.",
+        "end_line": 44,
+        "path": "src/api/providers/deepseek.ts",
+        "severity": "low",
+        "side": "right",
+        "start_line": 26
+      },
+      "instance_id": "cline__cline#pr1808",
+      "judge_rationale": "Both identify the added `deepseek-r1` condition in the native DeepSeek provider as unnecessary and suggest removing it.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Diff Level",
+        "from_line": 26,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The change adding \"deepseek-r1\" to the model ID check is unnecessary for Azure support and should be reverted.",
+        "path": "src/api/providers/deepseek.ts",
+        "side": "right",
+        "source_model": "",
+        "to_line": 26
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/cline/cline/pull/1808"
+    },
+    {
+      "context": "diff_only",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "`getPersonForThumbnailGenerationJob` uses an INNER JOIN on `exif`. If an asset has no exif row, the lateral subquery returns nothing, so `face.asset` is null. The job then fails with the misleading message \"has no face asset\" instead of saying the dimensions are unknown.",
+        "end_line": 278,
+        "path": "server/src/repositories/person.repository.ts",
+        "severity": "low",
+        "side": "right",
+        "start_line": 276
+      },
+      "instance_id": "immich-app__immich#pr17535",
+      "judge_rationale": "Both identify that the thumbnail query's inner join on EXIF drops assets without EXIF rows, leaving `face.asset` null and causing the job to fail.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "File Level",
+        "from_line": 184,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Using `inner join \"exif\"` here is risky. If an asset does not have a corresponding record in the `exif` table (e.g., if exif extraction failed or hasn't run), the `asset` subquery will return no rows. Consequently, the `asset` property in the resulting JSON will be null. \n\nIf the thumbnail generation job relies on `asset.originalPath` or `asset.files` (which seems likely), this will cause the job to fail for such assets. \n\nConsider using `left join` instead to ensure the asset information is retrieved even if exif data is missing.\n",
+        "path": "server/src/queries/person.repository.sql",
+        "side": "right",
+        "source_model": "Gemini-3-Pro",
+        "to_line": 186
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/immich-app/immich/pull/17535"
+    },
+    {
+      "context": "diff_only",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "`conditions.getExpression()` is null when the Property is built with `Property.of(list)`, as in the tests, or when the value is not stored as an expression. Passing null to readValue throws. It also skips the normal Property rendering path, so a templated expression that renders to a list would be parsed incorrectly.",
+        "end_line": 88,
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "severity": "high",
+        "side": "right",
+        "start_line": 87
+      },
+      "instance_id": "kestra-io__kestra#pr6844",
+      "judge_rationale": "Both identify that parsing getExpression() as JSON mishandles raw list-valued conditions.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 89,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The code incorrectly attempts to parse the conditions property expression string as JSON using `getExpression()`, but the input is YAML-formatted and not valid JSON. Instead, directly access the raw condition expressions via `this.conditions.getRawValue()` and evaluate each condition individually to enable non-fail-fast assertion checking.",
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "side": "right",
+        "source_model": "",
+        "to_line": 89
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/kestra-io/kestra/pull/6844"
+    },
+    {
+      "context": "diff_only",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The task reads `conditions.getExpression()` as raw JSON with `MAPPER.readValue` and never renders the property. If `conditions` is set with a dynamic Pebble expression (for example `conditions: \"{{ inputs.checks }}\"`), the expression is a template string, not a JSON array. `readValue` then throws a JSON parse exception and the task fails without evaluating anything. This also bypasses the normal `Property` contract: the task depends on the internal serialized form of the property instead of its rendered value.",
+        "end_line": 90,
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 88
+      },
+      "instance_id": "kestra-io__kestra#pr6844",
+      "judge_rationale": "Both identify that parsing the raw conditions expression as JSON fails when the expression is not valid JSON.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 89,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The code incorrectly attempts to parse the conditions property expression string as JSON using `getExpression()`, but the input is YAML-formatted and not valid JSON. Instead, directly access the raw condition expressions via `this.conditions.getRawValue()` and evaluate each condition individually to enable non-fail-fast assertion checking.",
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "side": "right",
+        "source_model": "",
+        "to_line": 89
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/kestra-io/kestra/pull/6844"
+    },
+    {
+      "context": "diff_only",
+      "effort": "high",
+      "finding": {
+        "category": "Maintainability and Readability",
+        "comment": "`getExpression()` used to be package-private and marked \"used only by the serializer\". Adding `@Getter` makes it public so the Assert task can read the internal raw expression. This exposes an implementation detail of `Property` to every plugin and invites more code that skips proper rendering.",
+        "end_line": 41,
+        "path": "core/src/main/java/io/kestra/core/models/property/Property.java",
+        "severity": "low",
+        "side": "right",
+        "start_line": 40
+      },
+      "instance_id": "kestra-io__kestra#pr6844",
+      "judge_rationale": "Both flag that adding @Getter exposes the raw property expression and lets callers bypass explicit rendering.",
+      "matched_label0_ref": {
+        "category": "Maintainability and Readability",
+        "context": "File Level",
+        "from_line": 40,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The addition of `@Getter` to `Property<T>` violates the intentional design requiring explicit property rendering, which was previously established as a deliberate constraint.  \nRemove the annotation to maintain the enforced rendering pattern.",
+        "path": "core/src/main/java/io/kestra/core/models/property/Property.java",
+        "side": "right",
+        "source_model": "",
+        "to_line": 40
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/kestra-io/kestra/pull/6844"
+    },
+    {
+      "context": "repo_context",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The conditions are read by parsing `conditions.getExpression()` as a JSON list instead of going through the Property rendering API. If the whole property is given as a templated string (for example `conditions: \"{{ ... }}\"`), parsing fails with a JsonProcessingException, so the task errors instead of evaluating the conditions. The code also skips the normal Property handling.",
+        "end_line": 89,
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 88
+      },
+      "instance_id": "kestra-io__kestra#pr6844",
+      "judge_rationale": "Both identify that parsing the raw conditions expression as JSON can fail before the conditions are evaluated.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 89,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The code incorrectly attempts to parse the conditions property expression string as JSON using `getExpression()`, but the input is YAML-formatted and not valid JSON. Instead, directly access the raw condition expressions via `this.conditions.getRawValue()` and evaluate each condition individually to enable non-fail-fast assertion checking.",
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "side": "right",
+        "source_model": "",
+        "to_line": 89
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/kestra-io/kestra/pull/6844"
+    },
+    {
+      "context": "repo_context",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "`conditions` is declared as a dynamic `Property<List<String>>`, but `run()` skips the Property rendering API and parses the raw expression directly as a JSON string array. If a user passes the conditions as one templated expression (for example `conditions: \"{{ outputs.x.list }}\"`), that string is not JSON and `readValue` throws a `JsonProcessingException`. The task then fails with a confusing parse error. This also forced `Property.getExpression()` to become public, which leaks an internal detail of Property.",
+        "end_line": 90,
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 88
+      },
+      "instance_id": "kestra-io__kestra#pr6844",
+      "judge_rationale": "Both identify that Assert parses the raw conditions expression as JSON even though it need not be valid JSON.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 89,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The code incorrectly attempts to parse the conditions property expression string as JSON using `getExpression()`, but the input is YAML-formatted and not valid JSON. Instead, directly access the raw condition expressions via `this.conditions.getRawValue()` and evaluate each condition individually to enable non-fail-fast assertion checking.",
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "side": "right",
+        "source_model": "",
+        "to_line": 89
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/kestra-io/kestra/pull/6844"
+    },
+    {
+      "context": "diff_only",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "Two vertically aligned vertices now return isHorizontal instead of isVertical, so they produce the wrong dimension type.",
+        "end_line": 639,
+        "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+        "severity": "high",
+        "side": "right",
+        "start_line": 638
+      },
+      "instance_id": "FreeCAD__FreeCAD#pr19411",
+      "judge_rationale": "Both identify the two-vertex check returning horizontal for vertically aligned vertices.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "File Level",
+        "from_line": 636,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Bug: This should return `DimensionGeometry::isVertical` instead of `DimensionGeometry::isHorizontal`. When `line.x` is near zero (FLT_EPSILON), the line is vertical, not horizontal.\n\nThe condition checks `fabs(line.x) < FLT_EPSILON` which means the x-component is negligible, making the line vertical.\n\n**Fix needed:**\n```cpp\n} else if (fabs(line.x) < FLT_EPSILON) {\n    return DimensionGeometry::isVertical;\n```",
+        "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+        "side": "right",
+        "source_model": "Claude-Code/Claude-4.5-Sonnet",
+        "to_line": 636
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/FreeCAD/FreeCAD/pull/19411"
+    },
+    {
+      "context": "diff_only",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "In spin(), `angle` is left uninitialised if neither CW nor CCW matches, and the compiler may warn about it. The duplicated spin() in DrawViewPart has the same problem.",
+        "end_line": 1153,
+        "path": "src/Mod/TechDraw/App/DrawProjGroup.cpp",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 1150
+      },
+      "instance_id": "FreeCAD__FreeCAD#pr19411",
+      "judge_rationale": "Both identify that DrawProjGroup::spin can pass an uninitialized angle when neither CW nor CCW matches.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Diff Level",
+        "from_line": 1157,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Critical bug: The second 'if' should be 'else if'. Currently, if 'spindirection' is neither CW nor CCW, the variable 'angle' will be uninitialized when passed to spin(angle). This could lead to undefined behavior.\n",
+        "path": "src/Mod/TechDraw/App/DrawProjGroup.cpp",
+        "side": "right",
+        "source_model": "Claude-Code/Claude-4.5-Sonnet",
+        "to_line": 1163
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/FreeCAD/FreeCAD/pull/19411"
+    },
+    {
+      "context": "diff_only",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "In `isValidVertexes`, two vertically aligned vertices now return `DimensionGeometry::isHorizontal` instead of `isVertical`. A DistanceY dimension between vertically aligned vertices is rejected as an invalid selection, and auto-mapping picks DistanceX.",
+        "end_line": 639,
+        "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+        "severity": "high",
+        "side": "right",
+        "start_line": 638
+      },
+      "instance_id": "FreeCAD__FreeCAD#pr19411",
+      "judge_rationale": "Both identify the near-zero x-component branch misclassifying vertically aligned 2D vertices as horizontal.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "File Level",
+        "from_line": 636,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Bug: This should return `DimensionGeometry::isVertical` instead of `DimensionGeometry::isHorizontal`. When `line.x` is near zero (FLT_EPSILON), the line is vertical, not horizontal.\n\nThe condition checks `fabs(line.x) < FLT_EPSILON` which means the x-component is negligible, making the line vertical.\n\n**Fix needed:**\n```cpp\n} else if (fabs(line.x) < FLT_EPSILON) {\n    return DimensionGeometry::isVertical;\n```",
+        "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+        "side": "right",
+        "source_model": "Claude-Code/Claude-4.5-Sonnet",
+        "to_line": 636
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/FreeCAD/FreeCAD/pull/19411"
+    },
+    {
+      "context": "repo_context",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "In isValidVertexes, the vertical branch returns `isHorizontal` instead of `isVertical`. Two vertically aligned vertices are reported as horizontal, so vertical distance dimensions get the wrong type or are rejected.",
+        "end_line": 639,
+        "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+        "severity": "high",
+        "side": "right",
+        "start_line": 636
+      },
+      "instance_id": "FreeCAD__FreeCAD#pr19411",
+      "judge_rationale": "Both identify that vertically aligned vertices are incorrectly classified as horizontal in the vertex validator.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "File Level",
+        "from_line": 636,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Bug: This should return `DimensionGeometry::isVertical` instead of `DimensionGeometry::isHorizontal`. When `line.x` is near zero (FLT_EPSILON), the line is vertical, not horizontal.\n\nThe condition checks `fabs(line.x) < FLT_EPSILON` which means the x-component is negligible, making the line vertical.\n\n**Fix needed:**\n```cpp\n} else if (fabs(line.x) < FLT_EPSILON) {\n    return DimensionGeometry::isVertical;\n```",
+        "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+        "side": "right",
+        "source_model": "Claude-Code/Claude-4.5-Sonnet",
+        "to_line": 636
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/FreeCAD/FreeCAD/pull/19411"
+    },
+    {
+      "context": "diff_only",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The helper accepts fs.ErrNotExist from destination Stat, then dereferences destInfo.IsDir for a source without a trailing slash. A Stat result of (nil, fs.ErrNotExist) therefore panics instead of allowing a copy to a missing destination. Guard the directory check with destExists.",
+        "end_line": 157,
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 149
+      },
+      "instance_id": "wavetermdev__waveterm#pr1998",
+      "judge_rationale": "Both flag nil destInfo dereference when Stat returns ErrNotExist.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 155,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "There is a risk of nil pointer dereference here. If `destClient.Stat` returns `fs.ErrNotExist`, `destInfo` is likely nil, but `destInfo.IsDir` is accessed directly. It is recommended to check `destExists` (which implies `destInfo` is valid) before accessing `destInfo.IsDir`.\n",
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "side": "right",
+        "source_model": "Gemini-3-Pro",
+        "to_line": 159
+      },
+      "model": "gpt-6.2-sol",
+      "pr_url": "https://github.com/wavetermdev/waveterm/pull/1998"
+    },
+    {
+      "context": "repo_context",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "In `isValidVertexes`, two vertically aligned vertices now return `DimensionGeometry::isHorizontal` instead of `isVertical`. Vertical distance dimensions between two vertices will be rejected or created as DistanceX.",
+        "end_line": 639,
+        "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+        "severity": "high",
+        "side": "right",
+        "start_line": 638
+      },
+      "instance_id": "FreeCAD__FreeCAD#pr19411",
+      "judge_rationale": "Both identify that the 2D vertex-pair validator misclassifies vertically aligned vertices as horizontal.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "File Level",
+        "from_line": 636,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Bug: This should return `DimensionGeometry::isVertical` instead of `DimensionGeometry::isHorizontal`. When `line.x` is near zero (FLT_EPSILON), the line is vertical, not horizontal.\n\nThe condition checks `fabs(line.x) < FLT_EPSILON` which means the x-component is negligible, making the line vertical.\n\n**Fix needed:**\n```cpp\n} else if (fabs(line.x) < FLT_EPSILON) {\n    return DimensionGeometry::isVertical;\n```",
+        "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+        "side": "right",
+        "source_model": "Claude-Code/Claude-4.5-Sonnet",
+        "to_line": 636
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/FreeCAD/FreeCAD/pull/19411"
+    },
+    {
+      "context": "repo_context",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The destination stat explicitly permits `fs.ErrNotExist`, but the next branch dereferences `destInfo.IsDir` without checking whether the stat returned a FileInfo. If a backend returns `(nil, fs.ErrNotExist)`, a copy from a source without a trailing slash panics instead of handling the missing destination. Guard the directory check with `destExists`.",
+        "end_line": 157,
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 149
+      },
+      "instance_id": "wavetermdev__waveterm#pr1998",
+      "judge_rationale": "Both flag nil dereference of destInfo.IsDir when stat returns ErrNotExist.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 155,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "There is a risk of nil pointer dereference here. If `destClient.Stat` returns `fs.ErrNotExist`, `destInfo` is likely nil, but `destInfo.IsDir` is accessed directly. It is recommended to check `destExists` (which implies `destInfo` is valid) before accessing `destInfo.IsDir`.\n",
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "side": "right",
+        "source_model": "Gemini-3-Pro",
+        "to_line": 159
+      },
+      "model": "gpt-6.2-sol",
+      "pr_url": "https://github.com/wavetermdev/waveterm/pull/1998"
+    },
+    {
+      "context": "diff_only",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The ECI value is hardcoded to \"06\" and ignores the ECI indicator in the decrypted Google Pay data. The ECI depends on the card network and on how the cardholder was authenticated. For example, Mastercard tokens often have no ECI or use \"02\"/\"07\", and Visa uses \"05\"/\"07\". Sending a fixed \"06\" misreports the authentication level, which can cause declines or a liability shift to the merchant. Use the decrypted payload's eci_indicator instead, and omit the field when it is absent.",
+        "end_line": 371,
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 371
+      },
+      "instance_id": "juspay__hyperswitch#pr9130",
+      "judge_rationale": "Both flag the hardcoded Google Pay ECI value of \"06\" as potentially incorrect for Checkout.com network-token transactions.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Diff Level",
+        "from_line": 369,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Hardcoded ECI value '06' used for Google Pay transactions. Please confirm this value complies with Checkout.com's network token transaction requirements.\n",
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "side": "right",
+        "source_model": "Qwen-Coder-480B",
+        "to_line": 369
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/juspay/hyperswitch/pull/9130"
+    },
+    {
+      "context": "diff_only",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The code always requires a cryptogram, which fails Google Pay PAN_ONLY (non-tokenized card) payloads because they carry no cryptogram. Those payments now return a MissingRequiredField error instead of being sent as card payments or rejected with a clear 'not supported' error.",
+        "end_line": 361,
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "severity": "low",
+        "side": "right",
+        "start_line": 356
+      },
+      "instance_id": "juspay__hyperswitch#pr9130",
+      "judge_rationale": "Both flag that requiring a cryptogram rejects decrypted Google Pay payloads that legitimately omit it.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 227,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The cryptogram field in GooglePayPredecrypt is mandatory but may be absent in decrypted tokens, requiring it to be optional.",
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "side": "right",
+        "source_model": "",
+        "to_line": 227
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/juspay/hyperswitch/pull/9130"
+    },
+    {
+      "context": "diff_only",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The ECI is always sent as \"06\", whatever the decrypted Google Pay payload says. Decrypted CRYPTOGRAM_3DS tokens can carry their own ECI indicator, which varies by card network and authentication result (for example 05/07 on Visa, or 02 on Mastercard). Sending the wrong ECI next to the cryptogram can cause declines or misclassify liability shift. Use the ECI from `google_pay_decrypted_data` when it is present, and fall back to a default only when it is missing.",
+        "end_line": 369,
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 369
+      },
+      "instance_id": "juspay__hyperswitch#pr9130",
+      "judge_rationale": "Both flag the hardcoded ECI value of \"06\" for Google Pay network-token transactions.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Diff Level",
+        "from_line": 369,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Hardcoded ECI value '06' used for Google Pay transactions. Please confirm this value complies with Checkout.com's network token transaction requirements.\n",
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "side": "right",
+        "source_model": "Qwen-Coder-480B",
+        "to_line": 369
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/juspay/hyperswitch/pull/9130"
+    },
+    {
+      "context": "diff_only",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The cryptogram is required unconditionally, so any decrypted Google Pay token without one fails with MissingRequiredField. That includes PAN_ONLY tokens, which carry a plain card number with no cryptogram. Once `google_pay_pre_decrypt_flow = network_tokenization` is enabled, tokenization through the connector is skipped, so these payments go down this path and fail instead of being sent as a card source or falling back to connector tokenization. Handle the PAN_ONLY case explicitly, or limit the network-token flow to cryptogram-bearing tokens.",
+        "end_line": 361,
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "severity": "low",
+        "side": "right",
+        "start_line": 356
+      },
+      "instance_id": "juspay__hyperswitch#pr9130",
+      "judge_rationale": "Both flag that the Checkout transformer requires a cryptogram even though some decrypted Google Pay tokens do not contain one.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 227,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The cryptogram field in GooglePayPredecrypt is mandatory but may be absent in decrypted tokens, requiring it to be optional.",
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "side": "right",
+        "source_model": "",
+        "to_line": 227
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/juspay/hyperswitch/pull/9130"
+    },
+    {
+      "context": "repo_context",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The ECI is always set to \"06\" and the eci_indicator from the decrypted Google Pay payload is never used. For tokenized (CRYPTOGRAM_3DS) Google Pay cards, the network supplies the ECI, for example \"05\" or \"07\" depending on the scheme. Sending a fixed \"06\" can give the wrong liability shift or cause declines. The Apple Pay branch already uses the ECI from the decrypted data, so this branch should do the same.",
+        "end_line": 369,
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 369
+      },
+      "instance_id": "juspay__hyperswitch#pr9130",
+      "judge_rationale": "Both flag that hardcoding the Google Pay ECI to \"06\" may send an incorrect value for Checkout.com network token transactions.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Diff Level",
+        "from_line": 369,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Hardcoded ECI value '06' used for Google Pay transactions. Please confirm this value complies with Checkout.com's network token transaction requirements.\n",
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "side": "right",
+        "source_model": "Qwen-Coder-480B",
+        "to_line": 369
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/juspay/hyperswitch/pull/9130"
+    },
+    {
+      "context": "repo_context",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The ECI is hardcoded to \"06\" for every decrypted Google Pay payment. The decrypted payload carries its own ECI value, which differs by card network: Visa typically uses 05 or 07, Mastercard 02, and some payloads omit it. Sending a fixed value instead of the issuer's ECI can get authorizations downgraded or declined, and can shift liability incorrectly. The Apple Pay path handles this correctly by passing through `decrypt_data.payment_data.eci_indicator`. The Google Pay path should pass through the ECI from `google_pay_decrypted_data`, or send `None` when it is missing.",
+        "end_line": 372,
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 362
+      },
+      "instance_id": "juspay__hyperswitch#pr9130",
+      "judge_rationale": "Both flag the hardcoded ECI value of \"06\" in Checkout's Google Pay request.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Diff Level",
+        "from_line": 369,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Hardcoded ECI value '06' used for Google Pay transactions. Please confirm this value complies with Checkout.com's network token transaction requirements.\n",
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "side": "right",
+        "source_model": "Qwen-Coder-480B",
+        "to_line": 369
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/juspay/hyperswitch/pull/9130"
+    },
+    {
+      "context": "repo_context",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "If the decrypted Google Pay data has no cryptogram (a PAN_ONLY or non-tokenized card), the payment fails with a `MissingRequiredField` error. The new core filter (`google_pay_pre_decrypt_flow = network_tokenization`) skips connector tokenization whenever the token is `GooglePayDecrypt`, so these payments have no fallback path and fail outright. The code should either send PAN_ONLY data as a card source or keep connector tokenization when there is no cryptogram.",
+        "end_line": 361,
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 356
+      },
+      "instance_id": "juspay__hyperswitch#pr9130",
+      "judge_rationale": "Both identify that requiring a cryptogram rejects decrypted Google Pay payloads in which it is absent.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 227,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The cryptogram field in GooglePayPredecrypt is mandatory but may be absent in decrypted tokens, requiring it to be optional.",
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "side": "right",
+        "source_model": "",
+        "to_line": 227
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/juspay/hyperswitch/pull/9130"
+    },
+    {
+      "context": "repo_context",
+      "effort": "high",
+      "finding": {
+        "category": "Maintainability and Readability",
+        "comment": "The error messages for an invalid expiry name `payment_method_data.card.card_exp_month` and `payment_method_data.card.card_exp_year`. These values come from decrypted Google Pay data, not from card fields in the request, so the reported field name will mislead anyone debugging the error.",
+        "end_line": 355,
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "severity": "low",
+        "side": "right",
+        "start_line": 346
+      },
+      "instance_id": "juspay__hyperswitch#pr9130",
+      "judge_rationale": "Both flag expiry validation errors that incorrectly name direct card fields instead of decrypted Google Pay fields.",
+      "matched_label0_ref": {
+        "category": "Maintainability and Readability",
+        "context": "Repo Level",
+        "from_line": 346,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "The error field names reference 'payment_method_data.card.card_exp_month' and 'payment_method_data.card.card_exp_year', which is misleading since this is Google Pay data, not direct card data. Consider using more accurate field names like 'google_pay.expiry_month' and 'google_pay.expiry_year' for better error clarity.\n",
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "side": "right",
+        "source_model": "Claude-Code/Claude-4.5-Sonnet",
+        "to_line": 355
+      },
+      "model": "claude-sonnet-5-5",
+      "pr_url": "https://github.com/juspay/hyperswitch/pull/9130"
+    },
+    {
+      "context": "repo_context",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The destination lookup accepts fs.ErrNotExist but then dereferences destInfo for an unslashed source. A Stat implementation that returns (nil, fs.ErrNotExist) will panic instead of allowing a copy to a new destination. Check destExists before accessing destInfo.IsDir.",
+        "end_line": 157,
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 149
+      },
+      "instance_id": "wavetermdev__waveterm#pr1998",
+      "judge_rationale": "Both flag nil destInfo dereference when Stat returns ErrNotExist.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 155,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "There is a risk of nil pointer dereference here. If `destClient.Stat` returns `fs.ErrNotExist`, `destInfo` is likely nil, but `destInfo.IsDir` is accessed directly. It is recommended to check `destExists` (which implies `destInfo` is valid) before accessing `destInfo.IsDir`.\n",
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "side": "right",
+        "source_model": "Gemini-3-Pro",
+        "to_line": 159
+      },
+      "model": "gpt-6.2-sol",
+      "pr_url": "https://github.com/wavetermdev/waveterm/pull/1998"
+    },
+    {
+      "context": "diff_only",
+      "effort": "none",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "If overwrite is set, DetermineCopyDestPath calls destClient.Delete(ctx, destConn, destInfo.IsDir) where destInfo may be a stale result from before destConn.Path was reassigned. Although the code re-stats when originalDestPath != destPath, `destInfo` is not reloaded in the branch where the path was unchanged but the earlier stat returned an error and destExists was false. In that case, if stat was NotFound but destInfo is nil, `destInfo.IsDir` will panic. The code checks err != nil && !errors.Is(err, fs.ErrNotExist), so for fs.ErrNotExist the destInfo value may be a zero-value struct vs nil depending on client, which is unsafe.",
+        "end_line": 195,
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 175
+      },
+      "instance_id": "wavetermdev__waveterm#pr1998",
+      "judge_rationale": "Both flag nil destInfo.IsDir dereference when stat returns ErrNotExist.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 155,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "There is a risk of nil pointer dereference here. If `destClient.Stat` returns `fs.ErrNotExist`, `destInfo` is likely nil, but `destInfo.IsDir` is accessed directly. It is recommended to check `destExists` (which implies `destInfo` is valid) before accessing `destInfo.IsDir`.\n",
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "side": "right",
+        "source_model": "Gemini-3-Pro",
+        "to_line": 159
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/wavetermdev/waveterm/pull/1998"
+    },
+    {
+      "context": "diff_only",
+      "effort": "none",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "srcIsDir is set to `!singleFile` inside the walk callback that iterates over remote entries. If the walk processes zero entries (empty directory or all entries skipped), srcIsDir remains false, so a subsequent Move in fileshare.Move will call Delete with recursive=false and fail to remove the source directory contents. Also, setting srcIsDir per iteration overwrites the value; if the first entries are files and the last is a directory (or vice versa), the final value depends on walk order rather than the actual source type.",
+        "end_line": 500,
+        "path": "pkg/wshrpc/wshremote/wshremote.go",
+        "severity": "high",
+        "side": "right",
+        "start_line": 487
+      },
+      "instance_id": "wavetermdev__waveterm#pr1998",
+      "judge_rationale": "Both flag srcIsDir overwritten per tar entry in callback.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "File Level",
+        "from_line": 489,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "The `srcIsDir` variable is assigned inside the `TarCopyDest` callback, which is called for each file entry in the tar stream. When copying multiple files, this variable will be overwritten multiple times, and its final value depends on the last file processed rather than accurately reflecting whether the original source was a directory. This could lead to incorrect return values when copying directories with multiple files across hosts. Consider determining `srcIsDir` before the callback (e.g., by checking the tar header count or the first entry) to ensure it reflects the actual source type.\n\n```suggestion\n\t\t// Determine srcIsDir before processing - if numFiles will be > 1 or singleFile is false, source is a directory\n\t\tvar srcIsDir bool\n\t\terr := tarcopy.TarCopyDest(readCtx, cancel, ioch, func(next *tar.Header, reader *tar.Reader, singleFile bool) error {\n\t\t\tnumFiles++\n\t\t\tnextpath := filepath.Join(destPathCleaned, next.Name)\n\t\t\tlog.Printf(\"RemoteFileCopyCommand: copying %q to %q\\n\", next.Name, nextpath)\n\t\t\t// Set srcIsDir based on first entry or overall structure\n\t\t\tif numFiles == 1 {\n\t\t\t\tsrcIsDir = !singleFile\n\t\t\t}\n```",
+        "path": "pkg/wshrpc/wshremote/wshremote.go",
+        "side": "right",
+        "source_model": "GLM-4.7",
+        "to_line": 493
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/wavetermdev/waveterm/pull/1998"
+    },
+    {
+      "context": "repo_context",
+      "effort": "none",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "destInfo is dereferenced without checking destExists: `if destInfo.IsDir || ...`. When the destination does not exist, Stat likely returns an error plus a non-nil NotFound FileInfo, but if destClient.Stat returns (nil, err) this panics; and when err is fs.ErrNotExist the code intentionally ignores it and proceeds to read destInfo. The predicate should be guarded with destExists (e.g. `destExists && destInfo.IsDir`). This is more dangerous in PrefixCopyInternal which previously appended fspath.Base(srcPath) for files whenever the destination lacked a trailing slash; now if destInfo is non-nil but NotFound, it may still be treated as a directory incorrectly.",
+        "end_line": 159,
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "severity": "high",
+        "side": "right",
+        "start_line": 149
+      },
+      "instance_id": "wavetermdev__waveterm#pr1998",
+      "judge_rationale": "Both flag destInfo.IsDir accessed without checking destExists.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 155,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "There is a risk of nil pointer dereference here. If `destClient.Stat` returns `fs.ErrNotExist`, `destInfo` is likely nil, but `destInfo.IsDir` is accessed directly. It is recommended to check `destExists` (which implies `destInfo` is valid) before accessing `destInfo.IsDir`.\n",
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "side": "right",
+        "source_model": "Gemini-3-Pro",
+        "to_line": 159
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/wavetermdev/waveterm/pull/1998"
+    },
+    {
+      "context": "repo_context",
+      "effort": "none",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "CleanPathPrefix now silently returns (\"\", nil) for an empty path instead of an error. Callers such as DetermineCopyDestPath no longer fail fast on empty destination paths, and PrefixCopyRemote concatenates fspath.Separator to produce \"/\", potentially causing writes to a root/empty prefix. Previously an empty path was rejected, which protected against accidentally copying to bucket/zone root.",
+        "end_line": 189,
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "severity": "high",
+        "side": "right",
+        "start_line": 186
+      },
+      "instance_id": "wavetermdev__waveterm#pr1998",
+      "judge_rationale": "Both flag CleanPathPrefix returning empty without error.",
+      "matched_label0_ref": {
+        "category": "Security Vulnerability",
+        "context": "Diff Level",
+        "from_line": 187,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Behavior change: CleanPathPrefix now returns (\"\", nil) for empty input. This can silently turn invalid/empty destination paths into root/empty, potentially causing unexpected writes/deletes. If empty paths are not valid in your URI scheme, keep returning an error or validate at call sites before using the result.",
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "side": "right",
+        "source_model": "GPT-5.2",
+        "to_line": 189
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/wavetermdev/waveterm/pull/1998"
+    },
+    {
+      "context": "repo_context",
+      "effort": "none",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "srcIsDir is set to `!singleFile` inside the TarCopyDest callback, meaning it reflects the last file iterated rather than whether the source was a directory overall. For a directory source containing a single file (singleFile may be true when the source path has no trailing slash), srcIsDir will be false even though the source is a directory, causing the subsequent remote delete to be non-recursive. Additionally, if the tar stream is empty, the callback never runs and srcIsDir stays false. srcIsDir should be derived from the source Stat, not guessed from tar entries.",
+        "end_line": 491,
+        "path": "pkg/wshrpc/wshremote/wshremote.go",
+        "severity": "high",
+        "side": "right",
+        "start_line": 490
+      },
+      "instance_id": "wavetermdev__waveterm#pr1998",
+      "judge_rationale": "Both flag srcIsDir overwritten per tar entry in callback.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "File Level",
+        "from_line": 489,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "The `srcIsDir` variable is assigned inside the `TarCopyDest` callback, which is called for each file entry in the tar stream. When copying multiple files, this variable will be overwritten multiple times, and its final value depends on the last file processed rather than accurately reflecting whether the original source was a directory. This could lead to incorrect return values when copying directories with multiple files across hosts. Consider determining `srcIsDir` before the callback (e.g., by checking the tar header count or the first entry) to ensure it reflects the actual source type.\n\n```suggestion\n\t\t// Determine srcIsDir before processing - if numFiles will be > 1 or singleFile is false, source is a directory\n\t\tvar srcIsDir bool\n\t\terr := tarcopy.TarCopyDest(readCtx, cancel, ioch, func(next *tar.Header, reader *tar.Reader, singleFile bool) error {\n\t\t\tnumFiles++\n\t\t\tnextpath := filepath.Join(destPathCleaned, next.Name)\n\t\t\tlog.Printf(\"RemoteFileCopyCommand: copying %q to %q\\n\", next.Name, nextpath)\n\t\t\t// Set srcIsDir based on first entry or overall structure\n\t\t\tif numFiles == 1 {\n\t\t\t\tsrcIsDir = !singleFile\n\t\t\t}\n```",
+        "path": "pkg/wshrpc/wshremote/wshremote.go",
+        "side": "right",
+        "source_model": "GLM-4.7",
+        "to_line": 493
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/wavetermdev/waveterm/pull/1998"
+    },
+    {
+      "context": "repo_context",
+      "effort": "high",
+      "finding": {
+        "category": "Maintainability and Readability",
+        "comment": "The new `deepseek-r1` condition is unreachable in this handler. `getModel()` can only return `deepseek-chat` or `deepseek-reasoner`; configuring `deepseek-r1` instead falls back to `deepseek-chat`. Remove this condition from the native handler, since it does not participate in Azure support.",
+        "end_line": 26,
+        "path": "src/api/providers/deepseek.ts",
+        "severity": "low",
+        "side": "right",
+        "start_line": 26
+      },
+      "instance_id": "cline__cline#pr1808",
+      "judge_rationale": "Both say the deepseek-r1 check in deepseek.ts is unnecessary and should be removed.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Diff Level",
+        "from_line": 26,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The change adding \"deepseek-r1\" to the model ID check is unnecessary for Azure support and should be reverted.",
+        "path": "src/api/providers/deepseek.ts",
+        "side": "right",
+        "source_model": "",
+        "to_line": 26
+      },
+      "model": "gpt-6.2-sol",
+      "pr_url": "https://github.com/cline/cline/pull/1808"
+    },
+    {
+      "context": "repo_context",
+      "effort": "medium",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "destInfo may be nil when destClient.Stat returns (nil, fs.ErrNotExist). The code explicitly allows fs.ErrNotExist to continue, but then dereferences destInfo.IsDir unconditionally when !srcHasSlash. This can panic for clients that return a nil FileInfo with the not-found error.",
+        "end_line": 156,
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 149
+      },
+      "instance_id": "wavetermdev__waveterm#pr1998",
+      "judge_rationale": "Both flag nil destInfo dereference after fs.ErrNotExist in DetermineCopyDestPath.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 155,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "There is a risk of nil pointer dereference here. If `destClient.Stat` returns `fs.ErrNotExist`, `destInfo` is likely nil, but `destInfo.IsDir` is accessed directly. It is recommended to check `destExists` (which implies `destInfo` is valid) before accessing `destInfo.IsDir`.\n",
+        "path": "pkg/remote/fileshare/fsutil/fsutil.go",
+        "side": "right",
+        "source_model": "Gemini-3-Pro",
+        "to_line": 159
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/wavetermdev/waveterm/pull/1998"
+    },
+    {
+      "context": "repo_context",
+      "effort": "none",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "main() calls fs.rmSync(outputDir) to wipe the gen directory and then regenerates it, but it does not re-gofumpt the manual output dir (manualOutputDir). More importantly, the manualTest files were moved out of gen and live in the manual dir; the gen dir is wiped, but convertFourslash now skips manual tests so they are no longer regenerated into gen - that part is intended. However, makeManual.mts uses fs.renameSync to move the generated file from gen to manual only once. On subsequent convertfourslash runs, gen is wiped and the manual test is skipped, so the manual file in the manual dir is the sole copy. If the manual file is edited and then someone runs `makemanual` again it will fail since the file no longer exists in gen. This ordering makes the workflow fragile but not a hard defect; the gofmt call also only formats outputDir, not manualOutputDir, so moved manual files may be unformatted/unchecked.",
+        "end_line": 50,
+        "path": "internal/fourslash/_scripts/convertFourslash.mts",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 42
+      },
+      "instance_id": "microsoft__typescript-go#pr1446",
+      "judge_rationale": "Both note that manualOutputDir isn't formatted by gofumpt.",
+      "matched_label0_ref": {
+        "category": "Maintainability and Readability",
+        "context": "File Level",
+        "from_line": 17,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "`manualOutputDir` is created but never used in this script. If the intent is to emit skipped tests into `../tests/manual`, current logic only skips generation and doesn't write there. Either remove this to avoid confusion, or add logic to generate/write manual tests into `manualOutputDir`.\n\nIf manual tests will be generated, remember to run gofumpt on that directory too (currently only `outputDir` is formatted).",
+        "path": "internal/fourslash/_scripts/convertFourslash.mts",
+        "side": "right",
+        "source_model": "GPT-5.2",
+        "to_line": 17
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/microsoft/typescript-go/pull/1446"
+    },
+    {
+      "context": "diff_only",
+      "effort": "none",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "checkWriter.Write now writes to w.w instead of w.f, good for offset writers, but the checkWriter in DiskCache.Put was not updated \u2014 the field is now w and must be set by every creator. In putNamedFile the code sets w: f, but any other construction of checkWriter (or test hooks) not shown may leave w nil and cause a nil pointer dereference. The zero value is no longer usable, which is a latent hazard.",
+        "end_line": 455,
+        "path": "server/internal/cache/blob/cache.go",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 405
+      },
+      "instance_id": "ollama__ollama#pr9746",
+      "judge_rationale": "Both flag a possible nil dereference of w.w in checkWriter.Write.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Diff Level",
+        "from_line": 410,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Potential panic: Write() now writes to `w.w`, but `checkWriter` only documents that `w` is \"set by creator\". If any code path constructs `checkWriter` without setting `w.w`, `w.w.Write(p)` will nil-deref. Consider defaulting `w.w = w.f` in the struct (e.g., in a constructor) or adding a defensive nil check (returning an error) before use.\n\n```suggestion\n\tw   io.Writer // underlying writer; defaults to f when nil\n\tn   int64\n```",
+        "path": "server/internal/cache/blob/cache.go",
+        "side": "right",
+        "source_model": "GPT-5.2",
+        "to_line": 411
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/ollama/ollama/pull/9746"
+    },
+    {
+      "context": "diff_only",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The task parses the raw `conditions` expression as JSON before rendering it. A list-valued expression such as `conditions: \"{{ inputs.assertions }}\"` therefore fails JSON parsing before Kestra can resolve the list or evaluate any assertions. Resolve the property through `RunContext` rather than assuming its expression is already a JSON array.",
+        "end_line": 89,
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 88
+      },
+      "instance_id": "kestra-io__kestra#pr6844",
+      "judge_rationale": "Both flag parsing the conditions expression as JSON.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 89,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The code incorrectly attempts to parse the conditions property expression string as JSON using `getExpression()`, but the input is YAML-formatted and not valid JSON. Instead, directly access the raw condition expressions via `this.conditions.getRawValue()` and evaluate each condition individually to enable non-fail-fast assertion checking.",
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "side": "right",
+        "source_model": "",
+        "to_line": 89
+      },
+      "model": "gpt-6.2-sol",
+      "pr_url": "https://github.com/kestra-io/kestra/pull/6844"
+    },
+    {
+      "context": "diff_only",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The task parses the raw `conditions` expression as JSON before rendering it. A list-valued template such as `{{ inputs.checks }}` is not valid JSON in its unrendered form, so the task throws before evaluating any assertions or recording metrics. Resolve list-valued expressions before parsing while preserving per-condition rendering for literal lists.",
+        "end_line": 90,
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 88
+      },
+      "instance_id": "kestra-io__kestra#pr6844",
+      "judge_rationale": "Both say the code wrongly parses the raw conditions expression as JSON.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 89,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The code incorrectly attempts to parse the conditions property expression string as JSON using `getExpression()`, but the input is YAML-formatted and not valid JSON. Instead, directly access the raw condition expressions via `this.conditions.getRawValue()` and evaluate each condition individually to enable non-fail-fast assertion checking.",
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "side": "right",
+        "source_model": "",
+        "to_line": 89
+      },
+      "model": "gpt-6.2-sol",
+      "pr_url": "https://github.com/kestra-io/kestra/pull/6844"
+    },
+    {
+      "context": "repo_context",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "`conditions` is a `Property<List<String>>`, but this code parses its raw expression as JSON before rendering. A property whose entire expression resolves to a list therefore fails at runtime, even though list properties support rendering before conversion. Either support list-valued expressions while preserving per-condition error reporting, or declare `conditions` as a static list of individually rendered strings.",
+        "end_line": 90,
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 88
+      },
+      "instance_id": "kestra-io__kestra#pr6844",
+      "judge_rationale": "Both flag that the code parses the conditions expression as JSON instead of handling the list properly.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 89,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The code incorrectly attempts to parse the conditions property expression string as JSON using `getExpression()`, but the input is YAML-formatted and not valid JSON. Instead, directly access the raw condition expressions via `this.conditions.getRawValue()` and evaluate each condition individually to enable non-fail-fast assertion checking.",
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "side": "right",
+        "source_model": "",
+        "to_line": 89
+      },
+      "model": "gpt-6.2-sol",
+      "pr_url": "https://github.com/kestra-io/kestra/pull/6844"
+    },
+    {
+      "context": "repo_context",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "`conditions` is declared as a renderable `Property<List<String>>`, but the task parses its raw expression as JSON before rendering anything. A list-level expression such as `conditions: \"{{ inputs.checks | toJson }}\"` fails JSON parsing even if it would render to a valid list. Support list-level expressions while keeping per-item rendering for literal lists, or declare `conditions` as a plain list if only its entries are meant to be dynamic.",
+        "end_line": 90,
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 88
+      },
+      "instance_id": "kestra-io__kestra#pr6844",
+      "judge_rationale": "Both flag that the conditions expression is wrongly parsed as JSON in Assert.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 89,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The code incorrectly attempts to parse the conditions property expression string as JSON using `getExpression()`, but the input is YAML-formatted and not valid JSON. Instead, directly access the raw condition expressions via `this.conditions.getRawValue()` and evaluate each condition individually to enable non-fail-fast assertion checking.",
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "side": "right",
+        "source_model": "",
+        "to_line": 89
+      },
+      "model": "gpt-6.2-sol",
+      "pr_url": "https://github.com/kestra-io/kestra/pull/6844"
+    },
+    {
+      "context": "repo_context",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "`isValidVertexes()` now classifies two 2D vertices with the same X coordinate and different Y coordinates as horizontal. This rejects the pair for a vertical dimension and accepts it for a horizontal dimension. Return `DimensionGeometry::isVertical` from the second branch.",
+        "end_line": 640,
+        "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 637
+      },
+      "instance_id": "FreeCAD__FreeCAD#pr19411",
+      "judge_rationale": "Both flag the same swap in isValidVertexes around line 636.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "File Level",
+        "from_line": 636,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Bug: This should return `DimensionGeometry::isVertical` instead of `DimensionGeometry::isHorizontal`. When `line.x` is near zero (FLT_EPSILON), the line is vertical, not horizontal.\n\nThe condition checks `fabs(line.x) < FLT_EPSILON` which means the x-component is negligible, making the line vertical.\n\n**Fix needed:**\n```cpp\n} else if (fabs(line.x) < FLT_EPSILON) {\n    return DimensionGeometry::isVertical;\n```",
+        "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+        "side": "right",
+        "source_model": "Claude-Code/Claude-4.5-Sonnet",
+        "to_line": 636
+      },
+      "model": "gpt-6.2-sol",
+      "pr_url": "https://github.com/FreeCAD/FreeCAD/pull/19411"
+    },
+    {
+      "context": "repo_context",
+      "effort": "none",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The current user is compared by `user.id === currentUser.id`, but `removeSupplementaryFields` runs after `publicUsers` may have had `id` stripped (when `select` is provided and does not include 'id', lines 85-87 delete `user.id`). In that case `user.id` is undefined, so the self-comparison fails and the requesting user's own row is parsed with `userMemberSchema` instead of `userAdminSchema`. `userAdminSchema` is not strict and will silently strip all admin-only fields, meaning even a user's own data loses fields like `isOwner`/`lastActiveAt`/`settings` even though the intent (and the new tests) expects self to receive full details. This also affects the `usersListSchema` response, which is typed as `userAdminSchema` array.",
+        "end_line": 106,
+        "path": "packages/cli/src/controllers/users.controller.ts",
+        "severity": "high",
+        "side": "right",
+        "start_line": 100
+      },
+      "instance_id": "n8n-io__n8n#pr20188",
+      "judge_rationale": "Both say deleted user.id breaks the self-comparison when select omits id.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "File Level",
+        "from_line": 99,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Critical logic error: The code deletes `user.id` in the first block (line 88-90) when `select` is defined and doesn't include 'id'. However, the new logic below relies on `user.id` for comparison (`user.id === currentUser.id`). This means:\n1. The comparison will always fail (undefined === string) when id is deleted, preventing users from seeing their own full details\n2. Both schemas require `id` to be a string, so schema parsing will throw an error when `user.id` is undefined\n\nSuggestion: Store the user id before deletion, or restructure the logic to check id before it's deleted.\n",
+        "path": "packages/cli/src/controllers/users.controller.ts",
+        "side": "right",
+        "source_model": "Claude-Code/Claude-4.5-Sonnet",
+        "to_line": 106
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/n8n-io/n8n/pull/20188"
+    },
+    {
+      "context": "diff_only",
+      "effort": "none",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "Reasoner detection is expanded to match any model id containing \"deepseek-r1\". Substring matching can produce false positives (e.g. a model id like \"deepseek-r1-distill\" or a non-reasoner variant that includes the token); this changes the request/stream handling branch for those models. Ensure all intended Azure DeepSeek R1 model ids are reasoners and consider exact/prefix matching.",
+        "end_line": 26,
+        "path": "src/api/providers/deepseek.ts",
+        "severity": "low",
+        "side": "right",
+        "start_line": 26
+      },
+      "instance_id": "cline__cline#pr1808",
+      "judge_rationale": "Both criticize the brittle substring matching for deepseek-r1 in deepseek.ts.",
+      "matched_label0_ref": {
+        "category": "Maintainability and Readability",
+        "context": "Diff Level",
+        "from_line": 26,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "The model detection logic is now hard-coded to match multiple substrings (\"deepseek-reasoner\" or \"deepseek-r1\"). This can become brittle as model naming evolves and duplicates similar logic across providers. Consider centralizing model family detection (e.g., in getModel()/a helper like isReasonerModel(model.id)) or using an explicit model capability flag in the model config, so adding new aliases doesn\u2019t require code changes in multiple places.",
+        "path": "src/api/providers/deepseek.ts",
+        "side": "right",
+        "source_model": "GPT-5.2",
+        "to_line": 26
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/cline/cline/pull/1808"
+    },
+    {
+      "context": "diff_only",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "Every predecrypted Google Pay request sends ECI `06` regardless of the transaction's actual ECI. Google Pay's ECI is transaction-specific and can be absent. Sending a value that does not match the cryptogram can cause authorization declines or incorrect liability treatment. Forward the authenticated ECI when present and follow Checkout's rules for an absent value.",
+        "end_line": 369,
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 369
+      },
+      "instance_id": "juspay__hyperswitch#pr9130",
+      "judge_rationale": "Both flag the hardcoded ECI '06' for Google Pay transactions.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Diff Level",
+        "from_line": 369,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Hardcoded ECI value '06' used for Google Pay transactions. Please confirm this value complies with Checkout.com's network token transaction requirements.\n",
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "side": "right",
+        "source_model": "Qwen-Coder-480B",
+        "to_line": 369
+      },
+      "model": "gpt-6.2-sol",
+      "pr_url": "https://github.com/juspay/hyperswitch/pull/9130"
+    },
+    {
+      "context": "diff_only",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "Hardcoding ECI to `06` misrepresents any Google Pay token that supplies a different ECI or none at all. This can cause authorization declines or incorrect authentication treatment. Forward the token's ECI unchanged when present instead of synthesizing a value.",
+        "end_line": 369,
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 369
+      },
+      "instance_id": "juspay__hyperswitch#pr9130",
+      "judge_rationale": "Both flag the hardcoded ECI value '06'.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Diff Level",
+        "from_line": 369,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Hardcoded ECI value '06' used for Google Pay transactions. Please confirm this value complies with Checkout.com's network token transaction requirements.\n",
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "side": "right",
+        "source_model": "Qwen-Coder-480B",
+        "to_line": 369
+      },
+      "model": "gpt-6.2-sol",
+      "pr_url": "https://github.com/juspay/hyperswitch/pull/9130"
+    },
+    {
+      "context": "repo_context",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The transformer sends ECI `06` for every decrypted Google Pay token. ECI is network- and transaction-dependent, so a token with a different ECI, or no ECI, is sent with incorrect authentication metadata, which can cause declines or affect liability treatment. Preserve the ECI supplied by Google Pay when available rather than substituting a constant.",
+        "end_line": 369,
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 369
+      },
+      "instance_id": "juspay__hyperswitch#pr9130",
+      "judge_rationale": "Both flag the hardcoded ECI '06' for Google Pay.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Diff Level",
+        "from_line": 369,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Hardcoded ECI value '06' used for Google Pay transactions. Please confirm this value complies with Checkout.com's network token transaction requirements.\n",
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "side": "right",
+        "source_model": "Qwen-Coder-480B",
+        "to_line": 369
+      },
+      "model": "gpt-6.2-sol",
+      "pr_url": "https://github.com/juspay/hyperswitch/pull/9130"
+    },
+    {
+      "context": "repo_context",
+      "effort": "low",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "This branch treats every decrypted Google Pay payload as a network token, but valid `PAN_ONLY` payloads do not contain a cryptogram. If one reaches this branch, authorization fails with `MissingRequiredField` before Checkout is called. Restrict the network-token flow to `CRYPTOGRAM_3DS` and route `PAN_ONLY` through a supported flow if it is advertised.",
+        "end_line": 361,
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 342
+      },
+      "instance_id": "juspay__hyperswitch#pr9130",
+      "judge_rationale": "Both say the cryptogram may be missing from decrypted Google Pay tokens, so making it required causes failures.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 227,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The cryptogram field in GooglePayPredecrypt is mandatory but may be absent in decrypted tokens, requiring it to be optional.",
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "side": "right",
+        "source_model": "",
+        "to_line": 227
+      },
+      "model": "gpt-6.2-sol",
+      "pr_url": "https://github.com/juspay/hyperswitch/pull/9130"
+    },
+    {
+      "context": "repo_context",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "Every pre-decrypted Google Pay authorization sends ECI `06`, regardless of the ECI returned for that transaction. ECI varies by card network and authentication outcome, so this can misstate the transaction's authentication status or cause a decline. Forward the wallet-provided ECI when present and follow Checkout's rules for an absent value rather than substituting a constant.",
+        "end_line": 369,
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 369
+      },
+      "instance_id": "juspay__hyperswitch#pr9130",
+      "judge_rationale": "Both flag the hardcoded ECI '06' for Google Pay.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Diff Level",
+        "from_line": 369,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Hardcoded ECI value '06' used for Google Pay transactions. Please confirm this value complies with Checkout.com's network token transaction requirements.\n",
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "side": "right",
+        "source_model": "Qwen-Coder-480B",
+        "to_line": 369
+      },
+      "model": "gpt-6.2-sol",
+      "pr_url": "https://github.com/juspay/hyperswitch/pull/9130"
+    },
+    {
+      "context": "repo_context",
+      "effort": "high",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The new path rejects a decrypted Google Pay `PAN_ONLY` payload with `MissingRequiredField`, even though such payloads legitimately have no cryptogram. The router's network-tokenization filter skips connector tokenization based on the `GooglePayDecrypt` variant alone, without checking whether the payload is eligible for a network-token request. Restrict this path to cryptogram-bearing payloads and route `PAN_ONLY` through a supported authorization path.",
+        "end_line": 361,
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 356
+      },
+      "instance_id": "juspay__hyperswitch#pr9130",
+      "judge_rationale": "Both say a decrypted Google Pay token may legitimately have no cryptogram, but the code requires one.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 227,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The cryptogram field in GooglePayPredecrypt is mandatory but may be absent in decrypted tokens, requiring it to be optional.",
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "side": "right",
+        "source_model": "",
+        "to_line": 227
+      },
+      "model": "gpt-6.2-sol",
+      "pr_url": "https://github.com/juspay/hyperswitch/pull/9130"
+    },
+    {
+      "context": "diff_only",
+      "effort": "none",
+      "finding": {
+        "category": "Maintainability and Readability",
+        "comment": "Adding `@Getter` to a previously package-private method changes its visibility to public. While the comment indicated it was used only by the serializer, this could inadvertently expose the internal expression field more broadly. Consider keeping it package-private or documenting the intended public API.",
+        "end_line": 350,
+        "path": "core/src/main/java/io/kestra/core/models/property/Property.java",
+        "severity": "low",
+        "side": "right",
+        "start_line": 350
+      },
+      "instance_id": "kestra-io__kestra#pr6844",
+      "judge_rationale": "Both raise concerns about adding @Getter to Property, which exposes its internal expression.",
+      "matched_label0_ref": {
+        "category": "Maintainability and Readability",
+        "context": "File Level",
+        "from_line": 40,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The addition of `@Getter` to `Property<T>` violates the intentional design requiring explicit property rendering, which was previously established as a deliberate constraint.  \nRemove the annotation to maintain the enforced rendering pattern.",
+        "path": "core/src/main/java/io/kestra/core/models/property/Property.java",
+        "side": "right",
+        "source_model": "",
+        "to_line": 40
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/kestra-io/kestra/pull/6844"
+    },
+    {
+      "context": "diff_only",
+      "effort": "medium",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "`conditions` is a `Property<List<String>>`, but the task reads only `conditions.getExpression()` and parses that as JSON. For a value-backed property (as created by `Property.of(List.of(...))` in the tests and by ordinary YAML lists), the expression is null/not a JSON list, so this fails before rendering any condition. It also cannot handle a `conditions` expression that renders to a list. Use the rendered property (e.g. `runContext.render(conditions).asList(String.class)`) or correctly handle both value and expression forms.",
+        "end_line": 89,
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "severity": "high",
+        "side": "right",
+        "start_line": 88
+      },
+      "instance_id": "kestra-io__kestra#pr6844",
+      "judge_rationale": "Both flag parsing conditions.getExpression() as JSON as incorrect.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 89,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The code incorrectly attempts to parse the conditions property expression string as JSON using `getExpression()`, but the input is YAML-formatted and not valid JSON. Instead, directly access the raw condition expressions via `this.conditions.getRawValue()` and evaluate each condition individually to enable non-fail-fast assertion checking.",
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "side": "right",
+        "source_model": "",
+        "to_line": 89
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/kestra-io/kestra/pull/6844"
+    },
+    {
+      "context": "repo_context",
+      "effort": "none",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The conditions property is a Property<List<String>>, but it is parsed with MAPPER.readValue(this.conditions.getExpression(), LIST_TYPE_REFERENCE). getExpression() returns the raw JSON string form, not a rendered value. For a user-specified expression or template in the flow, the raw string may not be valid JSON and the parse will throw before any assertion handling. Rendering and conversion should go through runContext.render(conditions).asList(String.class) (or equivalent Property rendering) to avoid bypassing the standard property rendering/coercion.",
+        "end_line": 89,
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "severity": "high",
+        "side": "right",
+        "start_line": 88
+      },
+      "instance_id": "kestra-io__kestra#pr6844",
+      "judge_rationale": "Both say parsing getExpression() as JSON is wrong for the conditions property.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Repo Level",
+        "from_line": 89,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The code incorrectly attempts to parse the conditions property expression string as JSON using `getExpression()`, but the input is YAML-formatted and not valid JSON. Instead, directly access the raw condition expressions via `this.conditions.getRawValue()` and evaluate each condition individually to enable non-fail-fast assertion checking.",
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "side": "right",
+        "source_model": "",
+        "to_line": 89
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/kestra-io/kestra/pull/6844"
+    },
+    {
+      "context": "repo_context",
+      "effort": "none",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "Opposite of the documented behavior: a condition rendered to the string \"false\" (or \"0\", \"-0\", \"\") is falsy per TruthUtils, but this branch treats null or any value not in FALSE_VALUES as success. So a false condition would be counted as success and a null render would count as success too, while true conditions only pass if they don't render to \"false\". The logic appears inverted (should test isTruthy or invert isFalsy) \u2014 a failing assertion like \"{{ 1 + 1 == 3 }}\" renders to \"false\" and would be counted as success, silently passing.",
+        "end_line": 99,
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "severity": "high",
+        "side": "right",
+        "start_line": 94
+      },
+      "instance_id": "kestra-io__kestra#pr6844",
+      "judge_rationale": "Both say the isFalsy check in Assert is inverted and should use isTruthy.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "File Level",
+        "from_line": 93,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Logic error: The assertion logic is inverted. Currently checking `isFalsy(renderer)` and treating that as a failure, but this means truthy values (which should pass assertions) would be counted as success in the else block.\n\n**Issue:** The code checks if the rendered value is falsy and logs it as failed, but the semantics are unclear. For assertion conditions like `{{ 42 == 42 }}`, the renderer would produce \"true\" or \"false\" strings.\n\n**Expected behavior:** \n- If condition evaluates to a truthy value \u2192 assertion passes\n- If condition evaluates to a falsy value \u2192 assertion fails\n\n**Suggested fix:** Use `isTruthy` instead to check if the condition passed:\n\n```suggestion\n                    if (!TruthUtils.isTruthy(renderer)) {\n```",
+        "path": "core/src/main/java/io/kestra/plugin/core/execution/Assert.java",
+        "side": "right",
+        "source_model": "Claude-Code/Claude-4.5-Sonnet",
+        "to_line": 93
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/kestra-io/kestra/pull/6844"
+    },
+    {
+      "context": "diff_only",
+      "effort": "none",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "In isValidVertexes, the vertical check returns DimensionGeometry::isHorizontal instead of DimensionGeometry::isVertical, so two vertex references arranged vertically will be treated as horizontal.",
+        "end_line": 638,
+        "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+        "severity": "high",
+        "side": "right",
+        "start_line": 636
+      },
+      "instance_id": "FreeCAD__FreeCAD#pr19411",
+      "judge_rationale": "Same bug in isValidVertexes.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "File Level",
+        "from_line": 636,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Bug: This should return `DimensionGeometry::isVertical` instead of `DimensionGeometry::isHorizontal`. When `line.x` is near zero (FLT_EPSILON), the line is vertical, not horizontal.\n\nThe condition checks `fabs(line.x) < FLT_EPSILON` which means the x-component is negligible, making the line vertical.\n\n**Fix needed:**\n```cpp\n} else if (fabs(line.x) < FLT_EPSILON) {\n    return DimensionGeometry::isVertical;\n```",
+        "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+        "side": "right",
+        "source_model": "Claude-Code/Claude-4.5-Sonnet",
+        "to_line": 636
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/FreeCAD/FreeCAD/pull/19411"
+    },
+    {
+      "context": "diff_only",
+      "effort": "none",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The default/else case handling invalid or unknown ProjDirection values is commented out rather than handled. Because the switch-like if/else has no default, an unrecognized viewType (e.g. ProjDirection::Front, which is not handled explicitly) returns uninitialized projDir/rotVec values. In particular getDirsFromFront(ProjDirection::Front) previously fell into the error branch and returned anchor directions; now it returns uninitialized vectors. The caller updateSecondaryDirs handles Front separately, but the removed fallback logic means any unexpected enum value now yields undefined data instead of a safe default.",
+        "end_line": 1365,
+        "path": "src/Mod/TechDraw/App/DrawViewPart.cpp",
+        "severity": "high",
+        "side": "right",
+        "start_line": 1355
+      },
+      "instance_id": "FreeCAD__FreeCAD#pr19411",
+      "judge_rationale": "Removed fallback for unknown ProjDirection in getDirsFromFront.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Diff Level",
+        "from_line": 203,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Critical error handling regression: The fallback branch for handling unknown projection directions has been removed. If an invalid ProjDirection enum value reaches this function, it will not return a valid pair and could cause undefined behavior. This error handling should be restored.\n",
+        "path": "src/Mod/TechDraw/App/DrawViewPart.h",
+        "side": "right",
+        "source_model": "Qwen-Coder-480B",
+        "to_line": 203
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/FreeCAD/FreeCAD/pull/19411"
+    },
+    {
+      "context": "diff_only",
+      "effort": "none",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The invalid projection type default case has been commented out and removed. Previously an unknown ProjItemType would log an error and be skipped. Now an invalid/unknown value will be passed to getDirsFromFront, which (with its own default also removed) returns uninitialized vectors and stores them into saveVals, silently corrupting the projection directions rather than reporting the error.",
+        "end_line": 1128,
+        "path": "src/Mod/TechDraw/App/DrawProjGroup.cpp",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 1123
+      },
+      "instance_id": "FreeCAD__FreeCAD#pr19411",
+      "judge_rationale": "Removed error handling for invalid projection types in DrawProjGroup.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Diff Level",
+        "from_line": 1127,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The refactored code removes error handling for invalid projection types without implementing alternative validation. The commented-out default case that previously logged errors for invalid `ProjDirection` values should either be reimplemented with proper enum validation or explicitly documented as intentionally omitted.",
+        "path": "src/Mod/TechDraw/App/DrawProjGroup.cpp",
+        "side": "right",
+        "source_model": "",
+        "to_line": 1132
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/FreeCAD/FreeCAD/pull/19411"
+    },
+    {
+      "context": "repo_context",
+      "effort": "none",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "In isValidVertexes, the isVertical case returns DimensionGeometry::isHorizontal. Same regression; should return DimensionGeometry::isVertical. (And isValidVertexes3d around line 674 has the same issue.)",
+        "end_line": 638,
+        "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 634
+      },
+      "instance_id": "FreeCAD__FreeCAD#pr19411",
+      "judge_rationale": "isValidVertexes same bug.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "File Level",
+        "from_line": 636,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Bug: This should return `DimensionGeometry::isVertical` instead of `DimensionGeometry::isHorizontal`. When `line.x` is near zero (FLT_EPSILON), the line is vertical, not horizontal.\n\nThe condition checks `fabs(line.x) < FLT_EPSILON` which means the x-component is negligible, making the line vertical.\n\n**Fix needed:**\n```cpp\n} else if (fabs(line.x) < FLT_EPSILON) {\n    return DimensionGeometry::isVertical;\n```",
+        "path": "src/Mod/TechDraw/Gui/DimensionValidators.cpp",
+        "side": "right",
+        "source_model": "Claude-Code/Claude-4.5-Sonnet",
+        "to_line": 636
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/FreeCAD/FreeCAD/pull/19411"
+    },
+    {
+      "context": "repo_context",
+      "effort": "none",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "updateSecondaryDirs now treats any non-Front ProjDirection as a secondary view and calls getDirsFromFront(t) for it. If t is an invalid/unmapped value (e.g. due to a corrupted/changed Type string being cast to an enum), this fills saveVals only under that unknown key, and later in the second loop saveVals[type] default-constructs a pair of uninitialized vectors, silently setting garbage Direction/XDirection. The removed default case previously logged an error. Consider validating the enum value (e.g. a switch with default) before indexing saveVals, since operator[] on std::map will silently insert an empty pair.",
+        "end_line": 1126,
+        "path": "src/Mod/TechDraw/App/DrawProjGroup.cpp",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 1118
+      },
+      "instance_id": "FreeCAD__FreeCAD#pr19411",
+      "judge_rationale": "Removed error handling for invalid projection types in updateSecondaryDirs.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Diff Level",
+        "from_line": 1127,
+        "is_ai_comment": false,
+        "label": 0,
+        "note": "The refactored code removes error handling for invalid projection types without implementing alternative validation. The commented-out default case that previously logged errors for invalid `ProjDirection` values should either be reimplemented with proper enum validation or explicitly documented as intentionally omitted.",
+        "path": "src/Mod/TechDraw/App/DrawProjGroup.cpp",
+        "side": "right",
+        "source_model": "",
+        "to_line": 1132
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/FreeCAD/FreeCAD/pull/19411"
+    },
+    {
+      "context": "repo_context",
+      "effort": "none",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The eci value is hardcoded to \"06\" for all Google Pay network tokenization payments. Google Pay cryptograms carry their own ECI indicator (e.g. 02/05 for Mastercard, 05/07 for Visa) which must be passed through. Using a fixed \"06\" can cause authorization failures or incorrect 3DS/liability treatment for cards whose ECI differs. The Apple Pay flow correctly passes through the decrypted eci (eci_indicator), so Google Pay should similarly extract the eci from the decrypted data rather than hardcoding it.",
+        "end_line": 369,
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 369
+      },
+      "instance_id": "juspay__hyperswitch#pr9130",
+      "judge_rationale": "Both point out that the ECI value is hardcoded to '06' for Google Pay transactions on line 369.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Diff Level",
+        "from_line": 369,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Hardcoded ECI value '06' used for Google Pay transactions. Please confirm this value complies with Checkout.com's network token transaction requirements.\n",
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "side": "right",
+        "source_model": "Qwen-Coder-480B",
+        "to_line": 369
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/juspay/hyperswitch/pull/9130"
+    },
+    {
+      "context": "repo_context",
+      "effort": "medium",
+      "finding": {
+        "category": "Code Defect",
+        "comment": "The Google Pay network-token request hard-codes the ECI to \"06\" instead of using the ECI from the decrypted Google Pay data, unlike the Apple Pay branch which propagates its decrypted ECI indicator. If the cryptogram was generated with a different ECI, Checkout receives an inconsistent ECI/cryptogram pair, which can cause authorization or liability-shift failures. Propagate the decrypted ECI value instead of a fixed value.",
+        "end_line": 369,
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "severity": "medium",
+        "side": "right",
+        "start_line": 369
+      },
+      "instance_id": "juspay__hyperswitch#pr9130",
+      "judge_rationale": "Both flag the hardcoded ECI '06' for Google Pay at line 369.",
+      "matched_label0_ref": {
+        "category": "Code Defect",
+        "context": "Diff Level",
+        "from_line": 369,
+        "is_ai_comment": true,
+        "label": 0,
+        "note": "Hardcoded ECI value '06' used for Google Pay transactions. Please confirm this value complies with Checkout.com's network token transaction requirements.\n",
+        "path": "crates/hyperswitch_connectors/src/connectors/checkout/transformers.rs",
+        "side": "right",
+        "source_model": "Qwen-Coder-480B",
+        "to_line": 369
+      },
+      "model": "deepseek-v4.1-flash",
+      "pr_url": "https://github.com/juspay/hyperswitch/pull/9130"
+    }
+  ],
+  "n_items": 69
+}

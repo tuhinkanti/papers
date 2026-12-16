@@ -1,0 +1,20 @@
+{
+  "body": {
+    "max_tokens": 8192,
+    "messages": [
+      {
+        "content": "You are an impartial code-review evaluation judge. Given a list of ground-truth reference review comments (both label=1 true defects and label=0 rejected comments) and a list of candidate model review findings for the SAME pull request, determine which candidate findings semantically match which reference comments.\nTwo comments match ONLY if they refer to the same underlying code issue/concern in the same or directly related code location (minor line offsets are acceptable). Each reference comment may be matched at most once (pick the best candidate finding). Each candidate finding may match at most one reference comment.\nReturn ONLY valid JSON matching:\n{\"matches\": [{\"finding_idx\": 0, \"ref_idx\": 2, \"rationale\": \"short 1-sentence reason\"}]}",
+        "role": "system"
+      },
+      {
+        "content": "Pull Request: lvgl__lvgl#pr7602\n\n=== REFERENCE COMMENTS (2) ===\n[REF 0] path=src/misc/lv_text.c lines=653-653 cat=Maintainability and Readability note=The added null check for `txt` parameter omits the required logging; include LOG_ERR or LOG_WRN specifically when `txt` is NULL.\n[REF 1] path=src/misc/lv_text.c lines=653-653 cat=Code Defect note=**Potential logic issue**: Checking `txt[*i] == '\\0'` before processing might change the expected behavior of this function. \n\nIf `*i` points to the null terminator, this returns early without incrementing `*i`. Callers might expect `*i` to be incremented even when reaching the end of the string.\n\nConsider whether this early return is the intended behavior, or if the null check should only prevent accessing beyond valid memory while still allowing normal processing of the null terminator case.\n\n=== CANDIDATE FINDINGS (1) ===\n[FINDING 0] path=src/misc/lv_text.c lines=652-653 cat=Code Defect comment=The guard `if(txt == NULL || txt[*i] == '\\0')` dereferences `txt[*i]` before checking `txt` is non-NULL in the short-circuit order only partially: the NULL check is first, so that part is safe, but `*i` is read without validating `i`, which is already converted to a pointer earlier with a fallback. More importantly, the early return yields `result` (0) without advancing `*i`, which is consistent with the tests, yet the tests assert `ofs` stays 0 for NULL/empty input while the mid-string case is not covered. The real risk is that the function is used by callers in a loop (e.g. lv_text_get_next_line, lv_text_get_next_word) that rely on `i` advancing past each code point; returning without advancing on an empty-string input is safe only because callers check for '\\0' first, so the change masks rather than fixes the caller-side contract. Verify the callers in the packet still terminate correctly.\n\nReturn ONLY the JSON object with semantic matches.",
+        "role": "user"
+      }
+    ],
+    "model": "glm-5.3",
+    "reasoning_effort": "low",
+    "stream": false
+  },
+  "request_sha256": "07939ffe3e0177d380ebb3a4ecd8be9fa41d48883496c60c9e5274311fb14473",
+  "transport": "opencode-go-http"
+}
