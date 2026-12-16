@@ -1,4 +1,4 @@
-# What Does It Actually Cost an AI Reviewer to Find a Bug?
+# What does it cost an AI reviewer to find a bug?
 
 Code, prompts, manifests, and analysis outputs for Paper 1 (`https://github.com/tuhinkanti/papers/tree/main/cost-of-a-bug`).
 
@@ -38,7 +38,7 @@ Code, prompts, manifests, and analysis outputs for Paper 1 (`https://github.com/
 | **Section 7, Figure 5, Notes T2, T3, T6, T7** | 20-PR uncapped buggy & 16-PR clean split, DeepSeek 32k/64k output-budget test, second-pass filtering pilot | `experiments/first_study_20pr_defect/`, `experiments/first_study_20pr_clean/`, `experiments/p0_deepseek_64k_probe/`, `experiments/p0_deepseek_64k_rerun/`, `experiments/stream3_pilot/`, `summaries/pilot_analysis.json`, `scripts/clean_scorer.py` |
 | **Human Audits, Note T14** | 138 blinded author-rated items (Packets 1, 2, 5A, 5B, 6) | `experiments/human_packets/` |
 | **Cohorts, Prompts & Core Runners** | PR manifests, prompts, packet builder, scorer, transport | `manifests/`, `scripts/runner.py`, `scripts/scorer.py`, `scripts/packer.py`, `scripts/transport.py`, `paper/PROTOCOL.md` |
-| **Paper & Figures** | LaTeX source, compiled PDF, vector figures, TikZ build scripts | `paper/main.tex`, `paper/paper1_tracecr_bench_arxiv.pdf`, `paper/figures/`, `paper/build_arxiv_figures.py`, `paper/build_paper1_figures_academic.py` |
+| **Paper & Figures** | LaTeX source, compiled PDF, vector figures, figure script | `paper/main.tex`, `paper/paper1_tracecr_bench_arxiv.pdf`, `paper/figures/`, `paper/make_figures.py` |
 
 *(Unrelated exploratory runs such as `p2_*`, `pilot_3pr_*`, `preflight_*`, `TraceCR-effort-value`, and `TraceCR-private-runner` are excluded from this release because they are not used in Paper 1.)*
 
@@ -57,15 +57,15 @@ Reads `experiments/heldout_16pr/` and writes `summaries/stream1_volume_controlle
 python3 experiments/study_b_98pr/analysis.py
 ```
 
-### 3. Rebuild Paper Figures (requires `pdflatex` with TikZ and `lmodern`)
+### 3. Rebuild Paper Figures (requires `matplotlib`)
 ```bash
-cd paper && python3 build_paper1_figures_academic.py
+python3 paper/make_figures.py paper/figures
 ```
 
 ---
 
 ## Licensing & Upstream Attribution
 
-- **Code & analysis scripts (`scripts/`, `paper/build_*.py`):** MIT License (see `LICENSE`).
+- **Code & analysis scripts (`scripts/`, `paper/make_figures.py`):** MIT License (see `LICENSE`).
 - **Original experiment outputs, grades, and human audit labels (`summaries/`, `experiments/human_packets/`, `RESULTS.json`):** CC BY 4.0 (see `LICENSE`).
 - **Benchmark cohorts:** Derived from **AACR-Bench** (`Alibaba-Aone/aacr-bench`), which is licensed under **Apache License 2.0**, alongside public PR snapshots from OpenFeature and Metabase.

@@ -18,9 +18,11 @@
 \usepackage[colorlinks=true,allcolors=blue!55!black]{hyperref}
 \usepackage[nameinlink,noabbrev,capitalise]{cleveref}
 \renewcommand\tabularxcolumn[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{R}[1]{>{\raggedleft\arraybackslash}p{#1}}
 \crefname{appendix}{Appendix}{Appendices}
+\newcommand{\creflastconjunction}{, and\nobreakspace}
 \hypersetup{
-  pdftitle={What Does It Actually Cost an AI Reviewer to Find a Bug?},
+  pdftitle={What does it cost an AI reviewer to find a bug?},
   pdfauthor={Tuhin Kanti Sharma}
 }
 
@@ -31,7 +33,7 @@
 % abstract set to the same width as the body text
 \renewenvironment{abstract}{\begin{center}\bfseries\abstractname\end{center}\vspace{-4pt}}{\par\vspace{4pt}}
 
-\title{What Does It Actually Cost an AI Reviewer to Find a Bug?}
+\title{What does it cost an AI reviewer to find a bug?}
 \author{Tuhin Kanti Sharma\\[2pt] \normalsize Salesforce\\ \normalsize \href{mailto:tsharma@salesforce.com}{\texttt{tsharma@salesforce.com}}}
 \date{December 2026}
 
@@ -39,361 +41,431 @@
 \maketitle
 
 \begin{abstract}
-\noindent Does giving AI code reviewers more time to reason help them find more bugs when they can post only a few comments? We evaluated seven AI models across 150 benchmark pull requests and 172 open-source pull requests. Without a comment limit, reviewers found a larger share of known bugs at higher reasoning effort across all four models tested, alongside more comments. Those gains disappeared once we matched comment counts. Because developers only read a few comments per pull request, we next evaluated five models under a two-comment limit. Higher reasoning effort raised the cost per matched bug for all five models, and only GPT-6.2 Sol showed a statistically significant detection gain. At low effort, Claude Haiku 5.5 caught more known bugs than GPT-6.2 Sol and nearly as many as Claude Sonnet 5.5, at roughly one-twelfth the cost per match. On the historical open-source pull requests, we tested GPT-6 Luna and Claude Haiku 5.5. For both models, one low-effort pass cost less per bug confirmed by two AI judges than one high-effort pass or two low-effort passes. To control review cost and comment volume, we recommend setting a comment limit before each review, comparing models at low reasoning effort, and measuring cost per human-confirmed serious bug across every incoming pull request, including reviews with zero comments.
+\noindent Does more reasoning effort help an AI code reviewer find more bugs when it can post only a few comments? We tested seven AI models on 150 benchmark pull requests and on 160 historical and 20 new open-source pull requests. Without a comment limit, three of four models found a larger share of known bugs at high effort. These three models also posted more comments, and the gains disappeared when we matched comment counts. Under a two-comment limit, high effort increased the cost per matched bug for all five models. Only GPT-6.2 Sol found a significantly larger share of known bugs at high effort. At low effort, Claude Haiku 5.5 matched more known bugs than GPT-6.2 Sol and almost as many as Claude Sonnet 5.5, at one-twelfth of the cost per match. We replayed the historical pull requests with GPT-6 Luna and Claude Haiku 5.5. For both models, one low-effort pass cost less per bug that two AI judges confirmed than a high-effort pass or two low-effort passes. To control review cost and comment volume, we recommend that teams set a comment limit before each review and compare models at low effort. We also recommend that teams measure the cost per human-confirmed serious bug across all incoming pull requests, including reviews with no comments.
 \end{abstract}
 
 
 \section{Introduction}\label{sec:1}
 
-Suppose an AI reviewer reports a bug in its fifth comment. A benchmark counts this as a successful detection. A developer who reads only the first two comments misses the bug. Ehrlich et al.~\cite{ehrlich2025codemonkeys} showed test-time scaling gains on software engineering tasks when solutions can be checked against tests. Prior work on automated code review focused largely on comment generation and refinement quality on benchmark diffs \cite{li2022codereviewer,tufano2022pretrained}, leaving open how test-time reasoning effort interacts with strict comment limits and whole-stream review costs.
+Suppose that an AI reviewer reports a bug in its fifth comment. A benchmark counts this comment as a detection. A developer who reads only the first two comments does not see the bug.
 
-An AI reviewer can catch more bugs simply by posting more comments. Each additional comment takes time to read. To understand whether extra reasoning improves code review, we need to compare reviews with the same comment limit. We tested two ways to limit comments. First, we shortened high-effort reviews to match the number of comments in low-effort reviews. However, shortening a review after the model generates it gives the model no chance to choose which findings to include. In the second test, we asked the model to report at most two findings per pull request (PR).
+An AI reviewer can catch more bugs if it posts more comments. However, each added comment takes developer time to read. For this reason, a fair test of reasoning effort compares reviews that have the same number of comments. We used two methods to equalize comment counts. First, we cut each high-effort review to the number of comments in the matching low-effort review. This method does not let the model choose which findings to keep. Second, before each review, we told the model to report at most two findings per pull request (PR). We call this limit a comment cap.
 
-Teams also pay for every review, even when the reviewer finds no bugs. Routine changes, dependency updates, and failed reviews all consume tokens. Measuring cost only on PRs with known bugs underestimates the cost of running a reviewer in production.
+Teams also pay for each review that finds no bugs. Routine changes, dependency updates, and failed reviews all use tokens. A study that measures cost only on PRs with known bugs underestimates the production cost of a reviewer.
 
-We evaluated seven models on 150 benchmark PRs (from AACR-Bench \cite{zhang2026aacr} and a clean-PR split) plus 172 open-source PRs (160 historical replays and 12 prospective PRs) from two projects. We studied two questions:
+We evaluated seven models on 150 benchmark PRs and 180 open-source PRs. The benchmark PRs come from AACR-Bench~\cite{zhang2026aacr} and a set of 16 PRs with no known bugs. The open-source PRs come from OpenFeature and Metabase: 160 historical replays and 20 new OpenFeature PRs. We asked two research questions:
 \begin{itemize}
-  \item Does higher reasoning effort help models catch more bugs when we limit the number of comments?
-  \item Across models and live PR streams, what does each caught bug actually cost when every incoming PR is counted?
+  \item \textbf{RQ1:} Does high reasoning effort help a model catch more bugs under a comment cap?
+  \item \textbf{RQ2:} What does each caught bug cost when we count every incoming PR?
 \end{itemize}
 
-We first compared low and high effort at equal comment counts (\cref{sec:3}) and under a two-comment limit (\cref{sec:4}). We then compared the cost and recall of five models at low effort (\cref{sec:5}). Finally, we replayed 160 historical PRs with GPT-6 Luna and Claude Haiku 5.5 to measure cost on ordinary PRs (\cref{sec:6}). Higher effort raised the cost per matched bug for all five models. On the historical PRs, one low-effort pass had the lowest cost per confirmed bug for both models. \cref{sec:8} turns these results into three recommendations: limit comments before each review, compare models at low effort, and measure cost per human-confirmed serious bug across every PR.
+\Cref{sec:3} compares low and high effort at equal comment counts. \Cref{sec:4} compares them under a two-comment cap. \Cref{sec:5} compares the cost and detection results of five models at low effort. \Cref{sec:6} replays 160 historical PRs with GPT-6 Luna and Claude Haiku 5.5. It also runs Claude Sonnet 5.5 on the 20 new OpenFeature PRs. \Cref{sec:7} tests output limits, added context, and filtering. \Cref{sec:8} gives our recommendations and the limitations of the study.
 
-\section{Study Design}\label{sec:2}
+\subsection*{Related work}
 
-We gave each model the same code changes and surrounding context at both reasoning levels (verified by SHA-256 hash). We disabled repository browsing (\cref{note:T1}). (Only the context-size test in \cref{sec:7} varied surrounding code.)
+\paragraph{Test-time compute.} Snell et al.~\cite{snell2024scaling} showed that a smaller model can beat a larger model on some problems if it uses more inference compute. Ehrlich et al.~\cite{ehrlich2025codemonkeys} showed similar gains on software engineering tasks when tests can check each candidate solution. Chen et al.~\cite{chen2024overthinking} found that reasoning models often use much more compute than easy problems need. We test whether more reasoning effort helps when a reviewer can post only two comments.
 
-We evaluated seven review models: two higher-cost models (GPT-6.2 Sol, Claude Sonnet 5.5) and five low-cost models (GPT-6 Luna, Claude Haiku 5.5, Gemini 4 Hydrogen, Gemini 4 Neon, DeepSeek V4.1 Flash). Harness details, pre-registration locks, statistical tests, and cost receipts appear in \crefrange{note:T1}{note:T15}. Code, prompts, and analysis outputs are available at \url{https://github.com/tuhinkanti/papers/tree/main/cost-of-a-bug}.
+\paragraph{Automated code review.} Earlier studies trained models to generate review comments and to revise code, with datasets of past reviews~\cite{li2022codereviewer,tufano2022pretrained}. AACR-Bench~\cite{zhang2026aacr} gives full repository context and scores reviews against defects that experts verified. In an industrial study, Cihan et al.~\cite{cihan2025practice} found that developers resolved 73.8\% of the comments from an LLM review tool. The average PR closure time also increased. These studies did not test reasoning effort, comment limits, or the cost per bug across all incoming PRs.
 
-We use the following definitions:
+\paragraph{LLM judges.} Zheng et al.~\cite{zheng2023judging} found that strong LLM judges agreed with human preferences more than 80\% of the time. The judges also showed position, verbosity, and self-enhancement biases. Our study uses LLM judges to match and confirm bugs. For this reason, we report cross-model audits and a blinded author audit (\cref{note:T14}).
+
+\section{Study design}\label{sec:2}
+
+We gave each model the same code changes and surrounding context at both effort levels. A SHA-256 hash check confirmed that the inputs were identical. We disabled repository browsing and tool use (\cref{note:T1}). Only the context-size test in \cref{sec:7} changed the surrounding code.
+
+We evaluated seven review models in two price tiers:
 \begin{itemize}
-  \item \textbf{\boldmath Comment cap ($K$):} An upfront instruction limiting a reviewer to at most $K$ comments per PR ($K = 2$ or $K = 5$).
-  \item \textbf{Mean PR recall:} For each PR, we divided the number of matched bugs by the number of known bugs, then averaged those fractions across PRs. Equal-PR weighting means two reviews with the same total match count can still differ in mean recall (for example, catching 1 of 2 bugs on one PR counts as 50\%, whereas catching 1 of 10 on another counts as 10\%). The 20-PR pilot in \cref{sec:7} instead reports pooled recall across all bugs. A blind LLM judge (GLM-5.3 on all capped benchmarks, and cross-family judges on uncapped experiments; \cref{note:T2,note:T4}) scored matches against expert references, checked by independent cross-model audits (GPT-6.2 Astra, GPT-6.3 Astra, and Claude Opus 5.5) and a 138-item blinded audit by the author (\cref{note:T10,note:T12,note:T14}).
-  \item \textbf{Clean PRs:} We selected 16 PRs with no known defects at the time of selection.
-  \item \textbf{Silent reviews:} A review was silent if it returned zero comments. A clean PR does not always produce a silent review (\cref{sec:7}).
-  \item \textbf{Cost per bug:} Total review spend divided by the number of bugs found. The benchmark PRs have a list of known bugs, so we report cost per \emph{matched} bug. The open-source PRs have no such list, so we report cost per \emph{confirmed} bug, which counts a bug only when two AI judges both confirm it. We estimated spend from recorded token counts using December 2026 uncached API list rates so prompt-cache warming does not skew comparisons. Because API prices change over time, cost ratios (such as $+48\%$ or $12\times$) are the more durable comparison. Timed-out or malformed runs count as zero catches at full spend (\cref{note:T8,note:T9}).
+  \item \textbf{Higher-cost:} GPT-6.2 Sol and Claude Sonnet 5.5.
+  \item \textbf{Low-cost:} GPT-6 Luna, Claude Haiku 5.5, Gemini 4 Hydrogen, Gemini 4 Neon, and DeepSeek V4.1 Flash.
 \end{itemize}
 
-We ran five experiments across 150 benchmark PRs (134 PRs with known bugs split into four separate sets, plus 16 clean PRs) and 172 open-source PRs from two projects (80 historical replays plus 12 prospective PRs from OpenFeature, and 80 historical replays from Metabase). \cref{tab:design} summarizes them.
+After this section, we use short names: Sol, Sonnet, Luna, Haiku, Hydrogen, Neon, and DeepSeek. Each model ran at low and high reasoning effort. DeepSeek has no low or high setting, so we used \texttt{none} and \texttt{medium}. \Crefrange{note:T1}{note:T15} give the harness details, pre-specified plans, statistical tests, cost calculations, and model IDs. The code, prompts, and analysis outputs are at \url{https://github.com/tuhinkanti/papers/tree/main/cost-of-a-bug}.
+
+We use these definitions:
+\begin{itemize}
+  \item \textbf{\boldmath Comment cap ($K$):} An instruction, given before the review, that limits a reviewer to at most $K$ comments per PR. We used $K = 2$ and $K = 5$. We also call this a comment limit.
+  \item \textbf{Pass:} One review run of a model on a PR. For two passes, we combine the comments of both runs.
+  \item \textbf{Matched bug:} A known bug that the judge links to a review comment.
+  \item \textbf{Mean PR recall:} For each PR, we divided the number of matched bugs by the number of known bugs. Then we averaged these fractions across PRs. Each PR has equal weight, so 1 match of 2 bugs counts as 50\%, and 1 match of 10 bugs counts as 10\%. The 20-PR pilot in \cref{sec:7} reports pooled recall across all bugs.
+  \item \textbf{Judges:} A blind LLM judge compared each comment with the expert-verified bug list. GLM-5.3 judged all capped benchmarks, and cross-family judges judged the uncapped experiments (\cref{note:T2,note:T4}). GPT-6.2 Astra, GPT-6.3 Astra, and Claude Opus 5.5 audited the judge results. The author also did a blinded audit of 138 items (\cref{note:T10,note:T12,note:T14}).
+  \item \textbf{Confirmed bug:} The open-source PRs have no list of known bugs. On these PRs, a bug is confirmed only when two AI judges both confirm it.
+  \item \textbf{Serious bug:} A bug with P0 or P1 severity.
+  \item \textbf{Clean PR:} A PR with no known bugs. We selected candidate PRs that matched the size of the 20 pilot PRs with bugs, within 35\% of the changed lines. The author reviewed each candidate before the study and confirmed that it had no material bugs. The author did not review the 2 Rust candidates, so we excluded them. This check kept 16 PRs in five languages (\cref{note:T1}).
+  \item \textbf{Silent review:} A review with zero comments. A clean PR does not always get a silent review (\cref{sec:7}).
+  \item \textbf{Cost per bug:} The total review cost divided by the number of matched bugs (benchmark PRs) or confirmed bugs (open-source PRs). We calculated cost from recorded token counts at December 2026 uncached API list rates. This method removes the effect of prompt caching. API prices change over time, so cost ratios (such as $12\times$) are the main comparison. A run that timed out or returned malformed output counts as zero matches at full cost (\cref{note:T8,note:T9}).
+\end{itemize}
+
+We report 95\% confidence intervals (CIs) from a percentile bootstrap with 10,000 resamples. For the benchmark PRs, we resampled repositories, because PRs from the same repository can be correlated. For the 20-PR pilot and the open-source PRs, we resampled PRs. The clean-PR analysis used 5,000 PR resamples. For the pre-specified contrasts, we computed p-values with a sign-flip permutation test on repository totals. Then we applied the Holm correction. Before the 75-PR test, we defined a meaningful gain as an increase of at least 5 percentage points (pp) in mean PR recall. A CI wholly below $+5$~pp rules out a meaningful gain. A CI that includes both 0 and $+5$~pp is inconclusive. The code in the repository gives the random seeds.
+
+We ran five experiments (\cref{tab:design}). The benchmark set has 150 PRs: 134 PRs with known bugs in four separate sets, and 16 clean PRs. The open-source set has 180 PRs from two projects: 80 historical and 20 new OpenFeature PRs, and 80 historical Metabase PRs.
 
 \begin{table}[!htb]
 \caption{Overview of the five experiments. $K$ is the maximum number of comments per PR.}\label{tab:design}
 \footnotesize
-\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.95in}>{\raggedright\arraybackslash}p{1.45in}>{\raggedright\arraybackslash}p{0.80in}X>{\raggedright\arraybackslash}p{1.05in}c@{}}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.85in}>{\raggedright\arraybackslash}p{1.55in}>{\raggedright\arraybackslash}p{0.80in}X>{\raggedright\arraybackslash}p{1.05in}c@{}}
 \toprule
-\textbf{Experiment} & \textbf{PRs \& Runs} & \textbf{Comment Limit} & \textbf{Question Answered} & \textbf{Models Tested} & \textbf{Sec.} \\
+Experiment & PRs and runs & Comment cap & Question & Models & Section \\
 \midrule
-\textbf{1. Review-length check} & 16 buggy PRs from 15 repos (759/768 scored) & Uncapped, then trimmed to match & Does higher effort hold up at equal comment counts? & Sol, Luna, Neon, Hydrogen & \S\ref{sec:3} \\
-\textbf{2. Capped benchmarks \& repeatability} & 23 initial PRs ($K{=}2,5$) + \textbf{75 pre-registered PRs} (1,125 runs: 675 low-cost + 450 higher-cost) + 392 Study B runs + 16 clean PRs & Upfront cap ($K{=}2$; $K{=}5$ on 23 PRs) & Does higher effort pay off under a cap, how do five models compare across effort levels, and how noisy are single runs? & Sol, Luna, Sonnet 5.5, Hydrogen, Haiku 5.5 & \S\ref{sec:4}, \ref{sec:5} \\
-\textbf{3. Open-source PR streams} & 80 historical + 12 prospective OpenFeature; 80 historical Metabase (68 complete); 56 silent user PRs audited & Upfront cap ($K{=}2$) & How do silent and bot PRs change cost per bug, and what do silent reviews miss? & Luna; Haiku 5.5 (160 historical); Sonnet 5.5 (12 new); Astra \& Opus (audit) & \S\ref{sec:6} \\
-\textbf{4. Clean PRs \& early pilot} & 16 clean PRs (576 runs) + 20 buggy pilot PRs (241 known bugs) & Uncapped & What operational risks (clean-PR comments, token cutoffs) appear without a cap? & Sonnet 5.5, Sol, DeepSeek V4.1 Flash & \S\ref{sec:7} \\
-\textbf{5. Added context \& filtering} & Context-size tests (pilot + 16-PR set); 10-PR second-pass filter test & Uncapped & Can added repository code or second-pass filtering substitute for effort? & Sol, Luna, Sonnet 5.5, DeepSeek, Neon, Hydrogen & \S\ref{sec:7} \\
+Review-length check & 16 PRs with bugs from 15 repositories (759 of 768 reviews scored) & None, then cut to match & Does high effort find more bugs at equal comment counts? & Sol, Luna, Neon, Hydrogen & 3 \\
+Capped benchmarks and repeat runs & 23 initial PRs ($K = 2$ and $K = 5$). 75 pre-specified PRs (1,125 runs). 392 repeat runs on the same 98 PRs (Study B). 16 clean PRs. & $K = 2$ ($K = 5$ on the 23 initial PRs) & Does high effort find more bugs under a cap? How do five models compare? How much do repeat runs vary? & Sol, Sonnet, Luna, Haiku, Hydrogen & 4, 5 \\
+Open-source PR streams & 80 historical and 20 new OpenFeature PRs. 80 historical Metabase PRs (68 complete). Audit of 56 silent user PRs. & $K = 2$ & How do silent and bot PRs change the cost per bug? What do silent reviews miss? & Luna and Haiku (160 historical PRs), Sonnet (20 new PRs), Astra and Opus (audit) & 6 \\
+Clean PRs and early pilot & 16 clean PRs (576 runs). 20 pilot PRs with bugs (241 known bugs). & None & Which operational risks appear without a cap, such as comments on clean PRs and token cutoffs? & Sonnet, Sol, DeepSeek & 7 \\
+Added context and filtering & Context-size tests (pilot and 16-PR set). A 10-PR test of a second filter pass. & None & Can added repository code or a second filter pass replace high effort? & Sol, Luna, Sonnet, DeepSeek, Neon, Hydrogen & 7 \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-\section{Recall at Equal Comment Counts}\label{sec:3}
+\section{Recall at equal comment counts}\label{sec:3}
 
-\paragraph{Setup.} 16 buggy PRs from 15 separate repositories (759 of 768 reviews scored by a Claude judge). Claude reviewers were excluded here to keep judging cross-family. Models reviewed the PR diff plus relevant repository files with no comment limit, and we matched review lengths after generation (\cref{note:T4}).
+\paragraph{Setup.} We used 16 PRs with bugs from 15 repositories. Each model reviewed each PR two times at each effort level. Each model saw the PR diff and the relevant repository files, with no comment cap. Claude Sonnet 5.5 at low effort judged the reviews and scored 759 of 768 of them. We did not test Claude reviewers here, so the judge came from a different model family than each reviewer (\cref{note:T4}).
 
-When models could post unlimited comments, raising reasoning effort increased recall across all four models tested, by $+1.62$ to $+11.53$ percentage points (pp). However, high-effort reviews were also longer.
+Without a comment cap, Neon, Hydrogen, and Sol had higher mean PR recall at high effort, and all three CIs were above zero. These three models also posted more comments at high effort. Luna was different. Its gain had a CI that included zero, and it posted fewer comments at high effort (\cref{tab:volume}).
 
-To separate review quality from review length, we controlled for comment count. On each PR, we kept the low-effort review as written and trimmed the paired high-effort review to the exact same number of comments, keeping its highest-severity findings first. For example, if a low-effort review posted three comments and its high-effort pair posted six, we kept only the three highest-severity comments from the high-effort review. Once comment counts matched, the high-effort gains disappeared (\cref{tab:volume,note:T4}).
+To separate the effect of effort from the effect of review length, we matched comment counts after each review was complete. On each PR, we kept the low-effort review as written. From the high-effort review, we kept at most the same number of comments, with the most severe comments first. For example, if the low-effort review had three comments and the high-effort review had six, we kept the three most severe high-effort comments. If the high-effort review was shorter, we kept all of its comments.
+
+After this match, all four 95\% CIs included zero. We also calculated the expected difference if we chose the same number of high-effort comments at random. This difference was also small, and all four CIs included zero (\cref{fig:volume}). Thus, the result did not depend on how we ranked severity.
+
+This method does not let a model choose which comments to keep. \Cref{sec:4} tests a cap that the model gets before the review.
 
 \begin{table}[!htb]
-\caption{Change in recall from low to high reasoning effort on 16 buggy PRs, before and after matching comment counts.}\label{tab:volume}
+\caption{Change in mean PR recall from low to high effort on 16 PRs with bugs, before and after we matched comment counts. Values are in pp, with 95\% CIs from a repository bootstrap.}\label{tab:volume}
 \footnotesize
-\begin{tabularx}{\linewidth}{@{}Xrrr@{}}
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{1.25in}XXX@{}}
 \toprule
-\textbf{Model} & \textbf{Unlimited} & \textbf{Top-severity match} & \textbf{Random match} \\
+Model & Total comments (32 reviews), low to high & No cap & Matched, most severe first & Matched, random choice \\
 \midrule
-Gemini 4 Neon & $+11.53$~pp & \textbf{\boldmath $-0.33$~pp} & $-1.06$~pp \\
-Gemini 4 Hydrogen & $+5.55$~pp & \textbf{\boldmath $-0.11$~pp} & $-1.14$~pp \\
-GPT-6.2 Sol & $+3.69$~pp & \textbf{\boldmath $-0.25$~pp} & $-0.44$~pp \\
-GPT-6 Luna & $+1.62$~pp & \textbf{\boldmath $-0.93$~pp} & $-0.93$~pp \\
+Neon & 55 to 104 & $+11.53$ [$+4.86$, $+19.37$] & $-0.33$ [$-3.33$, $+2.50$] & $-1.06$ [$-3.68$, $+1.17$] \\
+Hydrogen & 26 to 62 & $+5.55$ [$+1.72$, $+10.77$] & $-0.11$ [$-2.26$, $+1.47$] & $-1.14$ [$-3.17$, $+0.63$] \\
+Sol & 78 to 106 & $+3.69$ [$+0.80$, $+6.94$] & $-0.25$ [$-2.43$, $+2.30$] & $-0.44$ [$-1.82$, $+1.02$] \\
+Luna & 37 to 34 & $+1.62$ [$-2.68$, $+6.02$] & $-0.93$ [$-4.17$, $+2.31$] & $-0.93$ [$-4.17$, $+2.31$] \\
 \bottomrule
 \end{tabularx}
 \end{table}
-
-None of the four length-matched differences was distinguishable from zero (all four 95\% confidence intervals included zero). We also calculated the expected recall for a random selection of the same number of comments. Selecting comments at random also yielded small negative differences ($-1.14$ to $-0.44$~pp, all four 95\% confidence intervals including zero), which weakens the explanation that noisy severity labels caused the drop (\cref{fig:volume}; \cref{note:T4}).
 
 \begin{figure}[!htb]
 \centering
 \includegraphics[width=\linewidth]{figures/fig1_volume_illusion.pdf}
-\caption{Unlimited vs.\ Length-Matched Recall Gains on 16 Buggy PRs. (A) High minus low recall without a comment limit. (B) High-effort reviews trimmed to match low-effort comment counts, keeping the most severe comments. (C) Expected difference when picking the same number of comments at random. Note the narrower horizontal scale ($-2$ to $+2$~pp) in Panels B and C (\cref{note:T4}).}\label{fig:volume}
+\caption[Change in mean PR recall from low to high effort on 16 PRs with bugs]{Change in mean PR recall from low to high effort on 16 PRs with bugs. Bars show 95\% CIs from a repository bootstrap.\newline
+Panel A: No comment cap.\newline
+Panel B: High-effort reviews cut to the low-effort comment count, with the most severe comments first.\newline
+Panel C: Expected difference for a random choice of the same number of high-effort comments.\newline
+Panels B and C use a narrower horizontal scale than Panel A.}\label{fig:volume}
 \end{figure}
 
-Because trimming after generation gives a model no chance to pick which comments to keep, \cref{sec:4} tests an upfront cap.
+\section{Reasoning effort under a two-comment cap}\label{sec:4}
 
-\section{Reasoning Effort Under a Two-Comment Limit}\label{sec:4}
+This section reports three tests with a two-comment cap ($K = 2$). In the first test, five models reviewed 75 new benchmark PRs from 40 repositories, with 1,125 reviews in total. The second test is an earlier test on 23 PRs at $K = 2$ and $K = 5$. In the third test, Study B ran 392 new Luna reviews on all 98 PRs (\cref{note:T5,note:T9,note:T10,note:T11,note:T12,note:T13}).
 
-\paragraph{Setup.} We tested five models on 75 pre-registered PRs under a two-comment cap (1,125 reviews across 40 repositories), compared them with an earlier 23-PR test ($K{=}2$ and $K{=}5$), and ran a 392-review repeatability check across all 98 PRs (\cref{note:T5,note:T9,note:T10,note:T11,note:T12,note:T13}).
+\subsection{Pre-specified test on 75 new PRs}\label{sec:4.1}
 
-\subsection{Pre-registered test across five models (75 new PRs, \texorpdfstring{$K = 2$}{K = 2})}\label{sec:4.1}
+We pre-specified a test on 75 new AACR-Bench PRs from 40 repositories, with 493 known bugs. The system prompt told each model to post at most two comments per PR. We applied the pre-specified $+5$~pp rule from \cref{sec:2}.
 
-We pre-registered a benchmark of 75 new AACR-Bench PRs across 40 repositories (493 known bugs) with an upfront limit of at most 2 comments per PR. Before the study, we defined a meaningful gain as an increase of at least 5 percentage points in mean recall. If a model's 95\% confidence interval (CI) stayed entirely below $+5$~pp, we ruled out a meaningful gain. If it crossed both 0 and $+5$~pp, we marked the result inconclusive.
+Each of the five models reviewed each PR in three passes: two low-effort passes (\texttt{low1} and \texttt{low2}) and one high-effort pass (\texttt{high}). The second low pass has two uses. It measures the change from one run to the next (\texttt{low2} $-$ \texttt{low1}). It also gives a two-pass baseline that combines \texttt{low1} and \texttt{low2}, with up to four comments per PR. GLM-5.3 graded all reviews blind. On the sampled reviews in each batch, the Astra auditors agreed with GLM-5.3 on 80\% to 90\% of the reviews (\cref{note:T10,note:T12,note:T13}).
 
-We tested three low-cost models (GPT-6 Luna, Claude Haiku 5.5, and Gemini 4 Hydrogen) and two higher-cost models (GPT-6.2 Sol and Claude Sonnet 5.5). Each model reviewed every PR three times: two low-effort passes (\texttt{low1}, \texttt{low2}) and one high-effort pass (\texttt{high}), totaling 1,125 reviews (675 low-cost + 450 higher-cost). Running a second low-effort pass let us measure run-to-run noise ($\texttt{low2} - \texttt{low1}$) and test a multi-pass baseline combining both low passes (allowing up to 4 comments total). GLM-5.3 graded all reviews blind, and independent Astra checks matched GLM-5.3 on 80\% to 90\% of sampled reviews across every batch (\cref{note:T10,note:T12,note:T13}).
-
-Only GPT-6.2 Sol showed a statistically significant recall gain at high effort ($+4.63$~pp, or $+3.38$~pp without two unresolved low-effort grades). The estimate was below five percentage points, although its confidence interval included larger gains. Hydrogen showed no meaningful gain, and results for Luna, Haiku, and Sonnet were inconclusive. High effort raised cost per matched bug by 19\% to 157\% across all five models (\cref{tab:k2}; \cref{fig:k2}, Panel~A).
+At high effort, only Sol had a significant gain in mean PR recall: $+4.63$~pp (95\% CI $+1.63$ to $+8.08$). Without the two unresolved low-effort grades, the gain was $+3.38$~pp. The CI includes gains above $+5$~pp, so the data does not show if the gain is meaningful. For Hydrogen, the CI was wholly below $+5$~pp, so we ruled out a meaningful gain. The results for Luna, Haiku, and Sonnet were inconclusive. For all five models, high effort increased the cost per matched bug by a factor of 1.19 to 2.57 (\cref{tab:k2} and \cref{fig:k2}, Panel~A).
 
 \begin{table}[!htb]
-\caption{Results on the 75 pre-registered PRs with at most two comments per PR ($K = 2$).}\label{tab:k2}
+\caption{Results on the 75 pre-specified PRs with a two-comment cap ($K = 2$).}\label{tab:k2}
 \scriptsize
 \setlength{\tabcolsep}{3pt}
-\begin{tabularx}{\linewidth}{@{}Xrrlrr@{}}
+\begin{tabularx}{\linewidth}{@{}lR{0.5in}R{0.5in}XR{0.6in}R{0.9in}@{}}
 \toprule
-\textbf{Model and policy} & \textbf{Matches} & \textbf{Recall} & \textbf{\boldmath High $-$ low (95\% CI, verdict)} & \textbf{Comm./PR} & \textbf{USD / match} \\
+Model and pass & Matched bugs & Mean PR recall & High $-$ low1, pp (95\% CI), verdict & Comments per PR & Cost per matched bug (USD) \\
 \midrule
-GPT-6 Luna $\cdot$ low1 & 33 & 8.44\% & --- & 0.73 & \textbf{\boldmath \$0.00254} \\
-GPT-6 Luna $\cdot$ high & 33 & 10.40\% & $+1.97$~pp [$-1.55, +5.45$] \emph{(inconclusive)} & 0.87 & \$0.00376 \emph{(+48\%)} \\
-GPT-6 Luna $\cdot$ two low & \textbf{44} & 10.57\% & --- & 1.51 & \$0.00395 \\
-Claude Haiku 5.5 $\cdot$ low1 & \textbf{68} & 20.77\% & --- & 1.88 & \textbf{\boldmath \$0.00344} \\
-Claude Haiku 5.5 $\cdot$ high & 68 & 23.54\% & $+2.76$~pp [$-0.81, +7.00$] \emph{(inconclusive)} & 1.92 & \$0.00548 \emph{(+59\%)} \\
-Claude Haiku 5.5 $\cdot$ two low & \textbf{96} & \textbf{26.45\%} & --- & 3.69 & \textbf{\boldmath \$0.00496} \\
-Gemini 4 Hydrogen $\cdot$ low1 & 39 & 12.85\% & --- & 0.76 & \textbf{\boldmath \$0.00650}$^*$ \\
-Gemini 4 Hydrogen $\cdot$ high & 45 & 12.87\% & \textbf{\boldmath $+0.02$~pp [$-3.69, +3.01$]} \emph{(ruled out)} & 1.16 & \$0.01668$^*$ \emph{(+157\%)} \\
-Gemini 4 Hydrogen $\cdot$ two low & \textbf{46} & \textbf{13.67\%} & --- & 1.47 & \textbf{\boldmath \$0.01102}$^*$ \\
+GPT-6 Luna, low1 & 33 & 8.44\% & -- & 0.73 & 0.00254 \\
+GPT-6 Luna, high & 33 & 10.40\% & $+1.97$ [$-1.55$, $+5.45$], inconclusive & 0.87 & 0.00376 ($1.48\times$) \\
+GPT-6 Luna, two low & 44 & 10.57\% & -- & 1.51 & 0.00395 \\
+Claude Haiku 5.5, low1 & 68 & 20.77\% & -- & 1.88 & 0.00344 \\
+Claude Haiku 5.5, high & 68 & 23.54\% & $+2.76$ [$-0.81$, $+7.00$], inconclusive & 1.92 & 0.00548 ($1.59\times$) \\
+Claude Haiku 5.5, two low & 96 & 26.45\% & -- & 3.69 & 0.00496 \\
+Gemini 4 Hydrogen, low1 & 39 & 12.85\% & -- & 0.76 & 0.00650$^*$ \\
+Gemini 4 Hydrogen, high & 45 & 12.87\% & $+0.02$ [$-3.69$, $+3.01$], ruled out & 1.16 & 0.01668$^*$ ($2.57\times$) \\
+Gemini 4 Hydrogen, two low & 46 & 13.67\% & -- & 1.47 & 0.01102$^*$ \\
 \midrule
-GPT-6.2 Sol $\cdot$ low1 & 45 & 12.37\% & --- & 1.51 & \$0.04004 \\
-GPT-6.2 Sol $\cdot$ high & 51 & 17.00\% & \textbf{\boldmath $+4.63$~pp [$+1.63, +8.08$]} \emph{(sig.\ gain)} & 1.61 & \$0.04747 \emph{(+19\%)} \\
-GPT-6.2 Sol $\cdot$ two low & \textbf{55} & 15.97\% & --- & 3.00 & \$0.06550 \\
-Claude Sonnet 5.5 $\cdot$ low1 & 73 & 22.42\% & --- & 1.84 & \$0.04168$^\dagger$ \\
-Claude Sonnet 5.5 $\cdot$ high & 75 & 23.33\% & $+0.92$~pp [$-3.80, +5.90$] \emph{(inconclusive)} & 1.68 & \$0.05847$^\dagger$ \emph{(+40\%)} \\
-Claude Sonnet 5.5 $\cdot$ two low & \textbf{98} & \textbf{28.82\%} & --- & 3.73 & \$0.06251$^\dagger$ \\
+GPT-6.2 Sol, low1 & 45 & 12.37\% & -- & 1.51 & 0.04004 \\
+GPT-6.2 Sol, high & 51 & 17.00\% & $+4.63$ [$+1.63$, $+8.08$], significant, CI includes $+5$~pp & 1.61 & 0.04747 ($1.19\times$) \\
+GPT-6.2 Sol, two low & 55 & 15.97\% & -- & 3.00 & 0.06550 \\
+Claude Sonnet 5.5, low1 & 73 & 22.42\% & -- & 1.84 & 0.04168$^\dagger$ \\
+Claude Sonnet 5.5, high & 75 & 23.33\% & $+0.92$ [$-3.80$, $+5.90$], inconclusive & 1.68 & 0.05847$^\dagger$ ($1.40\times$) \\
+Claude Sonnet 5.5, two low & 98 & 28.82\% & -- & 3.73 & 0.06251$^\dagger$ \\
 \bottomrule
 \end{tabularx}
-\tablenote{Two low allows up to four comments per PR. ``Ruled out'' means the interval stays below $+5$~pp, so we ruled out a meaningful gain. Malformed JSON replies and unresolved judge grades count as zero matches at full cost: Luna low1 had 4 malformed; Hydrogen high had 1 malformed and 1 unresolved; and Sol low1, Sonnet low1, and Sonnet high had 2, 6, and 1 unresolved. $^*$Hydrogen pricing uses the \$0.10/\$0.50 per million tokens fast-tier rate, including $\sim$11k fixed system-prompt tokens per call; under the higher \$1.50/\$7.50 Gemini rate, dollar figures scale by $15\times$ with the same $2.57\times$ high/low cost ratio (\cref{note:T12}). $^\dagger$Sonnet USD reflects uncached API list rates; CLI-billed cost was \$0.0777/match at \texttt{low1}, \$0.0936/match at \texttt{high}, and \$0.1162/match for \texttt{two low} (\cref{note:T13}).}
+\tablenote{The two-low row combines \texttt{low1} and \texttt{low2} and allows up to four comments per PR. A malformed JSON reply or an unresolved judge grade counts as zero matched bugs at full cost. Luna \texttt{low1} had 4 malformed replies. Hydrogen \texttt{high} had 1 malformed reply and 1 unresolved grade. Sol \texttt{low1}, Sonnet \texttt{low1}, and Sonnet \texttt{high} had 2, 6, and 1 unresolved grades. $^*$Hydrogen costs use the fast-tier rate of \$0.10 per million input tokens and \$0.50 per million output tokens. Each call includes about 11,000 fixed system-prompt tokens. At the standard Gemini rate of \$1.50 and \$7.50, all Hydrogen costs are 15 times higher, and the high/low1 ratio stays at 2.57 (\cref{note:T12}). $^\dagger$Sonnet costs use uncached API list rates. The CLI cost per matched bug was \$0.0777 for \texttt{low1}, \$0.0936 for \texttt{high}, and \$0.1162 for two low (\cref{note:T13}).}
 \end{table}
 
 \begin{itemize}
-  \item Equal-PR weighting (\S\ref{sec:2}) explains why Luna and Haiku had identical match counts at low and high effort yet slightly higher mean PR recall at high effort, and why Hydrogen's mean PR recall stayed flat despite six additional matches. Dropping unresolved grades did not change any low-cost verdict (\cref{note:T10,note:T12}).
-  \item For Sonnet, excluding the seven PRs with an unresolved grade turned its $+0.92$~pp estimate negative ($-1.54$~pp), while high effort more than tripled latency (5.6s to 18.4s per PR). For Sol, high effort more than doubled latency (11.9s to 29.5s) and still left Sol behind low-effort Haiku (\cref{note:T13}).
-  \item Repeat low-effort runs (\texttt{low2} $-$ \texttt{low1}) shifted recall by roughly 1~pp or less for Luna ($-0.62$~pp), Haiku ($-0.67$~pp), and Sol ($+1.02$~pp). Sonnet's estimated difference fell from $+2.34$ to $+0.07$~pp after excluding unresolved grades. Hydrogen dropped by 2.73~pp (95\% CI [$-5.11, -0.62$]), far larger than its $+0.02$~pp high-effort change (\cref{note:T12,note:T13}). Comparing high effort against each model's two-run low average left Sol at $+4.12$~pp and Sonnet at $-0.25$~pp (95\% CI [$-3.81, +3.29$], ruling out a 5-point gain) (\cref{note:T13}).
-  \item With up to four comments per PR instead of two, combining \texttt{low1} and \texttt{low2} matched more bugs than one high-effort pass for every model, lowering cost per match for Haiku and Hydrogen and raising it for Luna, Sol, and Sonnet (\cref{note:T10,note:T12,note:T13}).
+  \item Mean PR recall gives equal weight to each PR (\cref{sec:2}). This explains two results. First, Luna and Haiku had the same matched-bug counts at \texttt{low1} and \texttt{high}, but a slightly higher mean PR recall at \texttt{high}. Second, Hydrogen had 6 more matched bugs at \texttt{high}, but its mean PR recall did not change. When we dropped the unresolved grades, no low-cost verdict changed (\cref{note:T10,note:T12}).
+  \item For Sonnet, the $+0.92$~pp gain became $-1.54$~pp when we dropped the seven PRs with an unresolved grade. High effort increased the latency per PR from 5.6~s to 18.4~s for Sonnet and from 11.9~s to 29.5~s for Sol. At high effort, Sol had a lower mean PR recall than Haiku at low effort (17.00\% and 20.77\%) (\cref{note:T13}).
+  \item Between the two low-effort passes (\texttt{low2} $-$ \texttt{low1}), mean PR recall changed by 1~pp or less for Luna ($-0.62$~pp), Haiku ($-0.67$~pp), and Sol ($+1.02$~pp). For Sonnet, the change was $+2.34$~pp, and $+0.07$~pp without the unresolved grades. For Hydrogen, the change was $-2.73$~pp (95\% CI $-5.11$ to $-0.62$). This is larger than the Hydrogen high-effort gain of $+0.02$~pp (\cref{note:T12,note:T13}).
+  \item We also compared \texttt{high} with the mean of the two low passes. The gain was $+4.12$~pp for Sol and $-0.25$~pp for Sonnet (95\% CI $-3.81$ to $+3.29$). The Sonnet CI is wholly below $+5$~pp, so this comparison rules out a meaningful gain for Sonnet (\cref{note:T13}).
+  \item For each model, the two-low baseline matched more bugs than one high-effort pass, with up to four comments per PR. Its cost per matched bug was lower than \texttt{high} for Haiku and Hydrogen, and higher for Luna, Sol, and Sonnet (\cref{note:T10,note:T12,note:T13}).
 \end{itemize}
 
 \begin{figure}[!htb]
 \centering
 \includegraphics[width=\linewidth]{figures/fig2_k2_forest.pdf}
-\caption{Upfront $K = 2$ Reasoning-Effort Gains and Study B Repeatability Check. (A) High minus low recall (dots) with 95\% error bars across all five models on the same 75 PRs ($^*p = 0.0070$ for Sol) (\cref{note:T10,note:T12,note:T13}). (B) Study B rerun of Luna across all 98 PRs (23 original plus 75 new), with 95\% error bars for each cohort estimate (\cref{note:T11}).}\label{fig:k2}
+\caption[Gains from high effort with a two-comment cap, and the Study B repeatability check]{Gains from high effort with a two-comment cap, and the Study B repeatability check.\newline
+Panel A: High $-$ low1 mean PR recall for the five models on the same 75 PRs. Dots show the estimates, and bars show 95\% CIs. An asterisk marks a gain that is significant after Holm correction (\cref{note:T10,note:T12,note:T13}).\newline
+Panel B: Luna gains on the 23 original PRs and the 75 new PRs, from the earlier tests and from Study B. Bars show 95\% CIs (\cref{note:T11}).}\label{fig:k2}
 \end{figure}
 
-\subsection{Why our earlier 23-PR test looked different}
+\subsection{Comparison with the earlier 23-PR test}\label{sec:4.2}
 
-An earlier $K = 2$ test on 23 PRs across 16 repositories (217 known bugs) looked different in both directions: the two low-cost models showed clear gains that did not recur on 75 PRs, while GPT-6.2 Sol looked slightly negative ($-1.55$~pp) on 23 PRs before gaining $+4.63$~pp on 75 PRs (\cref{note:T5,note:T9}). Widening the cap to $K = 5$ on those same 23 PRs reduced Luna's estimated gain from $+8.73$ to $+3.58$~pp and increased Hydrogen's from $+4.92$ to $+10.35$~pp (\cref{tab:early}).
+An earlier test used 23 PRs from 16 repositories, with 217 known bugs, at $K = 2$. Its results were different from the 75-PR results in two directions. Luna and Hydrogen had significant gains at high effort, but these gains did not occur on the 75 PRs. Sol changed by $-1.55$~pp on the 23 PRs and gained $+4.63$~pp on the 75 PRs (\cref{note:T5,note:T9}). With a five-comment cap ($K = 5$) on the same 23 PRs, the Luna gain decreased from $+8.73$~pp to $+3.58$~pp. The Hydrogen gain increased from $+4.92$~pp to $+10.35$~pp (\cref{tab:early}).
 
 \begin{table}[!htb]
-\caption{Recall gain from higher effort on the earlier 23-PR set under two comment caps.}\label{tab:early}
+\caption{Gain in mean PR recall from high effort on the earlier 23 PRs, with two comment caps.}\label{tab:early}
 \footnotesize
-\begin{tabularx}{\linewidth}{@{}Xrr@{}}
+\begin{tabularx}{\linewidth}{@{}Xrll@{}}
 \toprule
-\textbf{\boldmath Model (paired $n$)} & \textbf{\boldmath $K = 2$ gain (high $-$ low, 95\% CI)} & \textbf{\boldmath $K = 5$ gain (high $-$ low, 95\% CI)} \\
+Model & Paired PRs ($K = 2$, $K = 5$) & $K = 2$: high $-$ low, pp (95\% CI) & $K = 5$: high $-$ low, pp (95\% CI) \\
 \midrule
-GPT-6.2 Sol \emph{($n=21$)} & $-1.55$~pp [$-4.89, +1.62$] & $-1.00$~pp \\
-Claude Sonnet 5.5 \emph{($n=21$)} & $+1.16$~pp [$-3.03, +5.19$] & --- \\
-GPT-6 Luna \emph{($n=23$ at $K{=}2$, $22$ at $K{=}5$)} & \textbf{\boldmath $+8.73$~pp [$+3.19, +16.06$]} & $+3.58$~pp [$-1.22, +7.34$] \\
-Gemini 4 Hydrogen \emph{($n=23$)} & \textbf{\boldmath $+4.92$~pp [$+1.65, +8.88$]} & $+10.35$~pp [$+5.37, +16.16$] \\
+GPT-6.2 Sol & 21, 23 & $-1.55$ [$-4.89$, $+1.62$] & $-1.00$ [$-3.79$, $+2.11$] \\
+Claude Sonnet 5.5 & 21, not run & $+1.16$ [$-3.03$, $+5.19$] & not run \\
+GPT-6 Luna & 23, 22 & $+8.73$ [$+3.19$, $+16.06$] & $+3.58$ [$-1.22$, $+7.34$] \\
+Gemini 4 Hydrogen & 23, 23 & $+4.92$ [$+1.65$, $+8.88$] & $+10.35$ [$+5.37$, $+16.16$] \\
 \bottomrule
 \end{tabularx}
-\tablenote{Paired counts reflect PRs with complete valid grades (19 shared PRs across Sol, Sonnet, and Luna; \cref{note:T5}). A blinded audit by the author of 30 sampled $K = 2$ matches from this set confirmed 30/30 judge matches, 28/30 valid bugs, and 21/30 high-severity P1 bugs (\cref{note:T14}).}
+\tablenote{A paired PR has valid grades for both passes. Nineteen PRs have valid grades for Sol, Sonnet, and Luna (\cref{note:T5}). The author did a blind audit of 30 sampled $K = 2$ matches from this set. The audit confirmed 30 of 30 judge matches, 28 of 30 valid bugs, and 21 of 30 P1 bugs (\cref{note:T14}).}
 \end{table}
 
-Why did Luna's $+8.73$~pp gain drop to $+1.97$~pp on the 75 new PRs? Luna's high-effort recall was nearly identical on the two sets, 10.33\% and 10.40\%. Its low-effort recall differed by nearly seven points (1.60\% vs.\ 8.44\%, while a second low-effort pass in the earlier 23-PR study had already scored 5.90\%; \cref{note:T10}).
+The Luna gain decreased from $+8.73$~pp on the 23 PRs to $+1.97$~pp on the 75 PRs. The high-effort mean PR recall was almost the same on the two sets (10.33\% and 10.40\%). The \texttt{low1} mean PR recall was different by 6.84~pp (1.60\% and 8.44\%). In the 23-PR test, a second low-effort pass already had a mean PR recall of 5.90\% (\cref{note:T10}).
 
-To see whether the gap persisted, we ran a repeatability study (Study B), repeating each effort setting twice on identical SHA-256-verified packets across all 98 PRs (392 fresh Luna $K = 2$ reviews across 23 original plus 75 new PRs; 90\% Astra agreement; \cref{tab:studyb}; \cref{fig:k2}, Panel~B; \cref{note:T11}).
+To find out if the difference continues, we ran a repeatability study (Study B). Study B ran each effort setting twice on all 98 PRs, with the same SHA-256-verified input packets. This gave 392 new Luna reviews at $K = 2$ on the 23 original PRs and the 75 new PRs. The Astra auditors agreed with GLM-5.3 on 54 of 60 sampled reviews (90\%) (\cref{tab:studyb}, \cref{fig:k2} Panel~B, and \cref{note:T11}).
 
 \begin{table}[!htb]
-\caption{Repeatability of GPT-6 Luna's recall at $K = 2$ (Study B).}\label{tab:studyb}
+\caption{Repeatability of GPT-6 Luna mean PR recall at $K = 2$ (Study B).}\label{tab:studyb}
 \footnotesize
 \begin{tabularx}{\linewidth}{@{}Xrrr@{}}
 \toprule
-\textbf{\boldmath GPT-6 Luna ($K = 2$)} & \textbf{Original (23 PRs)} & \textbf{Follow-up (75 PRs)} & \textbf{\boldmath Gap (Orig $-$ New)} \\
+Measure & Original 23 PRs & New 75 PRs & Difference (original $-$ new) \\
 \midrule
-Earlier \texttt{low1} $\to$ \texttt{high} recall & 1.60\% $\to$ 10.33\% & 8.44\% $\to$ 10.40\% & --- \\
-\textbf{Earlier gain (\texttt{high} $-$ \texttt{low1})} & \textbf{\boldmath $+8.73$~pp} & \textbf{\boldmath $+1.97$~pp} & \textbf{\boldmath $+6.76$~pp} \\
-Fresh low $\to$ high recall \emph{(2-run means)} & 7.93\% $\to$ 9.85\% & 8.08\% $\to$ 9.51\% & --- \\
-\textbf{Fresh gain \emph{(2-run mean, 95\% CI)}} & \textbf{\boldmath $+1.92$~pp [$-1.11, +5.09$]} & \textbf{\boldmath $+1.43$~pp [$-1.09, +4.15$]} & \textbf{\boldmath $+0.49$~pp [$-3.54, +4.65$]} \\
-PRs changing recall between repeat runs \emph{(low vs.\ high)} & 26.1\% vs.\ \textbf{13.0\%} & 25.3\% vs.\ \textbf{14.7\%} & --- \\
+Earlier tests, \texttt{low1} $\to$ \texttt{high} & 1.60\% $\to$ 10.33\% & 8.44\% $\to$ 10.40\% & -- \\
+Earlier gain (\texttt{high} $-$ \texttt{low1}) & $+8.73$~pp & $+1.97$~pp & $+6.76$~pp \\
+Study B, low $\to$ high (mean of 2 passes) & 7.93\% $\to$ 9.85\% & 8.08\% $\to$ 9.51\% & -- \\
+Study B gain, pp (95\% CI) & $+1.92$ [$-1.11$, $+5.09$] & $+1.43$ [$-1.09$, $+4.15$] & $+0.49$ [$-3.54$, $+4.65$] \\
+PRs with a recall change between repeat passes, low / high & 26.1\% / 13.0\% & 25.3\% / 14.7\% & -- \\
+Mean absolute change between repeat passes, low / high (pp) & 3.27 / 2.24 & 4.60 / 3.68 & -- \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-The gap between the estimated gains fell from $+6.76$ to $+0.49$~pp (95\% CI, $-3.54$ to $+4.65$): on the exact same 23 PRs, fresh low-effort recall rose to 7.93\%, matching the 8.08\% on the 75 new PRs, while high effort stayed near 10\%. Because we reran the tests later, we cannot separate run variation from model or judge changes (though the earlier 5.90\% second low pass points toward run variation).
+In Study B, the difference between the two gains decreased from $+6.76$~pp to $+0.49$~pp (95\% CI $-3.54$ to $+4.65$). On the same 23 PRs, the low-effort mean PR recall increased to 7.93\%, close to the 8.08\% on the 75 new PRs. The high-effort mean PR recall stayed near 10\%. We ran Study B after the earlier tests. Thus, we cannot separate the change from one run to the next from changes in the model or the judge. The earlier second low pass at 5.90\% is consistent with run-to-run change.
 
-Recall changed less frequently between high-effort runs (13.0\% to 14.7\% of PRs) than between low-effort runs (25.3\% to 26.1\%), though the average size of those swings across all PRs stayed similar. Eleven low-effort retries lacked initial-attempt usage receipts (\cref{note:T11}).
+Mean PR recall changed on fewer PRs between high-effort passes (13.0\% to 14.7\% of PRs) than between low-effort passes (25.3\% to 26.1\%). Across all PRs, the mean absolute change was about 1~pp smaller at high effort (2.24 and 3.68~pp) than at low effort (3.27 and 4.60~pp). Eleven low-effort retries have no usage record for the first attempt (\cref{note:T11}).
 
-\section{Cost and Recall for Five Models at Low Effort}\label{sec:5}
+\section{Cost and mean PR recall at low effort}\label{sec:5}
 
-\paragraph{Setup.} We compared all five models on the 75 benchmark PRs from \cref{sec:4} (including 450 valid reviews for Sol and Sonnet, with 80\% to 90\% Astra judge agreement). We also rated the severity of all 493 bugs (checked by a 36-item blinded author audit) and ran 128 $K{=}2$ reviews on 16 clean PRs with cross-model and author false-alarm audits (\cref{note:T9,note:T12,note:T13,note:T14}).
+This section compares the five models from \cref{sec:4} at low effort on the same 75 PRs. It also reports two checks. In the first check, two AI models and the author rated the severity of the known bugs. In the second check, four models reviewed the 16 clean PRs, and two AI auditors and the author checked the comments (\cref{note:T9,note:T12,note:T13,note:T14}).
 
-\subsection{Five models head-to-head on the same 75 PRs (\texorpdfstring{$K = 2$}{K = 2}, low effort)}\label{sec:5.1}
+\subsection{Five models on the same 75 PRs (\texorpdfstring{$K = 2$}{K = 2}, low effort)}\label{sec:5.1}
 
-Because raw recall treats a minor style comment the same as a crash, GPT-6.3 Astra and Claude Opus 5.5 independently rated all 493 benchmark bugs as P0/P1 (serious), P2 (moderate), or P3 (minor) (\cref{note:T12}). About 75\% of benchmark bugs are minor P3 issues (74.4\% Astra; 77.9\% Opus). Both models jointly flagged 12 bugs (9 PRs) as serious (P0/P1), and at least one flagged 28 bugs (18 PRs).
+Mean PR recall gives the same weight to a minor style bug and a crash. For this reason, GPT-6.3 Astra and Claude Opus 5.5 rated all 493 known bugs on a scale of P0/P1 (serious), P2 (moderate), and P3 (minor) (\cref{note:T12}). Astra rated 74.4\% of the bugs as P3, and Opus rated 77.9\% as P3. Both models rated 12 bugs on 9 PRs as serious. At least one model rated 28 bugs on 18 PRs as serious.
 
-To check those labels against human judgment, the author (the sole human rater) rated 36 items blind to model labels: all 28 model-flagged P0/P1 bugs plus 8 P2 controls (\cref{note:T14}). The author classified 23 of the 28 model-flagged bugs (confirming 12/12 dual-model P0/P1 bugs) and 5 of the 8 controls as serious, yielding 28 author-rated P0/P1 bugs across 18 PRs. \Cref{tab:models} reports both bug counts and equal-PR mean recall across the affected PRs.
+The author rated 36 bugs and did not see the model labels (\cref{note:T14}). The set had the 28 bugs that at least one model rated as serious, plus 8 bugs that both models rated as P2. The author rated 23 of the 28 bugs as serious, including all 12 bugs that both models rated as serious. The author also rated 5 of the 8 P2 bugs as serious. Thus, the author set has 28 serious bugs on 18 PRs. The author agreed with the model labels on 20 to 26 of the 36 bugs ($\kappa = 0.19$ to $0.28$).
 
 \begin{table}[!htb]
 \caption{Five models at low effort on the same 75 PRs ($K = 2$).}\label{tab:models}
 \scriptsize
-\begin{tabularx}{\linewidth}{@{}Xlrrrrr@{}}
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\linewidth}{@{}XR{0.85in}R{0.55in}R{0.95in}R{0.95in}R{0.8in}@{}}
 \toprule
-\textbf{Model} & \textbf{Cost tier} & \textbf{Matches} & \textbf{Comm./PR} & \textbf{Model P0/P1} & \textbf{Author P0/P1} & \textbf{USD / match} \\
+Model & Matched bugs (mean PR recall) & Comments per PR & Serious bugs, both models (mean PR recall) & Serious bugs, author (mean PR recall) & Cost per matched bug (USD) \\
 \midrule
-Claude Sonnet 5.5 & Higher & \textbf{73 (22.42\%)} & 1.84 & 9 (77.8\%) & 14 (54.6\%) & \$0.04168$^\dagger$ \\
-Claude Haiku 5.5 & Low & \textbf{68 (20.77\%)} & 1.88 & 8 (72.2\%) & 13 (46.3\%) & \textbf{\boldmath \$0.00344} \\
-Gemini 4 Hydrogen & Low & 39 (12.85\%) & 0.76 & \textbf{9} (83.3\%) & \textbf{14} (53.7\%) & \$0.00650$^*$ \\
-GPT-6.2 Sol & Higher & 45 (12.37\%) & 1.51 & 8 (77.8\%) & 11 (42.6\%) & \$0.04004 \\
-GPT-6 Luna & Low & 33 (8.44\%) & 0.73 & 5 (44.4\%) & 7 (24.1\%) & \textbf{\boldmath \$0.00254} \\
-Claude Haiku 5.5, two low$^\ddagger$ & Low & \textbf{96 (26.45\%)} & 3.69 & 9 (83.3\%) & --- & \textbf{\boldmath \$0.00496} \\
+Claude Sonnet 5.5 & 73 (22.42\%) & 1.84 & 9 (77.8\%) & 14 (54.6\%) & 0.04168$^\dagger$ \\
+Claude Haiku 5.5 & 68 (20.77\%) & 1.88 & 8 (72.2\%) & 13 (46.3\%) & 0.00344 \\
+Gemini 4 Hydrogen & 39 (12.85\%) & 0.76 & 9 (83.3\%) & 14 (53.7\%) & 0.00650$^*$ \\
+GPT-6.2 Sol & 45 (12.37\%) & 1.51 & 8 (77.8\%) & 11 (42.6\%) & 0.04004 \\
+GPT-6 Luna & 33 (8.44\%) & 0.73 & 5 (44.4\%) & 7 (24.1\%) & 0.00254 \\
+Claude Haiku 5.5, two low$^\ddagger$ & 96 (26.45\%) & 3.69 & 9 (83.3\%) & -- & 0.00496 \\
 \bottomrule
 \end{tabularx}
-\tablenote{$^\ddagger$Reference row with up to four comments per PR. Sonnet had 6 unresolved grades and Sol had 2. Parentheses show equal-PR mean recall. The models jointly rated 12 bugs as P0/P1, and the author rated 28. Percentages in the P0/P1 columns are equal-PR mean recall across the affected PRs (9 PRs for dual-model P0/P1; 18 PRs for author P0/P1), not raw match counts divided by 12 or 28. $^*$Hydrogen uses the fast-tier tariff from \cref{sec:4.1} (\cref{note:T12}). $^\dagger$Sonnet USD reflects uncached API list rates; CLI-billed cost was \$0.0777 per match (\cref{note:T13}).}
+\tablenote{$^\ddagger$The two-low row allows up to four comments per PR. Sonnet had 6 unresolved grades, and Sol had 2. For serious bugs, the mean PR recall uses only the PRs that have a serious bug: 9 PRs for the both-model set and 18 PRs for the author set. $^*$Hydrogen costs use the fast-tier rate from \cref{sec:4.1} (\cref{note:T12}). $^\dagger$Sonnet costs use uncached API list rates. The CLI cost was \$0.0777 per matched bug (\cref{note:T13}).}
 \end{table}
 
 \begin{figure}[!htb]
 \centering
 \includegraphics[width=\linewidth]{figures/fig3_model_cost_recall.pdf}
-\caption{Cost vs.\ Recall Across Five Models on 75 PRs and Whole-Stream Cost ($K = 2$, Low Effort). (A) Uncached cost per matched bug (log scale) vs.\ mean PR recall on the 75 PRs at low effort (\cref{note:T13}). (B) Estimated cost per matched bug assuming 10\% buggy and 90\% clean PRs (\cref{note:T9,note:T13}).}\label{fig:costrecall}
+\caption[Cost per matched bug and mean PR recall of five models at low effort]{Cost per matched bug and mean PR recall of five models at low effort ($K = 2$).\newline
+Panel A: Uncached cost per matched bug (log scale) and mean PR recall on the 75 PRs (\cref{note:T13}).\newline
+Panel B: Estimated cost per matched bug if 10\% of PRs have bugs and 90\% are clean (\cref{note:T9,note:T13}).}\label{fig:costrecall}
 \end{figure}
 
-At low effort on these 75 PRs (\cref{fig:costrecall}, Panel~A; \cref{note:T12,note:T13,note:T14}):
+At low effort on the 75 PRs (\cref{fig:costrecall}, Panel~A, and \crefrange{note:T12}{note:T14}):
 \begin{itemize}
-  \item Haiku matched 68 bugs vs.\ 45 for Sol, an 8.40~pp lead in mean recall (95\% CI [$3.64, 13.90$]) at one-twelfth the cost per match. Even at high effort, Sol still trailed low-effort Haiku at $14\times$ the cost per match, and trailed high-effort Haiku by 6.54~pp. Low-effort Sol also showed no clear advantage over Hydrogen ($-0.48$~pp).
-  \item Sonnet matched 73 bugs vs.\ 68 for Haiku ($+1.65$~pp mean recall, 95\% CI [$-4.05, +7.30$], or $+3.87$~pp without the six PRs the judge failed to grade), at roughly $12\times$ the uncached API cost per match (or $22.6\times$ comparing Sonnet's observed CLI bill against Haiku's uncached API estimate). At high effort, Sonnet and Haiku had nearly identical mean recall ($-0.20$~pp) at $10.7\times$ the uncached cost. With up to four comments per PR, two low passes of Haiku caught 96 bugs for \$0.48, compared with 73 bugs for \$3.04 from one low pass of Sonnet (or 98 for \$6.13 from two low passes).
-  \item Within the higher-cost tier, Sonnet beat Sol by $+10.05$~pp (95\% CI [$+5.38, +15.27$]) in half the latency (5.6s vs.\ 11.9s per PR).
-  \item On serious bugs, low-effort recall was similar across Sonnet, Hydrogen, Haiku, and Sol, while Sol and Sonnet cost $8\times$ to $24\times$ as much per serious match. At high effort, serious-bug counts changed by at most two matches except for Luna, which rose from 7 to 13 author-rated P0/P1 bugs and 5 to 9 dual-model bugs (\cref{note:T13,note:T14}).
+  \item Haiku matched 68 bugs, and Sol matched 45. The mean PR recall of Haiku was 8.40~pp higher (95\% CI $+3.64$ to $+13.90$), at one-twelfth of the cost per matched bug. At high effort, Sol still had a lower mean PR recall than Haiku at low effort, at 14 times the cost per matched bug. Haiku at high effort was 6.54~pp higher than Sol at high effort. At low effort, Sol and Hydrogen had almost the same mean PR recall ($-0.48$~pp, 95\% CI $-5.05$ to $+3.53$).
+  \item Sonnet matched 73 bugs, and Haiku matched 68. The mean PR recall of Sonnet was 1.65~pp higher (95\% CI $-4.05$ to $+7.30$). Without the seven PRs with an unresolved grade, the difference was $+3.87$~pp. The Sonnet cost per matched bug was 12 times the Haiku cost at uncached list rates, and 22.6 times with the Sonnet CLI cost. At high effort, Sonnet and Haiku had almost the same mean PR recall ($-0.20$~pp), and Sonnet cost 10.7 times as much per matched bug.
+  \item With up to four comments per PR, two low passes of Haiku matched 96 bugs for \$0.48 in total. One low pass of Sonnet matched 73 bugs for \$3.04. Two low passes of Sonnet matched 98 bugs for \$6.13.
+  \item The mean PR recall of Sonnet was 10.05~pp higher than the mean PR recall of Sol (95\% CI $+5.38$ to $+15.27$). The Sonnet latency per PR was about half of the Sol latency (5.6~s and 11.9~s).
+  \item For serious bugs at low effort, the mean PR recall of Sonnet, Hydrogen, Haiku, and Sol was 72.2\% to 83.3\% for the both-model set and 42.6\% to 54.6\% for the author set. These sets have only 9 and 18 PRs. At uncached list rates, Sol and Sonnet cost 8 to 12 times as much per serious bug as Haiku and Hydrogen. At high effort, the number of serious bugs changed by two or fewer for each model except Luna. For Luna, the author-rated serious bugs increased from 7 to 13, and the both-model serious bugs increased from 5 to 9 (\cref{note:T13,note:T14}).
 \end{itemize}
 
-\subsection{Comment volume on clean PRs and whole-stream cost}\label{sec:5.2}
+\subsection{Comment volume on clean PRs and cost across all PRs}\label{sec:5.2}
 
-Haiku matched 68 bugs and averaged 1.88 comments per PR, while Luna matched 33 and averaged 0.73. To measure comment volume on PRs with no known bugs directly, we ran $K = 2$ reviews on our 16 clean PRs for four models: Luna, Sol, Haiku, and Sonnet (126 of 128 calls valid) (\cref{note:T9,note:T13}).
+To measure comment volume on PRs with no known bugs, four models (Luna, Sol, Haiku, and Sonnet) reviewed the 16 clean PRs at $K = 2$. Each model did one low-effort pass and one high-effort pass. Of the 128 reviews, 126 were valid (\cref{note:T9,note:T13}).
 
-To estimate cost when most PRs have no bugs, we assumed that 10\% of PRs had bugs (using the 75-PR catch rates) and 90\% were clean (using the 16-PR clean costs; \cref{tab:clean}; \cref{fig:costrecall}, Panel~B).
+A team pays for every review, but many incoming PRs have no bugs. To show the effect of this, we assumed that 10\% of PRs have bugs. We did not measure this rate. For the PRs with bugs, we used the matched bugs and costs from the 75 PRs. For the clean PRs, we used the costs from the 16 clean PRs (\cref{tab:clean} and \cref{fig:costrecall}, Panel~B).
 
 \begin{table}[!htb]
-\caption{Comment volume on 16 clean PRs and estimated cost per match when 10\% of PRs have bugs ($K = 2$).}\label{tab:clean}
+\caption{Comment volume on 16 clean PRs, and the estimated cost per matched bug if 10\% of PRs have bugs ($K = 2$).}\label{tab:clean}
 \scriptsize
 \setlength{\tabcolsep}{3pt}
-\begin{tabularx}{\linewidth}{@{}Xrrrr@{}}
+\begin{tabularx}{\linewidth}{@{}XR{0.8in}>{\raggedright\arraybackslash}p{1.15in}>{\raggedright\arraybackslash}p{0.95in}R{0.65in}R{0.85in}@{}}
 \toprule
-\textbf{Model} & \textbf{75-PR recall} & \textbf{Clean PRs, low effort} & \textbf{Clean PRs, high effort} & \textbf{USD / match at 10\% bugs} \\
+Model & Mean PR recall, 75 PRs & Clean PRs, low effort: comments (per PR), silent reviews & Clean PRs, high effort: comments, silent reviews & Matched bugs per 100 PRs & Cost per matched bug at 10\% bugs (USD) \\
 \midrule
-GPT-6 Luna & 8.44\% & \textbf{14 (0.93/PR; 5/15 silent)} & 12 (8/16 silent) & \textbf{\boldmath \$0.0285} (4.40) \\
-GPT-6.2 Sol & 12.37\% & 21 (1.40/PR; 2/15 silent) & 23 (3/16 silent) & \$0.4349 (6.00) \\
-Claude Haiku 5.5 & \textbf{20.77\%} & \textbf{25 (1.56/PR; 3/16 silent)} & 29 (1/16 silent) & \textbf{\boldmath \$0.0316} (9.07) \\
-Claude Sonnet 5.5 & 22.42\% & 31 (1.94/PR; 0/16 silent) & 24 (3/16 silent) & \$0.417--\$0.781$^\dagger$ (9.73) \\
+GPT-6 Luna & 8.44\% & 14 (0.93), 5 of 15 & 12, 8 of 16 & 4.40 & 0.0285 \\
+GPT-6.2 Sol & 12.37\% & 21 (1.40), 2 of 15 & 23, 3 of 16 & 6.00 & 0.4349 \\
+Claude Haiku 5.5 & 20.77\% & 25 (1.56), 3 of 16 & 29, 1 of 16 & 9.07 & 0.0316 \\
+Claude Sonnet 5.5 & 22.42\% & 31 (1.94), 0 of 16 & 24, 3 of 16 & 9.73 & 0.781 \\
 \bottomrule
 \end{tabularx}
-\tablenote{Clean-PR columns show total comments and the number of silent reviews. The last column shows matches per 100 PRs in parentheses. One Luna low call and one Sol low call lacked terminal usage logs (15 valid PRs each). $^\dagger$Sonnet's range reflects minimal vs.\ full CLI system-prompt overhead (\cref{note:T9,note:T13}).}
+\tablenote{One Luna low review and one Sol low review had no valid reply and no final usage record. Thus, these two rows have 15 valid PRs (\cref{note:T9,note:T13}).}
 \end{table}
 
-Under the $K = 2$ cap, clean-PR comments fell at high effort for Luna and Sonnet, and rose slightly for Sol (1.40 to 1.44 per PR) and Haiku (paired $+0.25$ comments/PR, 95\% CI [$0.00, +0.56$]). At low effort, Haiku produced fewer comments than Sonnet (25 vs.\ 31) and caught over twice as many bugs per 100 PRs as Luna at nearly the same assumed 10\%-bug cost per match. Under that assumed 10\% bug rate, Sol and Sonnet cost $13\times$ to $25\times$ as much per match as Haiku.
+At high effort, the number of clean-PR comments decreased for Luna (14 to 12) and Sonnet (31 to 24). It increased slightly for Sol (1.40 to 1.44 per PR) and Haiku ($+0.25$ comments per PR, 95\% CI 0.00 to $+0.56$). At low effort, Haiku posted fewer clean-PR comments than Sonnet (25 and 31). Haiku also matched about twice as many bugs per 100 PRs as Luna (9.07 and 4.40), at almost the same cost per matched bug (\$0.0316 and \$0.0285). At the assumed 10\% bug rate, Sol and Sonnet cost 14 to 25 times as much per matched bug as Haiku.
 
-To check whether those $K = 2$ clean-PR comments were real edge cases or false alarms, we ran two blinded audits on the 91 low-effort comments (\cref{note:T13,note:T14}). First, GPT-6.3 Astra and Claude Opus 5.5 independently classified all 91 comments blind to model identity: each model flagged 15 of 91 comments (16.5\%) as false positives, agreeing jointly on 9 of 91 (9.9\%, binary false-positive $\kappa = 0.52$). By model, dual-confirmed false positives were 0 of 21 for Sol, 2 of 25 (8.0\%) for Haiku, 3 of 31 (9.7\%) for Sonnet, and 4 of 14 (28.6\%) for Luna. Second, the author (sole human rater) audited a blinded stratified sample of 32 comments (8 per model): 25 of 32 (78.1\%, Luna 7, Haiku 7, Sonnet 6, Sol 5) were rated valid defects, 7 (21.9\%) nitpicks, and 0 false positives (whereas on those same 32 comments, Astra flagged 7 and Opus flagged 6 as false positives, 4 jointly). Because the author is not a maintainer of these repositories and evaluated unfamiliar codebases across six languages from PR diffs and excerpts, the author may have classified more findings as valid defects than maintainers would. Neither audit indicated a higher false-alarm share for Haiku than for Sonnet, though the human sample was small (8 comments per model) and the two model raters disagreed on nearly half of four-class labels.
+We ran two blind audits on the 91 low-effort clean-PR comments to find the false alarms (\cref{note:T13,note:T14}). In the first audit, GPT-6.3 Astra and Claude Opus 5.5 classified all 91 comments and did not see the model names. Each auditor rated 15 of the 91 comments (16.5\%) as false positives. Both auditors rated the same 9 comments (9.9\%) as false positives ($\kappa = 0.52$ for false positive or not). The comments that both auditors rated as false positives were 0 of 21 for Sol, 2 of 25 (8.0\%) for Haiku, 3 of 31 (9.7\%) for Sonnet, and 4 of 14 (28.6\%) for Luna.
 
-\section{Open-Source PR Streams}\label{sec:6}
+In the second audit, the author rated a blind sample of 32 comments, with 8 comments per model. The author rated 25 of the 32 comments (78.1\%) as valid defects: Luna 7, Haiku 7, Sonnet 6, and Sol 5. The author rated the other 7 comments (21.9\%) as nitpicks and rated none as false positives. On the same 32 comments, Astra rated 7 as false positives, Opus rated 6, and both rated 4. The author is not a maintainer of these repositories and read unfamiliar code in five languages from PR diffs and excerpts. Thus, the author possibly rated more comments as valid defects than maintainers would.
 
-\paragraph{Setup.} 80 historical replays + 12 new OpenFeature SDK PRs (Luna; plus Sonnet on 12 new PRs), 80 historical Metabase PRs (68 complete across all three policies, Luna), a later Haiku replay of all 160 historical PRs, and an uncapped cross-model and author audit of all 56 silent user-opened PRs (\cref{note:T8,note:T9,note:T12,note:T14,note:T15}).
+Neither audit showed a higher false-alarm share for Haiku than for Sonnet. The evidence has two limits. The human sample is small (8 comments per model). The two AI auditors gave the same four-class label to only 55\% of the comments.
 
-All 75 PRs in the capped recall comparison had known bugs. For OpenFeature and Metabase, we had no complete list of defects, and teams pay to review every incoming PR. We counted a bug only when two blind AI judges jointly confirmed a distinct failure on a PR. For both Luna and Haiku, one low-effort pass had the lowest cost per confirmed bug on both projects. \cref{tab:live} and \cref{fig:live} show the original Luna replay, and \cref{tab:haiku} shows both models graded together.
+\section{Open-source PR streams}\label{sec:6}
+
+What does a bug cost when a team reviews every incoming PR, not only PRs with known bugs? On two open-source projects, one low-effort pass had the lowest cost per confirmed bug for Luna and for Haiku. The 75 benchmark PRs in \cref{sec:4,sec:5} all had known bugs. OpenFeature and Metabase have no complete list of bugs. Thus, we count a bug only when two blind AI judges confirm the same distinct failure on a PR. The review cost includes PRs that get zero comments.
+
+We used four sets of PRs (\cref{note:T8,note:T9,note:T12,note:T14,note:T15}):
+\begin{itemize}
+  \item 80 historical PRs from the five OpenFeature SDK repositories, reviewed by Luna.
+  \item 80 historical Metabase PRs, reviewed by Luna. The judges completed all three passes on 68 of these PRs.
+  \item 20 new OpenFeature PRs, reviewed by Luna and Sonnet.
+  \item A Haiku replay of all 160 historical PRs.
+\end{itemize}
+
+Each review used the $K = 2$ prompt and three passes (\texttt{low1}, \texttt{high}, and \texttt{low2}). Two AI auditors also reviewed all 56 silent user-opened PRs without a comment cap.
+
+\Cref{tab:live} shows the original Luna replay. On the 80 OpenFeature PRs, one low-effort pass found 5 bugs, and one high-effort pass found 1 bug. High effort cost 11.5 times as much per bug. A second low-effort pass added 3 bugs, all from two related .NET PRs. On the 68 Metabase PRs, one low-effort pass found 3 bugs, and one high-effort pass found 4. The difference was $-0.015$ bugs per PR (95\% CI $-0.074$ to $+0.029$). Only the high-effort pass found the one bug that the judges rated P0/P1.
+
+Bot accounts opened 54 of the 80 OpenFeature PRs (67.5\%). Luna posted zero comments on these PRs, but they used 39.8\% of the Luna review cost. On Metabase, bot accounts opened 5 of the 68 complete PRs.
 
 \begin{table}[!htb]
-\caption{GPT-6 Luna on the historical open-source PR streams ($K = 2$), with the original judging for each project.}\label{tab:live}
+\caption{GPT-6 Luna on the historical open-source PRs ($K = 2$), with the original judge procedure for each project. Costs use uncached API list rates.}\label{tab:live}
 \footnotesize
 \begin{tabularx}{\linewidth}{@{}Xrrrr@{}}
 \toprule
-\textbf{Luna policy} & \textbf{Review USD} & \textbf{Confirmed bugs} & \textbf{P0/P1} & \textbf{USD / confirmed bug} \\
+Policy & Review cost (USD) & Confirmed bugs & P0/P1 & Cost per confirmed bug (USD) \\
 \midrule
-\multicolumn{5}{@{}l}{\emph{OpenFeature (80 PRs; 71 silent, 54 bot)}} \\
-One low & \$0.01035 & \textbf{5} & 0 & \textbf{\boldmath \$0.00207} \\
-One high & \$0.02383 & 1 & 0 & \$0.02383 \emph{(11.5$\times$ costlier)} \\
-Two low \emph{(+3 from 2 .NET PRs)} & \$0.02096 & \textbf{8} & 0 & \$0.00262 \\
+\multicolumn{5}{@{}l}{\emph{OpenFeature (80 PRs: 71 silent, 54 bot-opened)}} \\
+One low & 0.01035 & 5 & 0 & \textbf{0.00207} \\
+One high & 0.02383 & 1 & 0 & 0.02383 \\
+Two low (deduplicated) & 0.02096 & 8 & 0 & 0.00262 \\
 \midrule
-\multicolumn{5}{@{}l}{\emph{Metabase (68 complete of 80; 40 silent, 5 bot)}} \\
-One low & \$0.02299 & 3 & 0 & \textbf{\boldmath \$0.00766} \\
-One high & \$0.05370 & \textbf{4} & \textbf{1} & \$0.01343 \\
-Two low \emph{(deduplicated)} & \$0.04464 & 3 & 0 & \$0.01488 \\
+\multicolumn{5}{@{}l}{\emph{Metabase (68 of 80 PRs complete: 40 silent, 5 bot-opened)}} \\
+One low & 0.02299 & 3 & 0 & \textbf{0.00766} \\
+One high & 0.05370 & 4 & 1 & 0.01343 \\
+Two low (deduplicated) & 0.04562 & 3 & 0 & 0.01521 \\
 \bottomrule
 \end{tabularx}
-\tablenote{Two low on Metabase includes a small prompt-cache discount. At uncached list rates it cost \$0.0456, or \$0.0152 per bug. All other rows are the same at either rate.}
 \end{table}
 
+The two Luna replays used different judge procedures. To compare Haiku with Luna, we pooled the comments of both models and removed the model and effort labels. The same two judges then graded all comments together. Thus, the Luna counts in \cref{tab:haiku} differ from the counts in \cref{tab:live}. For both models on both projects, one low-effort pass had the lowest cost per confirmed bug. For Haiku, one high-effort pass cost 1.8 times as much per bug on OpenFeature (95\% CI 0.57 to 3.77). On Metabase, it cost 2.5 times as much (95\% CI 1.76 to 3.94).
+
 \begin{table}[!htb]
-\caption{Claude Haiku 5.5 and GPT-6 Luna on the historical PR streams, graded together under one procedure. Luna's counts differ from \cref{tab:live} because of the new grading.}\label{tab:haiku}
+\caption{Haiku and Luna on the historical PRs ($K = 2$), graded together with one judge procedure. Costs use uncached API list rates. The Luna counts differ from \cref{tab:live} because of the joint grading. Bold marks the lowest cost per bug for each model on each project.}\label{tab:haiku}
 \footnotesize
 \begin{tabularx}{\linewidth}{@{}Xrrrr@{}}
 \toprule
-\textbf{\boldmath Model and policy ($K = 2$)} & \textbf{Review USD} & \textbf{Confirmed bugs} & \textbf{P0/P1} & \textbf{USD / confirmed bug} \\
+Model and policy & Review cost (USD) & Confirmed bugs & P0/P1 & Cost per confirmed bug (USD) \\
 \midrule
 \multicolumn{5}{@{}l}{\emph{OpenFeature (80 PRs)}} \\
-Claude Haiku 5.5, one low & \$0.0458 & 4 & 0 & \textbf{\boldmath \$0.0115} \\
-Claude Haiku 5.5, one high & \$0.0821 & 4 & 0 & \$0.0205 \\
-Claude Haiku 5.5, two low & \$0.0870 & 6 & 0 & \$0.0145 \\
-GPT-6 Luna, one low & \$0.0104 & 3 & 0 & \textbf{\boldmath \$0.0035} \\
-GPT-6 Luna, one high & \$0.0238 & 2 & 0 & \$0.0119 \\
-GPT-6 Luna, two low & \$0.0210 & 3 & 0 & \$0.0070 \\
+Haiku, one low & 0.0458 & 4 & 0 & \textbf{0.0115} \\
+Haiku, one high & 0.0821 & 4 & 0 & 0.0205 \\
+Haiku, two low & 0.0870 & 6 & 0 & 0.0145 \\
+Luna, one low & 0.0104 & 3 & 0 & \textbf{0.0035} \\
+Luna, one high & 0.0238 & 2 & 0 & 0.0119 \\
+Luna, two low & 0.0210 & 3 & 0 & 0.0070 \\
 \midrule
-\multicolumn{5}{@{}l}{\emph{Metabase (79 PRs; 1 unresolved)}} \\
-Claude Haiku 5.5, one low & \$0.1032 & 10 & 0 & \textbf{\boldmath \$0.0103} \\
-Claude Haiku 5.5, one high & \$0.2363 & 9 & 1 & \$0.0263 \\
-Claude Haiku 5.5, two low & \$0.2064 & 10 & 0 & \$0.0206 \\
-GPT-6 Luna, one low & \$0.0263 & 5 & 0 & \textbf{\boldmath \$0.0053} \\
-GPT-6 Luna, one high & \$0.0633 & 5 & 0 & \$0.0127 \\
-GPT-6 Luna, two low & \$0.0520 & 6 & 0 & \$0.0087 \\
+\multicolumn{5}{@{}l}{\emph{Metabase (79 PRs, 1 unresolved)}} \\
+Haiku, one low & 0.1032 & 10 & 0 & \textbf{0.0103} \\
+Haiku, one high & 0.2363 & 9 & 1 & 0.0263 \\
+Haiku, two low & 0.2064 & 10 & 0 & 0.0206 \\
+Luna, one low & 0.0263 & 5 & 0 & \textbf{0.0053} \\
+Luna, one high & 0.0633 & 5 & 0 & 0.0127 \\
+Luna, two low & 0.0520 & 6 & 0 & 0.0087 \\
 \bottomrule
 \end{tabularx}
 \end{table}
+
+The OpenFeature result for Haiku is weak evidence. Each Haiku policy found only 4 to 6 bugs. The second low-effort pass alone cost \$0.0206 per bug, which is the same as high effort (\$0.0205). With the stricter grouping rule (\cref{note:T15}), high effort had the lowest cost per bug on OpenFeature. But each policy found only 1 or 2 bugs.
+
+Haiku found more bugs than Luna, but it posted many more comments. On the 160 PRs, the first Haiku low-effort pass posted 210 comments, and the judges confirmed 14 distinct bugs. The first Luna low-effort pass posted 29 comments for 8 bugs. Haiku cost 2.3 times as much per confirmed bug (\$0.0106 vs.\ \$0.0046, 95\% CI for the ratio 1.06 to 3.74). This gap is larger than the 1.1 times estimate from the cost model in \cref{sec:5.2}.
+
+On the 20 new OpenFeature PRs, 12 PRs got zero comments from all passes, and the judges confirmed zero bugs. With prompt caching, the Sonnet high-effort pass cost \$0.001 more than the low-effort pass (\$0.1494 vs.\ \$0.1485 in total for the 20 PRs). At uncached list rates, it cost \$0.039 more (\$0.1684 vs.\ \$0.1298 in total for the 20 PRs). Thus, prompt caching hid most of the extra cost of high effort (\cref{note:T8}).
 
 \begin{figure}[!htb]
 \centering
 \includegraphics[width=\linewidth]{figures/fig4_live_streams.pdf}
-\caption{Stream Cost per Confirmed Bug (OpenFeature \& Metabase) and Effect of Prompt Caching on Sonnet Cost. (A) Cost per confirmed bug across the 148 complete historical replays (Luna, $K = 2$) (\cref{note:T8,note:T9}). (B) Observed billed cost vs.\ uncached estimate for Sonnet on the 12 new OpenFeature PRs (0 confirmed bugs) (\cref{note:T8}).}\label{fig:live}
+\caption[Cost per confirmed bug on the historical PRs, and the effect of prompt caching on the Sonnet cost]{Cost per confirmed bug on the historical PRs, and the effect of prompt caching on the Sonnet cost.\newline
+Panel A: Luna cost per confirmed bug on 80 OpenFeature PRs and 68 Metabase PRs ($K = 2$) (\cref{note:T8,note:T9}).\newline
+Panel B: Sonnet review cost in total for the 20 new OpenFeature PRs, with prompt caching and at uncached list rates. The judges confirmed zero bugs on these PRs (\cref{note:T8}).}\label{fig:live}
 \end{figure}
 
-\begin{itemize}
-  \item On 68 Metabase PRs (94\% human-opened), one low-effort pass had the lowest cost per confirmed bug (\$0.00766), catching 3 bugs vs.\ 4 at high effort (an average difference of $-0.015$ bugs per PR, 95\% CI [$-0.074, +0.029$]). However, only the high-effort pass found the one bug the models rated serious (P0/P1) (\cref{note:T9}). On 80 OpenFeature PRs, one low-effort pass was also cheapest (\$0.00207 vs.\ \$0.02383 at high effort, which caught 1 bug vs.\ 5). The 54 bot-opened PRs made up 67.5\% of PRs and 39.8\% of Luna's review spend while drawing zero comments from Luna (\cref{note:T8}).
-  \item We then ran Haiku on the same 160 historical PRs with the same prompt, comment cap, and three passes. The two Luna replays had used different judging procedures. To compare the models fairly, we pooled Haiku's comments with Luna's, hid the model and effort, and had the same two judges grade them together. Luna's counts in \cref{tab:haiku} therefore differ from those in \cref{tab:live}. For both models and both projects, one low-effort pass had the lowest cost per confirmed bug. For Haiku, high effort cost $1.8\times$ as much per bug on OpenFeature (95\% CI [$0.57, 3.77$]) and $2.5\times$ as much on Metabase (95\% CI [$1.76, 3.94$]) (\cref{note:T15}).
-  \item The OpenFeature result for Haiku is weak evidence. It rests on 4 to 6 bugs per policy, and the second low-effort pass, taken alone, cost about the same per bug as high effort (\$0.0206 vs.\ \$0.0205). Under a stricter grouping rule, high effort was cheapest on OpenFeature, based on 1 or 2 bugs per policy (\cref{note:T15}).
-  \item Haiku found more bugs than Luna but posted many more comments. Across the 160 PRs, its first low-effort pass posted 210 comments, of which the judges confirmed 14 distinct bugs. Luna posted 29 comments for 8 bugs. Haiku cost $2.3\times$ as much per confirmed bug as Luna (\$0.0106 vs.\ \$0.0046, 95\% CI for the ratio [$1.06, 3.74$]), a wider gap than the benchmark-based estimate in \cref{sec:5.2} (\cref{note:T15}).
-  \item On the 12 new OpenFeature PRs (9 silent, 0 confirmed bugs), we ran low effort first. With prompt caching, the high-effort run cost \$0.012 less (\$0.083 vs.\ \$0.095). At uncached list prices, we estimate it would have cost \$0.029 more (\$0.104 vs.\ \$0.075) (\cref{note:T8}). Teams should report both costs.
-  \item Two models (GPT-6.3 Astra and Claude Opus 5.5) ran uncapped audits on all 56 silent user-opened PRs (36 Metabase, 17 past OpenFeature, 3 new OpenFeature; bot PRs excluded) and jointly agreed on 19 bugs (16 moderate P2, 3 minor P3) in 12 of the 56 PRs (21.4\%, 95\% CI 12.7\%--33.8\%) (\cref{note:T12}). The model audit classified none as serious (0/56, 95\% upper bound 6.4\%). Blind to model labels, the author (sole human rater) rated 11 of the 16 moderate bugs as serious (P1), across 7 of the 56 PRs (12.5\%) (\cref{note:T14}).
-\end{itemize}
+Silent reviews can miss bugs. Two AI auditors (GPT-6.3 Astra and Claude Opus 5.5) reviewed all 56 silent user-opened PRs without a comment cap. These PRs are 36 Metabase PRs, 17 historical OpenFeature PRs, and 3 new OpenFeature PRs. We excluded bot PRs. The two auditors agreed on 19 bugs (16 P2 and 3 P3) in 12 of the 56 PRs (21.4\%, 95\% CI 12.7\% to 33.8\%) (\cref{note:T12}). The auditors rated no bug as P0/P1 (0 of 56, 95\% upper bound 6.4\%). The author did not see the model labels and rated 11 of the 16 P2 bugs as P1. These bugs are in 7 of the 56 PRs (12.5\%, 95\% CI 6.2\% to 23.6\%) (\cref{note:T14}). The author is the only human rater.
 
-\section{Output Limits, Added Context, and Filtering}\label{sec:7}
+\section{Output limits, added context, and filtering}\label{sec:7}
 
-\paragraph{Setup.} 16 clean PRs (576 uncapped runs), 20-PR uncapped buggy pilot (pooled recall), context-size tests, and a 10-PR second-pass filtering test (\cref{note:T2,note:T3,note:T4,note:T6,note:T14}).
+This section reports four small uncapped tests. Each test checks a risk or an option that the main benchmark does not cover (\cref{note:T2,note:T3,note:T4,note:T6,note:T14}).
 
-\begin{itemize}
-  \item \textbf{Clean-PR comments without a cap.} Across 16 clean PRs (three uncapped repeats), higher effort increased comment counts for both higher-cost models: $+0.77$ to $+1.19$ extra comments per PR for Sonnet 5.5, and $+0.65$ to $+1.02$ for Sol 6.2 (all 95\% CIs above zero) (\cref{note:T3}). In a blinded audit of 24 sampled comments on PRs with no known bugs (12 from low effort and 12 from high effort), the author judged 20 of 24 (83\%) to be valid defects, 4 as nitpicks, and 0 as false positives (\cref{note:T14}). Because the sample split evenly between low and high effort, this checks clean-PR comments overall rather than the extra high-effort comments alone.
-  \item \textbf{Output-token cutoffs.} On the 20-PR uncapped pilot, eight of 40 buggy reviews (and 23 of 96 clean reviews) from DeepSeek V4.1 Flash returned no answer after using all 32,768 output tokens for reasoning, costing 12.6 to 13.4~pp of pooled recall. All eight dropped buggy reviews returned answers when we doubled the limit to 65,536 tokens (\cref{note:T2}).
-  \item \textbf{Added repository context.} On the 20-PR pilot, adding repository files cut high-effort reasoning tokens by roughly 600 to 720 tokens per PR for Claude and GPT (\cref{fig:tokens}). On the 16 separate PRs from \cref{sec:3}, however, comparing relevant vs.\ unrelated code barely changed reasoning tokens for Hydrogen, Sol, and Luna. Gemini 4 Neon was the outlier: it used 2,392 more reasoning tokens on relevant code than on unrelated code ($n = 15$). Compared with seeing only the diff, Neon used fewer reasoning tokens with unrelated code ($-1{,}219$ tokens, $n = 15$), while relevant code showed no clear change ($n = 16$) (\cref{note:T4}).
-  \item \textbf{Second-pass filtering.} On 5 buggy PRs (53 known bugs) and 5 clean PRs, passing exhaustive low-effort reviews through a second verifier model reduced both clean-PR comments and valid bug matches. After DeepSeek filtered Sol's reviews, matches fell from 18 to 6 and comments on the clean set fell from 24 to 8. After Sol filtered Sonnet, matches fell from 13 to 8 and clean comments fell from 12 to 8 (\cref{note:T6}).
-\end{itemize}
+At high effort, Sonnet and Sol wrote more comments on PRs with no known bugs. Sonnet added 0.77 to 1.19 comments per PR, and Sol added 0.65 to 1.02. All 95\% CIs are above zero (\cref{note:T3}). The author audited 24 sampled comments, half from each effort level. The author rated 20 as valid defects, 4 as nitpicks, and 0 as false positives (\cref{note:T14}). This audit checks clean-PR comments in general, not only the extra high-effort comments.
+
+At medium effort, DeepSeek sometimes used all 32,768 output tokens on reasoning and returned no answer. This occurred in 8 of 40 buggy reviews and 23 of 96 clean reviews. With a limit of 65,536 tokens, all eight buggy reviews returned an answer. These failures do not explain the lower recall of DeepSeek. On PRs where both settings returned an answer, medium effort still had 12.6 to 13.4~pp lower recall than the \texttt{none} setting (\cref{note:T2}).
+
+Repository files reduced reasoning tokens, but relevant code changed them for only one model. In the 20-PR pilot, repository files cut high-effort reasoning by 595 to 719 tokens per PR for Sonnet and Sol (\cref{fig:tokens}, Panel~A). On the 16 held-out PRs, relevant code gave no clear change against unrelated code for Hydrogen, Sol, and Luna. Neon used 2,392 more reasoning tokens with relevant code (\cref{fig:tokens}, Panel~B, and \cref{note:T4}).
+
+A second model that checks each comment removed clean-PR comments, but it also removed real bug matches. The test used 5 buggy PRs and 5 clean PRs (\cref{note:T6}). When DeepSeek filtered Sol, matches fell from 11 to 5, and clean-PR comments fell from 13 to 5. When Sol filtered Sonnet, matches fell from 13 to 8, and clean-PR comments fell from 12 to 8.
 
 \begin{figure}[!htb]
 \centering
 \includegraphics[width=\linewidth]{figures/fig5_reasoning_tokens.pdf}
-\caption{Paired High-Effort Reasoning-Token Shifts Across Context Sizes. (A) High-effort reasoning-token change in the 20-PR pilot when adding repository files, with 95\% error bars. (B) High-effort reasoning-token change on the 16 PRs from \cref{sec:3} comparing relevant vs.\ unrelated code ($n = 15$ for Neon) (\cref{note:T4}).}\label{fig:tokens}
+\caption[Paired change in high-effort reasoning tokens per PR when the code context changes]{Paired change in high-effort reasoning tokens per PR when the code context changes.\newline
+Panel A: The 20-PR pilot, repository files minus the diff only. The error bars show 95\% PR-level bootstrap CIs.\newline
+Panel B: The 16 held-out PRs, relevant code minus unrelated code ($n = 15$ for Neon). The error bars show 95\% repository-clustered bootstrap CIs.}\label{fig:tokens}
 \end{figure}
 
-\section{Recommendations and Limitations}\label{sec:8}
+\section{Recommendations and limitations}\label{sec:8}
 
 \subsection{Recommendations}
 
-Set a comment limit before each review. Under a two-comment limit on the 75-PR benchmark, higher reasoning effort increased cost per match for every model. Only Sol showed a statistically significant recall improvement (\S\ref{sec:4.1}).
+Set a comment cap before each review. Under a two-comment cap on the 75-PR benchmark, high effort increased the cost per matched bug for every model. Only Sol found a significantly larger share of known bugs at high effort (\cref{sec:4.1}).
 
-Compare models at low reasoning effort before increasing effort. At low effort, Haiku matched 68 bugs and Sonnet matched 73, while Sonnet cost approximately twelve times as much per match (\S\ref{sec:5.1}). On the historical PRs, one low-effort pass also had the lowest cost per confirmed bug for both models we tested (\S\ref{sec:6}).
+Compare models at low effort before you increase the effort. At low effort, Haiku matched 68 bugs and Sonnet matched 73, but Sonnet cost about 12 times as much per match (\cref{sec:5.1}). On the historical PRs, one low-effort pass also had the lowest cost per confirmed bug for Luna and Haiku (\cref{sec:6}).
 
-Measure cost per human-confirmed serious bug across every incoming PR. Include silent reviews, bot PRs, failed calls, and cache charges (\S\ref{sec:6}, \S\ref{sec:7}). Ask maintainers to assess severity and false alarms on a sample of findings, particularly where automated judges disagree (\S\ref{sec:5.2}, \S\ref{sec:6}). We did not measure this cost ourselves. Our cost figures count bugs that matched the benchmark or that two AI judges confirmed.
+Measure the cost per human-confirmed serious bug across all incoming PRs. Include silent reviews, bot PRs, failed calls, and cache charges (\cref{sec:6,sec:7}). Report both the billed cost with prompt caching and the cost at uncached list rates, because caching can make the cost gap between policies smaller (\cref{sec:6}). Ask maintainers to rate severity and false alarms on a sample of findings, mainly where the AI judges disagree (\cref{sec:5.2,sec:6}). We did not measure this cost across all PRs. Our cost figures count bugs that matched the benchmark or that two AI judges confirmed. The author audit checks only samples of these bugs (\cref{note:T14}).
 
 \subsection{Limitations}
 \begin{itemize}
-  \item \textbf{Single-rater external human audit (affects severity and clean-PR defect estimates).} The author was the only human rater for all 138 audited items (30 $K = 2$ matches, 24 uncapped clean-PR comments, 36 benchmark severity items, 16 silent live-PR bugs, and 32 $K = 2$ clean-PR comments), blind to model, effort level, and model audit labels (\cref{note:T14}). In addition, the author is not a maintainer of these repositories and evaluated unfamiliar codebases across six languages from PR diffs and excerpts. The author may have classified more findings as valid defects than maintainers would. An independent second-rater check is planned for a future revision.
-  \item \textbf{Scope of wider caps and live PR streams.} On our main 75-PR benchmark, we tested only a two-comment cap ($K = 2$). The looser five-comment cap ($K = 5$) ran only on the earlier 23-PR set (\cref{note:T9}), so we cannot say whether higher effort would pay off on the 75 PRs with five comments allowed. Also, our historical live-PR replays (OpenFeature and Metabase) tested only Luna and Haiku. Live-stream cost patterns for the other models remain inferred from the benchmark and clean-PR split rather than measured directly on those streams (\cref{note:T8,note:T9}). The confirmed-bug counts on those streams are small (at most 10 per policy on either project), and no human checked the bugs confirmed in the Haiku replay. One of its two judges, Sonnet, comes from the same vendor as Haiku (\cref{note:T15}).
-  \item \textbf{Repeatability timing and missing retry logs (affects Study B attribution and spend).} Because Study B ran later in time, it cannot separate random run variation from possible model or judge drift, and 11 low-effort retries lacked initial-attempt usage logs (\cref{note:T11}).
-  \item \textbf{Unaudited subsets and early pilot telemetry (limits bot-PR and pilot claims).} The silent live-PR audit excluded bot PRs (\cref{note:T12}). Three smaller caveats apply to the early 20-PR pilot: incomplete GPT token logs prevented a matched-cost comparison of added context vs.\ higher effort (\cref{note:T1}), pilot precision checks were small (3 ratings per setting by one rater) (\cref{note:T2}), and four single-run DeepSeek clean records differ from an earlier snapshot (the three-run clean split reproduces byte-for-byte; \cref{note:T7}).
-  \item \textbf{Public repository data (potential pretraining overlap).} All benchmark and live PRs come from public GitHub repositories and may appear in model pretraining data.
+  \item One person, the author, rated all 138 items in the human audit (\cref{note:T14}). The items are:
+  \begin{itemize}
+    \item 30 matches under the two-comment cap.
+    \item 24 uncapped clean-PR comments.
+    \item 36 benchmark severity items.
+    \item 16 bugs that other models found in silent open-source PRs.
+    \item 32 clean-PR comments under the two-comment cap.
+  \end{itemize}
+  The author did not see the model, the effort level, or the model audit labels. The author is not a maintainer of these repositories. The author rated unfamiliar code from PR diffs and excerpts in 10 programming languages. 11 items are in C, C\#, Clojure, or Rust, which are not among the author's six qualified languages. The author possibly rated more findings as valid defects than maintainers would. We plan to add an independent second rater in a future revision.
+  \item On the 75-PR benchmark, we tested only the two-comment cap. The five-comment cap ran only on the earlier 23-PR set (\cref{note:T9}). Thus, we do not know if high effort pays off on the 75 PRs when five comments are allowed.
+  \item The historical replays tested only Luna and Haiku. Sonnet ran only on the 20 new OpenFeature PRs, where the judges confirmed no bugs. For the other models, we estimate the cost on these projects from the benchmark and the clean PRs, but we did not measure it on the projects (\cref{note:T8,note:T9}).
+  \item The confirmed-bug counts on the two projects are small, at most 10 per policy on each project. No human checked the bugs that the judges confirmed in the Haiku replay. Sonnet, one of the two judges, comes from the same vendor as Haiku (\cref{note:T15}).
+  \item Study B on 98 PRs ran later than the first runs. Thus, it cannot separate random variation between runs from possible changes in the model or the judge. Also, 11 low-effort retries have no usage logs for the first attempt, so the recorded spend is incomplete (\cref{note:T11}).
+  \item The silent-PR audit excluded bot PRs (\cref{note:T12}).
+  \item The early 20-PR pilot has two smaller gaps:
+  \begin{itemize}
+    \item The pilot precision checks used only three ratings per setting, all by one rater (\cref{note:T2}).
+    \item Four single-run DeepSeek clean records differ from an earlier snapshot. The three-run clean split that \cref{sec:7} uses reproduces exactly (\cref{note:T7}).
+  \end{itemize}
+  \item All benchmark and open-source PRs come from public GitHub repositories. Thus, the models possibly saw them in pretraining data.
 \end{itemize}
 
 \begin{thebibliography}{9}
@@ -420,80 +492,159 @@ Lei Zhang, Yongda Yu, Minghui Yu, Xinxin Guo, Zhengqi Zhuang, Guoping Rong, Dong
 \newblock AACR-Bench: Evaluating automatic code review with holistic repository-level context.
 \newblock \emph{arXiv preprint \href{https://arxiv.org/abs/2601.19494}{arXiv:2601.19494}}, 2026.
 
+\bibitem{snell2024scaling}
+Charlie Snell, Jaehoon Lee, Kelvin Xu, and Aviral Kumar.
+\newblock Scaling LLM test-time compute optimally can be more effective than scaling model parameters.
+\newblock \emph{arXiv preprint \href{https://arxiv.org/abs/2408.03314}{arXiv:2408.03314}}, 2024.
+
+\bibitem{chen2024overthinking}
+Xingyu Chen et al.
+\newblock Do NOT think that much for 2+3=? On the overthinking of o1-like LLMs.
+\newblock \emph{arXiv preprint \href{https://arxiv.org/abs/2412.21187}{arXiv:2412.21187}}, 2024.
+
+\bibitem{cihan2025practice}
+Umut Cihan et al.
+\newblock Automated code review in practice.
+\newblock In \emph{ICSE-SEIP}, 2025.
+\newblock \href{https://arxiv.org/abs/2412.18531}{arXiv:2412.18531}.
+
+\bibitem{zheng2023judging}
+Lianmin Zheng et al.
+\newblock Judging LLM-as-a-judge with MT-Bench and Chatbot Arena.
+\newblock In \emph{NeurIPS Datasets and Benchmarks Track}, 2023.
+\newblock \href{https://arxiv.org/abs/2306.05685}{arXiv:2306.05685}.
+
 \end{thebibliography}
 
 \appendix
 \crefalias{section}{appendix}
 
-\section{Protocol \& Transports}\label{note:T1}
-All runs disabled repository browsing and tool use: DeepSeek V4.1 Flash ran via direct HTTP (\texttt{none}/\texttt{medium}), GPT-6.2 Sol and GPT-6 Luna via the signed-in Responses client (\texttt{low}/\texttt{high}), Claude Sonnet 5.5 via the isolated CLI (\texttt{low}/\texttt{high}), and Gemini 4 Neon and Hydrogen via the headless CLI verified single-turn with zero tool calls. The early pilot used 20 defect PRs (241 known bugs) and 16 signed-off clean PRs across five languages. Incomplete GPT token logs in that pilot prevented a matched-cost comparison of added context vs.\ higher effort.
-
-\section{20-PR Defect Pilot \& Output-Token Cutoff}\label{note:T2}
-Scored by two cross-family judges (226 of 240 cells delivered, 10,000 PR-cluster bootstrap resamples). High-minus-low pooled recall was $+2.5$~pp for Sonnet (diff and repo) and $+2.1$ to $+2.7$~pp for Sol (all 95\% CIs included zero). DeepSeek V4.1 Flash lost 12.6 to 13.4~pp at medium effort because 8 of 40 buggy runs hit its 32,768-token output limit. Raising the cap to 65,536 tokens recovered all 8 runs. Pilot precision checks used 3 ratings per condition by one rater.
-
-\section{16-PR Clean Split (Uncapped)}\label{note:T3}
-Three uncapped replicates across 16 clean PRs (576 attempted cells: GPT 191/192, Claude 133/192 due to 59 provider errors with all 16 PRs covered, DeepSeek 93/96 at \texttt{none} and 63/96 at \texttt{medium} with 23 output-budget exhaustions). Across 5,000 paired PR resamples, higher effort added $+0.77$ to $+1.19$ comments/PR for Sonnet and $+0.65$ to $+1.02$ for Sol (all four 95\% CIs above zero).
-
-\section{Held-Out 16-PR Volume Control \& Reasoning-Token Study}\label{note:T4}
-759 of 768 uncapped reviews were scored across 15 new repositories by a single Claude judge. All four length-matched recall 95\% CIs included zero, and exact random-selection expectations (trimming high-effort reviews to match low-effort counts) were $-1.06$~pp (Neon), $-1.14$~pp (Hydrogen), $-0.44$~pp (Sol), and $-0.93$~pp (Luna), all four 95\% CIs including zero. On the 20-PR pilot, adding repository files reduced high-effort reasoning tokens for Claude ($-595$ defect, $-602$ clean) and GPT ($-596$ defect, $-719$ clean, all four 95\% CIs below zero). On the 16 held-out PRs (relevant minus unrelated code), only Neon shifted strongly ($+2{,}392$ tokens/PR, 95\% CI $+1{,}280$ to $+3{,}586$, $n=15$, driven by $-1{,}219$ on unrelated code vs.\ diff-only).
-
-\section{Earlier 23-PR $K = 2$ Benchmark}\label{note:T5}
-197 of 207 records were scored by GLM-5.3 across 16 repositories (217 known bugs) using equal-PR weighting and repo-clustered 95\% bootstrap CIs. Complete paired PR counts were 23 for Luna, 21 for Sol, and 21 for Sonnet (19 shared PRs across 12 repositories).
-
-\section{Second-Pass Filtering Pilot}\label{note:T6}
-Exploratory uncapped test on 5 defect PRs (53 known bugs) and 5 clean PRs, using DeepSeek as verifier during a Claude quota block. DeepSeek filtering cut Sol matches from 18 to 6 (clean comments 24 to 8), and Sol filtering cut Sonnet matches from 13 to 8 (clean comments 12 to 8).
-
-\section{Clean-Lock Audit}\label{note:T7}
-An older single-replicate DeepSeek clean snapshot disagrees with current replicate-1 receipts on 4 of 12 cells. The three-replicate clean lock used in \cref{sec:7} reproduces byte-for-byte via \texttt{clean\_scorer.py}.
-
-\section{OpenFeature Live PR Stream}\label{note:T8}
-Evaluated across five OpenFeature SDKs, counting a bug only when two blind judges confirmed a distinct failure. On 80 historical PRs, 54 bot PRs accounted for 67.5\% of PRs and 39.8\% of spend with zero comments. On 12 new PRs (9 silent, 0 confirmed bugs), Sonnet billed \$0.09526 at low effort vs.\ \$0.08317 at high effort with prompt caching, compared with \$0.07466 vs.\ \$0.10402 at uncached list rates.
-
-\section{Clean $K = 2$ Split, $K = 5$ Cap Test, \& Metabase Replay}\label{note:T9}
-Clean $K = 2$ ran 96 planned calls on 16 clean PRs (94/96 valid, missing usage logs on 1 Luna low and 1 Sol low call). On the earlier 23 PRs, widening from $K = 2$ to $K = 5$ shifted high-minus-low recall by $+5.43$~pp for Hydrogen [$+1.94, +9.59$], $-5.54$~pp for Luna [$-14.10, +1.37$], and $+1.25$~pp for Sol [$-3.69, +7.26$]. On 80 Metabase PRs (75 user, 5 bot, 68 complete after 12 unresolved), both low policies differed from high by $-0.015$ bugs/PR [$-0.074, +0.029$].
-
-\section{Pre-Registered 75-PR Benchmark: Luna \& Haiku}\label{note:T10}
-Frozen Dec 11, 2026 (\texttt{lock.json} + \texttt{APPROVED}, zero deviations): 75 unseen AACR-Bench PRs across 40 repositories (493 known bugs, max 4 PRs/repo). Haiku ran via isolated CLI \texttt{-{}-safe-mode} (\$0.10/\$0.50 per MTok uncached list rates, $5\times$ surcharge $>100$k input). Haiku delivered 225/225 usable reviews and Luna delivered 217/225 (8 broken JSON scored 0 at full cost). GLM-5.3 had 4 unresolved Haiku grades (excluding them gave Haiku $+2.69$~pp, $p = 0.212$), and GPT-6.2 Astra matched GLM-5.3 on 50/60 (83.3\%) sampled reviews. Repo-clustered Holm tests (10,000 resamples): Luna $+1.97$~pp ($p = 0.276$), Haiku $+2.76$~pp ($p = 0.174$), Luna minus Haiku $-0.79$~pp ($p = 0.763$).
-
-\section{Study B: Luna Repeatability Across 98 PRs}\label{note:T11}
-392 fresh GPT-6 Luna reviews (two low, two high) on SHA-256-verified identical packets across all 98 PRs (23 original + 75 follow-up across 43 repositories). Five malformed low-effort replies scored 0, 0 grades were unresolved, and Astra matched GLM-5.3 on 54/60 (90.0\%) reviews. Because Study B ran later in time, it cannot separate draw noise from model or judge drift, and 11 low-effort retries lacked initial-attempt usage logs.
-
-\section{Pre-Registered Extension: Hydrogen, Severity Ratings, \& Silent Audit}\label{note:T12}
-Two pre-analysis operational fixes were logged before scoring: a quota-detector pattern was narrowed to stderr/metadata only, and remaining Opus 5.5 severity calls moved to the isolated Claude CLI with identical inputs.
+\section{Protocol and transports}\label{note:T1}
+All runs turned off repository browsing and tool use. Each model used one transport:
 \begin{itemize}
-  \item \textbf{\boldmath Hydrogen 75-PR ($K = 2$, 225 reviews):} 224/225 usable, 1 unresolved grade, 13/15 (86.7\%) Astra agreement. High minus low was $+0.02$~pp ($p = 0.992$, or $+0.56$~pp without the unresolved grade). Repeat-low noise was $-2.73$~pp ($p = 0.035$). Pricing uses the \$0.10/\$0.50 fast-tier rate (11,006-token fixed preamble).
-  \item \textbf{Model severity ratings (493 bugs):} GPT-6.3 Astra and Claude Opus 5.5 agreed on 96.8\% of serious vs.\ non-serious labels ($\kappa = 0.583$), jointly flagging 12 P0/P1 bugs (9 PRs) and 28 by at least one model (18 PRs).
-  \item \textbf{Silent live-PR audit (56 user-opened PRs):} Astra and Opus jointly confirmed 19 bugs (16 P2, 3 P3) across 12/56 PRs (21.4\%, 95\% CI 12.7\%--33.8\%) and 0/56 model-rated P0/P1 (95\% upper bound 6.4\%).
+  \item DeepSeek used an HTTP API gateway (OpenCode Zen), at the \texttt{none} and \texttt{medium} settings.
+  \item Sol and Luna used the signed-in Responses client, at low and high effort.
+  \item Sonnet used the isolated Claude CLI, at low and high effort.
+  \item Neon and Hydrogen used the headless CLI. The runner kept only single-turn reviews with zero tool calls.
+\end{itemize}
+The early pilot used 20 buggy PRs (241 known bugs) and 16 signed-off clean PRs in five languages. The author used a code navigation tool to read each PR and made each verdict by hand. \Cref{tab:modelids} gives the API ID of each model.
+
+\begin{table}[!htb]
+\caption{Model API IDs. The runs took place from Nov 29 to Dec 15, 2026.}\label{tab:modelids}
+\footnotesize
+\centering
+\begin{tabular}{@{}lll@{}}
+\toprule
+Role & Model & API ID \\
+\midrule
+Reviewer & GPT-6.2 Sol & \texttt{gpt-6.2-sol} \\
+Reviewer & Claude Sonnet 5.5 & \texttt{claude-sonnet-5-5} \\
+Reviewer & GPT-6 Luna & \texttt{gpt-6-luna} \\
+Reviewer & Claude Haiku 5.5 & \texttt{claude-haiku-5-5} \\
+Reviewer & Gemini 4 Hydrogen & \texttt{gemini-4-hydrogen} \\
+Reviewer & Gemini 4 Neon & \texttt{gemini-4-neon} \\
+Reviewer & DeepSeek V4.1 Flash & \texttt{deepseek-v4.1-flash} \\
+Judge & GLM-5.3 & \texttt{glm-5.3} \\
+Auditor & GPT-6.2 Astra & \texttt{gpt-6.2-astra} \\
+Auditor & GPT-6.3 Astra & \texttt{gpt-6.3-astra} \\
+Auditor & Claude Opus 5.5 & \texttt{claude-opus-5-5} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{20-PR buggy pilot and output limit}\label{note:T2}
+For each review, two judges from other model families scored the matches. 226 of 240 reviews returned an answer. The CIs use 10,000 PR-level percentile bootstrap draws on paired PRs. High-minus-low pooled recall was $+2.5$~pp for Sonnet (diff and repository context) and $+2.1$ to $+2.7$~pp for Sol. All 95\% CIs include zero. On paired PRs where both settings returned an answer, DeepSeek had 12.6 to 13.4~pp lower pooled recall at medium effort than at the \texttt{none} setting. Separately, 8 of 40 buggy runs at medium effort hit the 32,768-token output limit. With a limit of 65,536 tokens, all 8 runs returned an answer. The pilot precision check used 3 ratings per setting (36 items), all by the author.
+
+\section{16-PR clean split, uncapped}\label{note:T3}
+Three uncapped repeats on 16 clean PRs gave 576 planned reviews. The usable reviews were:
+\begin{itemize}
+  \item Sol: 191 of 192.
+  \item Sonnet: 133 of 192, because of 59 provider errors. Every PR still has Sonnet reviews.
+  \item DeepSeek: 93 of 96 at the \texttt{none} setting, and 63 of 96 at \texttt{medium}. At \texttt{medium}, 23 reviews hit the output limit.
+\end{itemize}
+The CIs use 5,000 paired PR-level bootstrap draws. High effort added 0.77 to 1.19 comments per PR for Sonnet and 0.65 to 1.02 for Sol. All four 95\% CIs are above zero.
+
+\section{Held-out 16-PR volume control and reasoning tokens}\label{note:T4}
+A single Sonnet judge at low effort scored 759 of 768 uncapped reviews on 16 PRs from 15 new repositories. All four length-matched recall 95\% CIs include zero. Under the random-choice rule in \cref{sec:3}, the expected changes are $-1.06$~pp (Neon), $-1.14$~pp (Hydrogen), $-0.44$~pp (Sol), and $-0.93$~pp (Luna).
+
+In the 20-PR pilot, repository files reduced high-effort reasoning tokens for Sonnet ($-595$ on buggy PRs, $-602$ on clean PRs) and Sol ($-596$ and $-719$). All four 95\% CIs are below zero.
+
+On the 16 held-out PRs, relevant code minus unrelated code gave a clear change only for Neon: $+2{,}392$ tokens per PR (95\% CI $+1{,}280$ to $+3{,}586$, $n = 15$). Against the diff only, Neon used 1,219 fewer tokens with unrelated code (95\% CI $-2{,}260$ to $-287$, $n = 15$). With relevant code, Neon used 1,137 more tokens than with the diff only (95\% CI $-383$ to $+2{,}562$, $n = 16$).
+
+\section{Earlier 23-PR \texorpdfstring{$K = 2$}{K = 2} benchmark}\label{note:T5}
+GLM-5.3 scored 197 of 207 reviews on 23 PRs from 16 repositories (217 known bugs). Of the other 10 reviews, 6 returned no answer, and 4 Sonnet grades stayed unresolved. The analysis weights each PR equally and uses repository-clustered 95\% bootstrap CIs. The complete low-and-high pairs are 23 PRs for Luna, 21 for Sol, and 21 for Sonnet. All three models have complete pairs on 19 PRs from 12 repositories.
+
+\section{Second-pass filtering pilot}\label{note:T6}
+\Cref{sec:7} gives the results. The 5 buggy PRs have 53 known bugs. A Claude quota block stopped the Sonnet judge. Thus, DeepSeek alone judged the Sol matches, and DeepSeek and Sol both had to confirm the Sonnet matches. The test judged only the comments that passed the filter. Thus, \cref{sec:7} reports only the high-effort pairs.
+
+\section{Clean-lock check}\label{note:T7}
+An older one-repeat snapshot of the DeepSeek clean results differs from the current records in 4 of 12 settings. \texttt{clean\_scorer.py} reproduces the three-repeat clean results in \cref{sec:7} exactly.
+
+\section{OpenFeature PR stream}\label{note:T8}
+The PRs come from five OpenFeature SDKs: Go, Python, Java, JavaScript, and .NET. A bug counted only when two blind judges confirmed a distinct failure. The Sonnet costs in \cref{sec:6} are totals for the 20 new PRs.
+
+\section{Clean \texorpdfstring{$K = 2$}{K = 2} split, \texorpdfstring{$K = 5$}{K = 5} cap test, and Metabase replay}\label{note:T9}
+\begin{itemize}
+  \item Clean $K = 2$: 94 of 96 calls returned a valid answer. Two calls have no usage record: one Luna low call and one Sol low call.
+  \item $K = 5$ cap: the change from $K = 2$ to $K = 5$ changed high-minus-low recall by:
+  \begin{itemize}
+    \item $+5.43$~pp for Hydrogen (95\% CI $+1.94$ to $+9.59$).
+    \item $-5.54$~pp for Luna ($-14.10$ to $+1.37$).
+    \item $+1.25$~pp for Sol ($-3.69$ to $+7.26$).
+  \end{itemize}
+  \item Metabase: users opened 75 of the 80 PRs, and bots opened 5. 68 PRs are complete, and 12 are unresolved.
 \end{itemize}
 
-\section{Higher-Cost 75-PR Benchmarks, Haiku Clean Split, \& Clean-PR Audit}\label{note:T13}
-All 450 Sol and Sonnet 75-PR reviews used the identical packets and prompt from \cref{note:T10} at \$2/\$10 per MTok uncached API list rates (450/450 valid JSON, 0 missing usage).
-\begin{itemize}
-  \item \textbf{Low1 (150 reviews, frozen Dec 12):} 8 unresolved GLM-5.3 grades (2 Sol, 6 Sonnet) and 24/30 (80.0\%) Astra agreement. Holm contrasts vs.\ Haiku \texttt{low1}: Sonnet $+1.65$~pp ($p = 0.585$, or $+3.87$~pp without unresolved grades, $p = 0.162$), Sol $-8.40$~pp ($p = 0.0016$, or $-8.76$~pp without unresolved grades, $p = 0.001$), Sonnet minus Sol $+10.05$~pp ($p = 0.0003$).
-  \item \textbf{High (150 reviews, frozen Dec 14):} 24 initial Sol attempts exited undispatched due to an inherited \texttt{ELECTRON\_RUN\_AS\_NODE=1} variable (0 tokens spent) and were resumed cleanly under the same \texttt{lock.json}. 1 unresolved grade (Sonnet) and 24/30 (80.0\%) Astra agreement. Holm high minus \texttt{low1}: Sol $+4.63$~pp ($p = 0.0070$, or $+3.38$~pp without unresolved grades, $p = 0.038$), Sonnet $+0.92$~pp ($p = 0.718$, or $-1.54$~pp without unresolved grades, $p = 0.479$). Vs.\ Haiku: Sol high trailed Haiku \texttt{low1} ($-3.77$~pp, $p = 0.203$) and Haiku high ($-6.54$~pp, $p = 0.0465$), while Sonnet high matched Haiku high ($-0.20$~pp, $p = 0.946$).
-  \item \textbf{Low2 (150 reviews, frozen Dec 15):} 3 unresolved grades (1 Sol, 2 Sonnet) and 27/30 (90.0\%) Astra agreement. Repeat-low noise (\texttt{low2} $-$ \texttt{low1}): Sol $+1.02$~pp ($p = 0.556$, or $+0.37$~pp without unresolved grades) and Sonnet $+2.34$~pp ($p = 0.223$, or $+0.07$~pp without unresolved grades). High vs.\ two-run low mean: Sol $+4.12$~pp ($p = 0.0070$, or $+2.55$~pp without unresolved grades, $p = 0.060$) and Sonnet $-0.25$~pp ($p = 0.891$). \texttt{two low} vs.\ \texttt{high}: Sol $-1.03$~pp ($p = 0.489$) and Sonnet $+5.49$~pp ($p = 0.0102$).
-  \item \textbf{\boldmath Haiku clean $K = 2$ \& cross-model clean-PR audit:} Haiku completed 32/32 valid calls on the 16 clean PRs (\$0.00284/PR low, \$0.00448/PR high). On all 91 low-effort clean-PR comments, Astra and Opus agreed on 50/91 four-class labels ($\kappa = 0.39$) and binary false-positive labels ($\kappa = 0.52$), confirming 9/91 (9.9\%) false positives (Sol 0/21, Haiku 2/25, Sonnet 3/31, Luna 4/14).
-\end{itemize}
+\section{Pre-specified 75-PR benchmark: Luna and Haiku}\label{note:T10}
+We froze the plan on Dec 11, 2026, and made zero deviations. The plan was not externally registered. Each repository gave at most 4 PRs. Haiku cost \$0.10 per million input tokens and \$0.50 per million output tokens at uncached list rates. Above 100,000 input tokens, the rates are five times higher. Luna returned 217 of 225 usable reviews. The 8 reviews with broken JSON scored 0 at full cost. GLM-5.3 left 4 Haiku grades unresolved. Without them, the Haiku gain was $+2.69$~pp ($p = 0.212$). GPT-6.2 Astra agreed with GLM-5.3 on 50 of 60 sampled reviews. Repository-level sign-flip tests (10,000 draws) with Holm correction gave $p = 0.276$ for Luna and $p = 0.174$ for Haiku. The Luna-minus-Haiku difference had $p = 0.763$, without correction.
 
-\section{Blinded Author Human Audits (138 Items)}\label{note:T14}
-All 138 items were rated by the author alone (not a maintainer of the audited repositories), blind to model, effort level, and model labels.
-\begin{itemize}
-  \item \textbf{\boldmath Packet 1 (30 $K = 2$ matches, 23-PR set):} 30/30 confirmed judge matches, 28/30 valid defects, 21/30 P1.
-  \item \textbf{Packet 2 (24 uncapped clean-PR comments, 12 low + 12 high):} 20/24 valid defects (17 P1, 3 P2), 4/24 nitpicks, 0/24 false positives.
-  \item \textbf{Packet 5A (36 75-PR benchmark bugs):} Confirmed 12/12 dual-model P0/P1 bugs plus 11/16 single-model P0/P1 and 5/8 P2 controls as serious (28 author P0/P1 across 18 PRs, $\kappa = 0.25$ vs.\ dual-model serious).
-  \item \textbf{Packet 5B (16 model-confirmed P2 bugs on silent live PRs):} 11/16 upgraded to P1 across 7/56 (12.5\%) silent user PRs.
-  \item \textbf{\boldmath Packet 6 (32 sampled $K = 2$ clean-PR comments, 8 per model):} 25/32 valid defects (2 P0, 21 P1, 2 P2), 7/32 nitpicks, 0/32 false positives (vs.\ 7 Astra and 6 Opus false-positive flags on the same 32 items, $\kappa = 0.34$ vs.\ Astra and $0.11$ vs.\ Opus).
-\end{itemize}
+\section{Study B: Luna repeatability across 98 PRs}\label{note:T11}
+Study B ran 392 new Luna reviews on the same packets for all 98 PRs from 43 repositories. Each PR got two low-effort and two high-effort reviews. Five malformed low-effort replies scored 0, and no grades were unresolved. Astra agreed with GLM-5.3 on 54 of 60 sampled reviews. Eleven low-effort retries have no usage record for the first attempt.
 
-\section{Haiku Replay of the 160 Historical PRs}\label{note:T15}
-We fixed the analysis plan, code, prompts, and cohort by hash on Dec 15, 2026, before the first Haiku review. The plan was not externally registered. Haiku reviewed the same frozen packets as Luna (two low passes and one high pass per PR, counterbalanced order, isolated CLI with \texttt{-{}-safe-mode}). Of 480 reviews, 477 were valid. Three low-effort reviews took two turns instead of one and scored zero bugs at full cost. One of the three described a bug that both judges confirmed from other Haiku passes, so this rule slightly penalizes low effort.
+\section{Pre-specified extension: Hydrogen, severity ratings, and silent audit}\label{note:T12}
+We logged two changes before scoring. The quota check now reads only the error output and the metadata, not the model reply. The remaining Opus severity calls moved to the isolated Claude CLI, with the same inputs. Hydrogen returned 224 of 225 usable reviews, with 1 unresolved grade. Astra agreed with GLM-5.3 on 13 of 15 sampled reviews. Each Hydrogen call includes a fixed preamble of 11,006 input tokens. Astra and Opus agreed on 96.8\% of the serious and non-serious labels ($\kappa = 0.583$). The silent-PR audit excluded bot PRs.
 
-GLM-5.3 and Claude Sonnet 5.5 graded the pooled Haiku and Luna comments for each PR, blind to model and effort. A bug counted only when both judges supported it and quoted matching code from the diff. Comments that either judge grouped together counted as one bug. One Metabase PR had no usable GLM-5.3 grade after one retry and was excluded. Costs use uncached list rates of \$0.10/\$0.50 per MTok for both models.
+\section{Higher-cost 75-PR runs and clean-PR checks}\label{note:T13}
+Sol and Sonnet used the same packets and prompt as \cref{note:T10}, at uncached list rates of \$2 and \$10 per million input and output tokens. All 450 reviews returned valid JSON with usage records (\cref{tab:frontierruns}).
 
-\begin{itemize}
-  \item \textbf{Haiku cost-per-bug ratios (10,000 paired PR resamples):} High vs.\ one low was $1.79\times$ [$0.57, 3.77$] on OpenFeature and $2.55\times$ [$1.76, 3.94$] on Metabase. Two low vs.\ one low was $1.27\times$ [$0.61, 1.97$] and $2.00\times$ [$1.94, 2.06$].
-  \item \textbf{Single-judge check:} One low-effort pass stayed cheaper per bug than one high-effort pass or two low-effort passes for Haiku on both projects when either judge graded alone.
-  \item \textbf{Strict grouping check:} The original Metabase rule drops a PR when the judges group comments differently. It left 36 of 160 PRs unresolved. One low-effort Haiku pass stayed cheapest on Metabase (\$0.0220 per bug vs.\ \$0.0368 at high effort). On OpenFeature, high effort was cheapest (\$0.0315 vs.\ \$0.0363), based on 2 bugs vs.\ 1.
-  \item \textbf{Silent PRs:} All three passes were silent on 9 of 160 PRs for Haiku and 111 of 160 for Luna.
-\end{itemize}
+\begin{table}[!htb]
+\caption{Freeze dates and grade checks for the Sol and Sonnet runs on the 75 PRs.}\label{tab:frontierruns}
+\footnotesize
+\centering
+\begin{tabular}{@{}llll@{}}
+\toprule
+Run & Frozen & Unresolved grades & Astra agreement \\
+\midrule
+\texttt{low1} & Dec 12 & 8 (2 Sol, 6 Sonnet) & 24 of 30 \\
+\texttt{high} & Dec 14 & 1 (Sonnet) & 24 of 30 \\
+\texttt{low2} & Dec 15 & 3 (1 Sol, 2 Sonnet) & 27 of 30 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Haiku returned 32 of 32 valid calls on the 16 clean PRs. On the 91 low-effort clean-PR comments, Astra and Opus gave the same four-class label to 50 comments ($\kappa = 0.39$).
+
+\section{Blinded author audits}\label{note:T14}
+The author rated all 138 items alone, blind to the model, the effort level, and the model labels. The author is not a maintainer of the audited repositories (\cref{tab:audits}).
+
+\begin{table}[!htb]
+\caption{The five packets of the author audit.}\label{tab:audits}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}p{1.9in}X@{}}
+\toprule
+Packet & Items & Details not given in the body \\
+\midrule
+1 & 30 $K = 2$ matches from the 23-PR set & None. \Cref{sec:4} gives the results. \\
+2 & 24 uncapped clean-PR comments (12 low, 12 high) & Of the 20 valid defects, 17 are P1 and 3 are P2. The 95\% Wilson CI for 20 of 24 is 64\% to 93\%. \\
+5A & 36 benchmark bugs & $\kappa = 0.25$ between the author and the dual-model serious label. \\
+5B & 16 model-confirmed P2 bugs on silent PRs & None. \Cref{sec:6} gives the results. \\
+6 & 32 $K = 2$ clean-PR comments (8 for each model) & Of the 25 valid defects, 2 are P0, 21 are P1, and 2 are P2. The four-class $\kappa$ is 0.34 against Astra and 0.11 against Opus. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Haiku replay of the 160 historical PRs}\label{note:T15}
+We fixed the plan, code, prompts, and cohort by hash on Dec 15, 2026, before the first Haiku review. The plan was not externally registered. Haiku reviewed the same packets as Luna, with two low passes and one high pass for each PR, in counterbalanced order. 477 of 480 reviews were valid. The three invalid reviews were low-effort reviews, and they scored 0 at full cost.
+
+GLM-5.3 and Sonnet graded the pooled Haiku and Luna comments for each PR, blind to model and effort. A bug counted only when both judges supported it and quoted matching code from the diff. Comments that either judge grouped together counted as one bug. One Metabase PR had no usable GLM-5.3 grade, so we excluded it. Costs use uncached list rates of \$0.10 and \$0.50 per million input and output tokens for both models. When each judge graded alone, one low pass still cost less per bug than one high pass. The strict grouping rule left 36 of 160 PRs unresolved.
 \end{document}
