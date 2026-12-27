@@ -7,6 +7,11 @@ This directory contains the code, prompts, manifests, and analysis outputs for t
 **Run window:** November 29 – December 15, 2026  
 **Cost basis:** Uncached API list rates (December 2026), except where explicitly labeled as observed CLI/prompt-cached billing (Section 6 and Appendix H).
 
+## Follow-up analyses
+
+- [CodeReviewBench · Cost per High or Critical match](./followups/codereviewbench)
+- [Validation Bench v0.1 · How credit for additional bugs changes reviewer rankings](./followups/validation-bench-v0.1)
+
 ---
 
 ## Model IDs
