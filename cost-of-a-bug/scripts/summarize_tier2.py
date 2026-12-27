@@ -167,7 +167,7 @@ def field_report():
 def markdown_report(caps, field):
     from run_tier2_caps import BENCH
     missing=sum(v for k,v in caps["coverage"].items() if k.endswith("|MISSING"))
-    rows = ["# Paper 1 generalization experiments", "",f"Coverage at this readout: {184-missing}/184 new cap cells have a grading disposition. Field coverage appears below.", "", "## Effort across two comment caps", "",
+    rows = ["# Generalization experiments · What does it cost an AI reviewer to find a bug?", "",f"Coverage at this readout: {184-missing}/184 new cap cells have a grading disposition. Field coverage appears below.", "", "## Effort across two comment caps", "",
             "The 23 previously pinned defect PRs receive the original two-comment prompt or a five-comment version. Each cell uses one low or high pass. The original GPT two-comment grades are reused. Hydrogen is the lower-priced Gemini model in the held-out comparison. Each estimate is a within-PR change in reference recall, with equal PR weight and repository-clustered bootstrap intervals.", "",
             "| Model | K=2 high − low | K=5 high − low | Change in effort effect (K=5 − K=2) |", "|---|---:|---:|---:|"]
     def effect(v):

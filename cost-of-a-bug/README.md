@@ -1,6 +1,8 @@
 # What does it cost an AI reviewer to find a bug?
 
-Code, prompts, manifests, and analysis outputs for Paper 1 (`https://github.com/tuhinkanti/papers/tree/main/cost-of-a-bug`).
+Tuhin Kanti Sharma · [arXiv:2612.25690](https://arxiv.org/abs/2612.25690) · [Download the paper](paper/cost-of-a-bug.pdf)
+
+This directory contains the code, prompts, manifests, and analysis outputs for the study.
 
 **Run window:** November 29 – December 15, 2026  
 **Cost basis:** Uncached API list rates (December 2026), except where explicitly labeled as observed CLI/prompt-cached billing (Section 6 and Appendix H).
@@ -36,13 +38,15 @@ The appendices of the paper are A to O. Appendix A gives the protocol and the mo
 | **Section 4.2, Table 4, Appendices E, I** | Earlier 23-PR $K=2$ benchmark and $K=2$ vs. $K=5$ cap comparison | `experiments/top2_23pr/`, `experiments/tier2_caps/`, `scripts/summarize_tier2.py`, `summaries/tier2_generalization.md` |
 | **Study B, Table 5, Figure 2 (Panel B), Appendix K** | 98-PR Luna repeatability (392 reviews across 43 repos) | `experiments/study_b_98pr/` (`RESULTS.json`, `per_pr.json`, `analysis.py`, `SHA256SUMS`) |
 | **Section 5.2, Table 7, Appendices I, M** | Clean-PR $K=2$ runs & cross-model clean-PR audit (91 comments) | `experiments/clean_top2_16pr/`, `experiments/p1_haiku_clean_16pr/`, `experiments/p1_clean_k2_audit/`, `summaries/clean_top2_prevalence.csv` |
-| **Section 6, Tables 8 and 9, Figure 4, Appendices H, I, O** | OpenFeature (80 historical + 12 new PRs), Metabase (80 historical PRs), and Haiku+Luna 160-PR pooled replay | `experiments/openfeature_paper1_closeout/`, `experiments/tier2_metabase/`, `experiments/p3_haiku_field_160/`, `scripts/summarize_tier2.py` |
+| **Section 6, Tables 8 and 9, Figure 4, Appendices H, I, O** | OpenFeature (80 historical + 12 new PRs), Metabase (80 historical PRs), and Haiku+Luna 160-PR pooled replay | [OpenFeature field study](experiments/openfeature_closeout/), `experiments/tier2_metabase/`, `experiments/p3_haiku_field_160/`, `scripts/summarize_tier2.py` |
 | **Section 7, Figure 5, Appendices B, C, D, F, G** | 20-PR uncapped buggy & 16-PR clean split, DeepSeek 32k/64k output-budget test, second-pass filtering pilot | `experiments/first_study_20pr_defect/`, `experiments/first_study_20pr_clean/`, `experiments/p0_deepseek_64k_probe/`, `experiments/p0_deepseek_64k_rerun/`, `experiments/stream3_pilot/`, `summaries/pilot_analysis.json`, `scripts/clean_scorer.py` |
 | **Author audit, Table 12, Appendix N** | 138 blinded author-rated items (Packets 1, 2, 5A, 5B, 6) | `experiments/human_packets/` |
 | **Cohorts, Prompts & Core Runners** | PR manifests, prompts, packet builder, scorer, transport | `manifests/`, `scripts/runner.py`, `scripts/scorer.py`, `scripts/packer.py`, `scripts/transport.py`, `paper/PROTOCOL.md` (the study protocol from before the runs, with an earlier working title. The paper is the final reference.) |
-| **Paper & Figures** | LaTeX source, compiled PDF, vector figures, figure script | `paper/main.tex`, `paper/paper1_tracecr_bench_arxiv.pdf`, `paper/figures/`, `paper/make_figures.py` |
+| **Paper & Figures** | LaTeX source, compiled PDF, vector figures, figure script | `paper/main.tex`, [compiled PDF](paper/cost-of-a-bug.pdf), `paper/figures/`, `paper/make_figures.py` |
 
-*(Unrelated exploratory runs such as `p2_*`, `pilot_3pr_*`, `preflight_*`, `TraceCR-effort-value`, and `TraceCR-private-runner` are excluded from this release because they are not used in Paper 1.)*
+This release excludes exploratory runs that did not contribute to the published results, including `p2_*`, `pilot_3pr_*`, `preflight_*`, `TraceCR-effort-value`, and `TraceCR-private-runner`.
+
+The original preregistrations, protocols, and sealed results retain their working titles so their recorded checksums remain verifiable.
 
 ---
 

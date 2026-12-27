@@ -2,7 +2,7 @@
 
 Research on AI-assisted code review by [Tuhin Kanti Sharma](https://github.com/tuhinkanti).
 
-## Paper 1 · What does it cost an AI reviewer to find a bug?
+## What does it cost an AI reviewer to find a bug?
 
 **arXiv preprint** · December 16, 2026
 
