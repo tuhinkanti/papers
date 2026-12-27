@@ -1,4 +1,4 @@
-"""Uniform standard API valuation of Paper 1 participant reviews, USD per MTok."""
+"""Price reviews for “What does it cost an AI reviewer to find a bug?” at standard API rates in USD per million tokens."""
 import csv
 import json
 from collections import defaultdict

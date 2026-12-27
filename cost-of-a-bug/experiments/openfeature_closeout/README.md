@@ -1,6 +1,8 @@
-# TraceCR Paper 1 field closeout
+# OpenFeature field study
 
-Paper 1 uses the registered November replay and the original 30-day OpenFeature window. Enrollment ends January 3, 2027 at 03:30 Pacific. The registered review and judging cutoffs are January 4 and January 7 at 03:30 Pacific. The independent multi-repository 300-PR design is a possible follow-up; it is outside this release. This folder has the field supplement and a reproducible December 7 checkpoint.
+[*What does it cost an AI reviewer to find a bug?*](https://arxiv.org/abs/2612.25690) · [Section 6](https://arxiv.org/html/2612.25690v1#S6)
+
+The study uses the registered November replay and the original 30-day OpenFeature window. Enrollment ends January 3, 2027 at 03:30 Pacific. The registered review and judging cutoffs are January 4 and January 7 at 03:30 Pacific. The independent multi-repository 300-PR design is a possible follow-up; it is outside this release. This folder has the field supplement and a reproducible December 7 checkpoint.
 
 ## Human rating
 
@@ -10,11 +12,11 @@ The December 7 packet covers **49 comments on 15 PRs**. November supplied 23 on 
 
 Save the returned field export as `human/returned/ratings.json` to include it in the [field status](FIELD_STATUS.md). Preserve earlier exports privately if you replace a draft. You can also run `python3 human/score.py RATINGS.json` to validate an export and print its results. See the [field rating tools](human/) for the exact output contract. Versions preserve the prior packet and its organizer key. Import the previous export into a later form to continue across new comments.
 
-Two other blinded audits belong to the benchmark portion of Paper 1. The local Wave-1 organizer has the earlier 17 Packet 1 judgments from Rater A. Its frozen remaining form has 13 items. Packet 1 has 30 items for Rater B, and Packet 2 has 24 items per rater. Return status is recorded separately from the field packet. Completing the sampled ratings establishes labels for the items assessed. Total recall over all P0/P1 defects requires a severity-rated inventory of the underlying defects.
+Two other blinded audits cover the benchmark experiments in the paper. The local Wave-1 organizer has the earlier 17 Packet 1 judgments from Rater A. Its frozen remaining form has 13 items. Packet 1 has 30 items for Rater B, and Packet 2 has 24 items per rater. Return status is recorded separately from the field packet. Completing the sampled ratings establishes labels for the items assessed. Total recall over all P0/P1 defects requires a severity-rated inventory of the underlying defects.
 
 ## Field evidence
 
-- [Paper 1 manuscript](../../../../../Code%20Review%20Improvements/papers_final/paper1_tracecr_bench.md) and [December 7 field-section text](FIELD_SECTION.md).
+- [Published preprint](https://arxiv.org/abs/2612.25690) and [December 7 field-section text](FIELD_SECTION.md).
 - [Descriptive author-account and comment counts](field_readout.json), [historical human and machine audit context](../november-audit/llm-judging/SUMMARY.md), and [registered live outcome](../prospective-panel/SUMMARY.md).
 - [Dual-cost analysis](cost/COST_ACCOUNTING.md) and [December 7 manuscript checkpoint](checkpoint-20261207/). The first reports both known attempted spend and delivered-only spend. Cost per bug uses the same eligible graded roster for its numerator and denominator.
 - [Receipt recovery audit](../recovery-20261207/README.md). Direct-confirmation failures, ordinal or grouping disagreements, incomplete PRs and unpriced calls are visible. Existing observations can support supplemental human judgments or bounds. They cannot establish the result of a call that never delivered.

@@ -1,4 +1,4 @@
-# Paper 1 generalization experiments
+# Generalization experiments · What does it cost an AI reviewer to find a bug?
 
 Coverage at this readout: 184/184 new cap cells have a grading disposition. Field coverage appears below.
 

@@ -1,20 +1,21 @@
 # Papers
 
-This page lists my research papers. The list is empty for now.
+Research on AI-assisted code review by [Tuhin Kanti Sharma](https://github.com/tuhinkanti).
 
-## Status
+## What does it cost an AI reviewer to find a bug?
 
-| Paper | Venue | Status | Link |
-|---|---|---|---|
-| Paper 1 | To be announced | In preparation | Coming soon |
-| Paper 2 | To be announced | In preparation | Coming soon |
+**arXiv preprint** · December 16, 2026
 
-## Topic
+[arXiv:2612.25690](https://arxiv.org/abs/2612.25690) · [PDF](https://arxiv.org/pdf/2612.25690) · [Code and data](./cost-of-a-bug)
 
-My research studies AI-assisted code review.
+Does more reasoning help an AI reviewer find bugs when it can post at most two comments per pull request? In a study of 75 pull requests from 40 repositories, higher reasoning effort increased the cost per matched bug for all five models tested. Only GPT-6.2 Sol showed a statistically significant gain in mean recall per pull request.
+
+[Follow-up analysis · Cost per High or Critical match on CodeReviewBench](https://github.com/tuhinkanti/papers/tree/codereviewbench-cost-per-match/cost-of-a-bug/followups/codereviewbench)
+
+## Paper 2
+
+In preparation.
 
 ## Contact
 
-Open an issue in this repository to ask a question.
-
-<!-- Add the real titles, abstracts, and links only after Legal approves the release. -->
+[Open an issue](https://github.com/tuhinkanti/papers/issues/new) to ask a question.
