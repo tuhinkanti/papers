@@ -2,7 +2,7 @@
 
 **Tuhin Kanti Sharma** · An independent follow-up using Martian’s CodeReviewBench
 
-[Original paper](https://arxiv.org/abs/2612.25690) · [Original code and data](https://github.com/tuhinkanti/papers/tree/main/cost-of-a-bug) · [One-page analysis](./paper-1-martian.pdf) · [Results by judge](./table3-costs.csv)
+[Original paper](https://arxiv.org/abs/2612.25690) · [Original code and data](https://github.com/tuhinkanti/papers/tree/main/cost-of-a-bug) · [One-page analysis](./cost-of-a-bug-codereviewbench.pdf) · [Results by judge](./table3-costs.csv)
 
 In [my study of 75 pull requests](https://arxiv.org/html/2612.25690v1#S4.SS1), I asked five models to post at most two comments per review. Higher reasoning effort raised the cost per matched bug by 19% to 157% compared with one low-effort pass. Only GPT-6.2 Sol showed a statistically significant gain in mean recall per pull request.
 

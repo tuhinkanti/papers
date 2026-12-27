@@ -2,13 +2,15 @@
 
 Research on AI-assisted code review by [Tuhin Kanti Sharma](https://github.com/tuhinkanti).
 
-## Paper 1 · What does it cost an AI reviewer to find a bug?
+## What does it cost an AI reviewer to find a bug?
 
 **arXiv preprint** · December 16, 2026
 
 [arXiv:2612.25690](https://arxiv.org/abs/2612.25690) · [PDF](https://arxiv.org/pdf/2612.25690) · [Code and data](./cost-of-a-bug)
 
 Does more reasoning help an AI reviewer find bugs when it can post at most two comments per pull request? In a study of 75 pull requests from 40 repositories, higher reasoning effort increased the cost per matched bug for all five models tested. Only GPT-6.2 Sol showed a statistically significant gain in mean recall per pull request.
+
+[Follow-up analysis · Cost per High or Critical match on CodeReviewBench](https://github.com/tuhinkanti/papers/tree/codereviewbench-cost-per-match/cost-of-a-bug/followups/codereviewbench)
 
 ## Paper 2
 

@@ -1,4 +1,4 @@
-# TraceCR Paper 1 field status
+# OpenFeature field status · What does it cost an AI reviewer to find a bug?
 
 **Open for enrollment.** Intake through 2026-12-11T06:08:42.886596Z. The intake window ends 2027-01-03T11:30:02.955585Z. The judge coordinator reports “waiting for new receipts”.
 

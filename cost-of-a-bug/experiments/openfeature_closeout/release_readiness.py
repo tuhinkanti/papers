@@ -154,7 +154,7 @@ def main(wave):
     phase="Open for enrollment" if datetime.now(timezone.utc)<cutoff else "Enrollment window elapsed"
     if phase!="Open for enrollment":
         phase += "; closing census " + ("complete" if queue["closing_census_complete"] else "outstanding")
-    lines=["# TraceCR Paper 1 field status","",f"**{phase}.** Intake through {observed['as_of']}. The intake window ends {observed['window'][1]}. The judge coordinator reports “{monitor['stage']}”.",
+    lines=["# OpenFeature field status · What does it cost an AI reviewer to find a bug?","",f"**{phase}.** Intake through {observed['as_of']}. The intake window ends {observed['window'][1]}. The judge coordinator reports “{monitor['stage']}”.",
            "",f"{observed['new_openings']} openings, {observed['observed_eligible']} observed eligible and {observed['verified_pins']} verified pins. The primary cohort has {len(panel['primary_eligible'])} new, previously unexposed PRs. Baseline drafts are supplemental.","",
            "| Cohort | PRs | Complete reviews | Complete and silent | Any comment observed | Incomplete with no comment yet |","|---|---:|---:|---:|---:|---:|"]
     for name,data in [("November replay",field["november"]["coverage"]["all"]),("Prospective primary",field["prospective"]["eligible_primary"]["all"])]:

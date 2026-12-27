@@ -7,7 +7,7 @@ Tests whether high-effort recall gains persist when finding counts are matched:
 - `severity`: `high` truncated to `k = len(low)` sorted by severity
 - `random_asymmetric`: exact hypergeometric expectation with `high` truncated to
   `k = min(len(low), len(high))` while keeping `low` untrimmed
-  (reported in Paper 1 Table 3 / Figure 1, matching the `order` and `severity` rule)
+  (see Table 2 and Figure 1 of “What does it cost an AI reviewer to find a bug?”)
 - `random_symmetric`: exact hypergeometric expectation with both `low` and `high`
   truncated uniformly at random (without replacement) to `k = min(len(low), len(high))`
 """
@@ -167,8 +167,8 @@ def main() -> None:
                     d_sev.append(len(hi_sev_refs) / denom - r_lo)
 
                     # 4. Exact hypergeometric random selection at k_min = min(len(lo), len(hi))
-                    #    Symmetric: both low and high evaluated at k_min (reported in Paper 1 Table 3)
-                    #    Asymmetric: high evaluated at k_min, low untrimmed
+                    #    Symmetric: both low and high evaluated at k_min
+                    #    Asymmetric: high evaluated at k_min, low untrimmed (Table 2, Figure 1)
                     r_hi_rand = expected_random_recall(hi, k_min)
                     r_lo_rand = expected_random_recall(lo, k_min)
                     d_rand_sym.append(r_hi_rand - r_lo_rand)
