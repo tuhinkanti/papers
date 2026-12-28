@@ -11,6 +11,10 @@ This directory contains the code, prompts, manifests, and analysis outputs for t
 
 - [CodeReviewBench · Cost per High or Critical match](./followups/codereviewbench)
 - [Validation Bench v0.1 · How credit for additional bugs changes reviewer rankings](./followups/validation-bench-v0.1)
+- [Validation Bench · What did six more Haiku reviews add?](./followups/haiku-ten-pass/validation-bench/)
+- [Martian Code Review Bench · What did six more Haiku reviews add?](./followups/haiku-ten-pass/martian/)
+
+[Compare both ten-pass experiments and verify the results](./followups/haiku-ten-pass/)
 
 ---
 
